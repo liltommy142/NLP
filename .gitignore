@@ -26,6 +26,7 @@ cookies.json
 /projectCK/yc2/output/
 *.rar
 *.zip
+!/projectCK/reference/code.zip
 
 # Course data, submissions and reference material kept locally.
 # Tracked source remains visible to Git. Add a specific exception to publish new files here.
@@ -33,5 +34,4 @@ cookies.json
 /Reference/*
 !/Reference/Templates/
 /lab01/LabOCR.pdf
-/projectCK/reference/
 /projectCK/yc1/input/
