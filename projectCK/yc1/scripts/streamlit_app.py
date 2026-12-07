@@ -84,6 +84,8 @@ def facebook_preview(url):
             or target.port not in (None, 443)
             or not (target.hostname or "").endswith(".fbcdn.net")):
         raise ValueError("Bài viết không có ảnh xem trước từ Facebook.")
+    if any(segment in {"t39.30808-1", "t1.6435-1"} for segment in target.path.split("/")):
+        raise ValueError("Ảnh xem trước là ảnh đại diện, không phải ảnh của bài.")
     with opener.open(image_url, timeout=12) as response:
         data = response.read(MAX_IMAGE_BYTES + 1)
     image = read_image(data)
@@ -160,28 +162,30 @@ def main():
     if teacher_mode:
         links = TEACHER_LIST.read_text(encoding="utf-8-sig").split()
         url = st.selectbox("Bài Facebook", links, format_func=lambda link: f"Bài {link.split('/')[-1]}")
-        if st.button("Lấy ảnh xem trước từ Facebook", type="primary"):
-            with st.spinner("Đang lấy ảnh của bài đã chọn…"):
-                try:
-                    data, caption = facebook_preview(url)
-                except (OSError, ValueError, Image.DecompressionBombError):
-                    st.warning("Facebook chưa trả ảnh xem trước cho bài này. "
-                               "Bệ hạ có thể tải ảnh từ máy hoặc chọn Mẫu minh họa.")
-                else:
-                    st.session_state["facebook_preview"] = (url, data, caption)
-        st.link_button("Mở bài trên Facebook", url)
     elif mode == "Ảnh khác":
         url = st.text_input("URL bài Facebook (tùy chọn)").strip()
         if url and not POST_URL.fullmatch(url):
             st.error("Nhập URL bài viết dạng https://www.facebook.com/groups/<id>/posts/<id>.")
             return
 
+    if url:
+        if st.button("Lấy ảnh xem trước từ Facebook", type="primary"):
+            with st.spinner("Đang lấy ảnh của bài đã chọn…"):
+                try:
+                    data, caption = facebook_preview(url)
+                except (OSError, ValueError, Image.DecompressionBombError):
+                    st.warning("Facebook chưa trả ảnh xem trước cho bài này. "
+                               "Hãy tải ảnh từ máy hoặc chọn Mẫu minh họa.")
+                else:
+                    st.session_state["facebook_preview"] = (url, data, caption)
+        st.link_button("Mở bài trên Facebook", url)
+
     if demo:
         st.info("Mẫu minh họa dùng box có sẵn để thử luồng duyệt. Chế độ này không gọi Qwen.")
         image, name, image_id = demo_image(), "yc1-demo.png", "demo"
     else:
         uploaded = st.file_uploader("Ảnh của bài viết", type=["jpg", "jpeg", "png", "webp"], key=f"image:{url}")
-        preview = st.session_state.get("facebook_preview") if teacher_mode else None
+        preview = st.session_state.get("facebook_preview")
         if uploaded is not None:
             data, name = uploaded.getvalue(), uploaded.name
         elif preview and preview[0] == url:
@@ -189,6 +193,7 @@ def main():
             name = f"{POST_URL.fullmatch(url)[1]}-preview.jpg"
             st.caption("Ảnh và caption xem trước từ Facebook. Hãy kiểm tra caption trước khi duyệt.")
         else:
+            st.caption("Chọn ảnh từ máy hoặc lấy ảnh xem trước nếu đã chọn một bài Facebook.")
             return
         try:
             image = read_image(data)
@@ -218,7 +223,18 @@ def main():
             if detection and detection[0] == source_key:
                 boxes = detection[1]
                 st.caption(f"Qwen phát hiện {len(boxes)} vùng chữ.")
-        show_image(image, boxes)
+        show_boxes = st.toggle("Hiện khung chữ", value=True) if boxes else False
+        show_image(image, boxes if show_boxes else None)
+        if not demo:
+            st.download_button("Tải ảnh đang duyệt", data, file_name=name,
+                               mime="application/octet-stream")
+        if boxes:
+            with st.expander("Chữ và tọa độ từng vùng"):
+                st.dataframe(
+                    [{"Chữ nhận dạng": text, "Box [ymin, xmin, ymax, xmax]": box}
+                     for text, box in boxes],
+                    hide_index=True,
+                )
     with right:
         with st.form(f"caption_review:{source_key}", enter_to_submit=False):
             caption_input = st.text_area("Caption gốc", value=default_caption)
@@ -254,7 +270,7 @@ def main():
         elif result["status"] == "caption_review_required":
             st.warning("Cần duyệt caption có chữ Hán–Nôm khớp ảnh.")
         else:
-            st.warning("Cần nhãn thay thế. Kết quả Qwen đang dùng để xác định box.")
+            st.warning("Cần nhãn thay thế. Hãy kiểm tra ảnh trước khi bổ sung nhãn.")
         if result["percentage"] is not None:
             st.metric("Tỷ lệ ký tự nhãn khớp OCR", f"{result['percentage']:.2f}%")
         with st.expander("Xem bản ghi JSONL"):
