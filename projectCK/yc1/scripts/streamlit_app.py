@@ -153,15 +153,25 @@ def main():
                 st.caption(f"Qwen phát hiện {len(boxes)} vùng chữ.")
         show_image(image, boxes)
     with right:
-        caption = st.text_area("Caption gốc", value="天" if demo else "", key=f"caption:{source_key}")
-        review_key = hashlib.sha256(f"{source_key}\n{caption}".encode()).hexdigest()
-        actions = {
-            "Chưa duyệt": None,
-            "Khớp ảnh": "relevant",
-            "Không liên quan": "irrelevant",
-        }
-        review = st.radio("Đối chiếu caption với ảnh", list(actions), key=f"review:{review_key}")
-        result = make_record(url, name, caption, actions[review], boxes, image.size, demo)
+        default_caption = "天" if demo else ""
+        with st.form(f"caption_review:{source_key}", enter_to_submit=False):
+            caption_input = st.text_area("Caption gốc", value=default_caption)
+            st.write("Đối chiếu caption với ảnh")
+            pending, relevant, irrelevant = st.columns(3)
+            with pending:
+                save_pending = st.form_submit_button("Chưa duyệt")
+            with relevant:
+                accept_caption = st.form_submit_button("Khớp ảnh")
+            with irrelevant:
+                reject_caption = st.form_submit_button("Không liên quan")
+        if save_pending or accept_caption or reject_caption:
+            relevance = "relevant" if accept_caption else "irrelevant" if reject_caption else None
+            st.session_state["caption_review"] = (source_key, caption_input, relevance)
+        saved_review = st.session_state.get("caption_review")
+        caption, relevance = default_caption, None
+        if saved_review and saved_review[0] == source_key:
+            _, caption, relevance = saved_review
+        result = make_record(url, name, caption, relevance, boxes, image.size, demo)
         st.text(f"Caption chuẩn hóa\n{result['caption_clean'] or '∅'}")
         if result["label"]:
             st.success(f"Nhãn từ caption: {result['label']}")

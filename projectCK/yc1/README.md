@@ -13,7 +13,7 @@ python -m streamlit run projectCK/yc1/scripts/streamlit_app.py --server.port=850
 
 Mở [Streamlit trên máy](http://localhost:8501). Chọn **Mẫu minh họa** để kiểm tra luồng duyệt và tải JSONL ngay. Mẫu này dùng box chuẩn bị sẵn và xuất `verify: false`.
 
-Để kiểm tra mẫu thật, chọn một trong 11 URL trong **Danh sách của thầy**. Mở bài bằng tài khoản có quyền xem, lưu ảnh, rồi tải ảnh và nhập đúng caption của bài vào app. Chọn **Ảnh khác** để nhập URL và ảnh ngoài danh sách. Nhập khóa Qwen Token Plan vào ô mật khẩu của phiên hoặc cấu hình biến môi trường `DASHSCOPE_TOKEN_PLAN_KEY` trước khi chạy app. Khi nhấn nút phát hiện box, app gửi ảnh đến Qwen. Caption được xử lý trong app.
+Để kiểm tra mẫu thật, chọn một trong 11 URL trong **Danh sách của thầy**. Mở bài bằng tài khoản có quyền xem, lưu ảnh, rồi tải ảnh và nhập đúng caption của bài vào app. Chọn **Ảnh khác** để nhập URL và ảnh ngoài danh sách. Nhập khóa Qwen Token Plan vào ô mật khẩu của phiên hoặc cấu hình biến môi trường `DASHSCOPE_TOKEN_PLAN_KEY` trước khi chạy app. Khi nhấn nút phát hiện box, app gửi ảnh đến Qwen. Caption được xử lý trong app. Sau khi nhập hoặc sửa caption, chọn một trong ba nút duyệt để cập nhật bản ghi xuất.
 
 JSONL lưu một dòng cho mỗi ảnh được duyệt. `detected_boxes` chứa các box Qwen phát hiện theo thứ tự tọa độ pixel `[ymin, xmin, ymax, xmax]`. `ground_truth` chứa vùng chữ khớp trọn với một phần nhãn. `percentage` chỉ được tính khi đã chọn nhãn và có kết quả box.
 
