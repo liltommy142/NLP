@@ -7,6 +7,9 @@ import json
 import math
 import os
 import re
+from html.parser import HTMLParser
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, build_opener
 from pathlib import Path
 
 import streamlit as st
@@ -42,6 +45,51 @@ def read_image(data):
         if image.width * image.height > MAX_IMAGE_PIXELS:
             raise ValueError("Ảnh vượt quá 24 megapixel.")
         return image.convert("RGB")
+
+
+class OpenGraph(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.values = {}
+
+    def handle_starttag(self, tag, attributes):
+        if tag != "meta":
+            return
+        meta = dict(attributes)
+        name, value = meta.get("property"), meta.get("content")
+        if name in {"og:url", "og:image", "og:description"} and value:
+            self.values.setdefault(name, value)
+
+
+class NoRedirect(HTTPRedirectHandler):
+    # Remote fetches are restricted to the validated post and Meta's image CDN.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def facebook_preview(url):
+    if not POST_URL.fullmatch(url):
+        raise ValueError("URL bài viết không hợp lệ.")
+    opener = build_opener(NoRedirect)
+    with opener.open(url, timeout=12) as response:
+        page = response.read(2_000_000).decode("utf-8", errors="replace")
+    metadata = OpenGraph()
+    metadata.feed(page)
+    canonical = metadata.values.get("og:url", "")
+    if canonical.rstrip("/") != url.rstrip("/"):
+        raise ValueError("Facebook không trả về đúng bài đã chọn.")
+    image_url = metadata.values.get("og:image", "")
+    target = urlsplit(image_url)
+    if (target.scheme != "https" or target.username is not None
+            or target.port not in (None, 443)
+            or not (target.hostname or "").endswith(".fbcdn.net")):
+        raise ValueError("Bài viết không có ảnh xem trước từ Facebook.")
+    with opener.open(image_url, timeout=12) as response:
+        data = response.read(MAX_IMAGE_BYTES + 1)
+    image = read_image(data)
+    normalized = io.BytesIO()
+    image.save(normalized, format="JPEG", quality=95)
+    return normalized.getvalue(), metadata.values.get("og:description", "")
 
 
 def detect(image, key):
@@ -106,11 +154,22 @@ def main():
     st.title("YC1 · Duyệt nhãn ảnh")
     mode = st.radio("Nguồn ảnh", ["Danh sách của thầy", "Ảnh khác", "Mẫu minh họa"], horizontal=True)
     demo = mode == "Mẫu minh họa"
+    teacher_mode = mode == "Danh sách của thầy"
     url = ""
-    if mode == "Danh sách của thầy":
+    default_caption = "天" if demo else ""
+    if teacher_mode:
         links = TEACHER_LIST.read_text(encoding="utf-8-sig").split()
         url = st.selectbox("Bài Facebook", links, format_func=lambda link: f"Bài {link.split('/')[-1]}")
-        st.link_button("Mở bài để lấy ảnh và caption", url)
+        if st.button("Lấy ảnh xem trước từ Facebook", type="primary"):
+            with st.spinner("Đang lấy ảnh của bài đã chọn…"):
+                try:
+                    data, caption = facebook_preview(url)
+                except (OSError, ValueError, Image.DecompressionBombError):
+                    st.warning("Facebook chưa trả ảnh xem trước cho bài này. "
+                               "Bệ hạ có thể tải ảnh từ máy hoặc chọn Mẫu minh họa.")
+                else:
+                    st.session_state["facebook_preview"] = (url, data, caption)
+        st.link_button("Mở bài trên Facebook", url)
     elif mode == "Ảnh khác":
         url = st.text_input("URL bài Facebook (tùy chọn)").strip()
         if url and not POST_URL.fullmatch(url):
@@ -122,16 +181,21 @@ def main():
         image, name, image_id = demo_image(), "yc1-demo.png", "demo"
     else:
         uploaded = st.file_uploader("Ảnh của bài viết", type=["jpg", "jpeg", "png", "webp"], key=f"image:{url}")
-        if uploaded is None:
+        preview = st.session_state.get("facebook_preview") if teacher_mode else None
+        if uploaded is not None:
+            data, name = uploaded.getvalue(), uploaded.name
+        elif preview and preview[0] == url:
+            _, data, default_caption = preview
+            name = f"{POST_URL.fullmatch(url)[1]}-preview.jpg"
+            st.caption("Ảnh và caption xem trước từ Facebook. Hãy kiểm tra caption trước khi duyệt.")
+        else:
             return
-        data = uploaded.getvalue()
         try:
             image = read_image(data)
         except (ValueError, OSError, UnidentifiedImageError, Image.DecompressionBombError):
             st.error("Không mở được ảnh. Hãy chọn ảnh JPEG, PNG hoặc WebP tối đa 10 MB và 24 megapixel.")
             return
         image_id = hashlib.sha256(data).hexdigest()
-        name = uploaded.name
 
     source_key = hashlib.sha256(f"{url}\n{image_id}".encode()).hexdigest()
     left, right = st.columns(2)
@@ -156,7 +220,6 @@ def main():
                 st.caption(f"Qwen phát hiện {len(boxes)} vùng chữ.")
         show_image(image, boxes)
     with right:
-        default_caption = "天" if demo else ""
         with st.form(f"caption_review:{source_key}", enter_to_submit=False):
             caption_input = st.text_area("Caption gốc", value=default_caption)
             excerpt_input = st.text_area(
