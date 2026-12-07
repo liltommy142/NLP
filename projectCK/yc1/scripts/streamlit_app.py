@@ -177,24 +177,39 @@ def main():
             st.error("Nhập URL bài viết dạng https://www.facebook.com/groups/<id>/posts/<id>.")
             return
 
-    if url:
-        if st.button("Lấy ảnh xem trước từ Facebook", type="primary"):
-            with st.spinner("Đang lấy ảnh của bài đã chọn…"):
+    run_qwen = False
+    if demo:
+        st.info("Mẫu minh họa dùng box có sẵn để thử luồng duyệt. Chế độ này không gọi Qwen.")
+        image, name, image_id = demo_image(), "yc1-demo.png", "demo"
+    else:
+        if url:
+            st.link_button("Mở bài trên Facebook", url)
+        uploaded = st.file_uploader("Ảnh của bài viết", type=["jpg", "jpeg", "png", "webp"], key=f"image:{url}")
+        key = os.environ.get("DASHSCOPE_TOKEN_PLAN_KEY", "").strip()
+        with st.form("start_review", enter_to_submit=False):
+            if not key:
+                key = st.text_input("Khóa Qwen Token Plan", type="password").strip()
+            start, preview_only = st.columns(2)
+            with start:
+                run_qwen = st.form_submit_button("Bắt đầu", type="primary", disabled=not (url or uploaded))
+            with preview_only:
+                fetch_only = st.form_submit_button("Chỉ lấy ảnh và caption", disabled=not url or uploaded is not None)
+        if run_qwen and not key:
+            st.warning("Nhập khóa Qwen để phát hiện box hoặc chọn Chỉ lấy ảnh và caption.")
+            return
+
+        preview = st.session_state.get("facebook_preview")
+        if uploaded is None and url and (fetch_only or (run_qwen and (not preview or preview[0] != url))):
+            with st.spinner("Đang lấy ảnh và caption từ Facebook…"):
                 try:
                     data, caption = facebook_preview(url)
                 except (OSError, ValueError, Image.DecompressionBombError):
                     st.warning("Facebook chưa trả ảnh xem trước cho bài này. "
                                "Hãy tải ảnh từ máy hoặc chọn Mẫu minh họa.")
-                else:
-                    st.session_state["facebook_preview"] = (url, data, caption)
-        st.link_button("Mở bài trên Facebook", url)
+                    return
+                preview = (url, data, caption)
+                st.session_state["facebook_preview"] = preview
 
-    if demo:
-        st.info("Mẫu minh họa dùng box có sẵn để thử luồng duyệt. Chế độ này không gọi Qwen.")
-        image, name, image_id = demo_image(), "yc1-demo.png", "demo"
-    else:
-        uploaded = st.file_uploader("Ảnh của bài viết", type=["jpg", "jpeg", "png", "webp"], key=f"image:{url}")
-        preview = st.session_state.get("facebook_preview")
         if uploaded is not None:
             data, name = uploaded.getvalue(), uploaded.name
         elif preview and preview[0] == url:
@@ -202,7 +217,6 @@ def main():
             name = f"{POST_URL.fullmatch(url)[1]}-preview.jpg"
             st.caption("Ảnh và caption xem trước từ Facebook. Hãy kiểm tra caption trước khi duyệt.")
         else:
-            st.caption("Chọn ảnh từ máy hoặc lấy ảnh xem trước nếu đã chọn một bài Facebook.")
             return
         try:
             image = read_image(data)
@@ -216,10 +230,7 @@ def main():
     with left:
         boxes = DEMO_BOXES if demo else None
         if not demo:
-            key = os.environ.get("DASHSCOPE_TOKEN_PLAN_KEY", "").strip()
-            if not key:
-                key = st.text_input("Khóa Qwen Token Plan", type="password").strip()
-            if st.button("Phát hiện box bằng Qwen", disabled=not key):
+            if run_qwen:
                 st.session_state.pop("detection", None)
                 with st.spinner("Đang phát hiện vùng chữ…"):
                     try:
