@@ -30,3 +30,16 @@ docker run --rm -p 127.0.0.1:8501:8501 projectck-yc1
 
 - [Danh sách URL của thầy](../reference/詩情畫意筆墨結緣.txt)
 - [Repo Streamlit tham khảo](https://github.com/DucMinhNgo/claude-fb-streamlit)
+
+## Triển khai trên Streamlit Community Cloud
+
+Trong [Streamlit Community Cloud](https://share.streamlit.io/), tạo app từ GitHub với các thông số sau.
+
+| Trường | Giá trị |
+|---|---|
+| Repository | `liltommy142/NLP` |
+| Branch | `projectck/yc1-streamlit` |
+| Main file path | `projectCK/yc1/scripts/streamlit_app.py` |
+| Python | `3.12` |
+
+Đặt quyền truy cập app là public để thầy mở URL `.streamlit.app`. **Mẫu minh họa** chạy ngay sau khi mở app. Muốn phát hiện box trên ảnh thật thì nhập khóa Qwen Token Plan vào ô mật khẩu của phiên.
