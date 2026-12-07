@@ -1,0 +1,9 @@
+**
+!yc1/
+!yc1/requirements.txt
+!yc1/scripts/
+!yc1/scripts/streamlit_app.py
+!yc1/scripts/yc1_clean_labels.py
+!yc1/scripts/yc1_ocr.py
+!reference/
+!reference/詩情畫意筆墨結緣.txt

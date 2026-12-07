@@ -1,0 +1,183 @@
+"""Review YC1 labels alongside Qwen text regions and export one JSONL record."""
+
+import base64
+import hashlib
+import io
+import json
+import math
+import os
+import re
+from pathlib import Path
+
+import streamlit as st
+from PIL import Image, ImageDraw, UnidentifiedImageError
+
+from yc1_clean_labels import stage
+from yc1_ocr import REVIEW_THRESHOLD, TOKEN_PLAN_QWEN, analyze, han, token_plan_vision
+
+TEACHER_LIST = Path(__file__).resolve().parents[2] / "reference" / "詩情畫意筆墨結緣.txt"
+POST_URL = re.compile(r"https://www\.facebook\.com/groups/[0-9]+/posts/([0-9]+)/?")
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_IMAGE_PIXELS = 24_000_000
+DEMO_BOXES = [("天", [29, 74, 116, 157])]
+
+
+def demo_image():
+    image = Image.new("RGB", (230, 146), "#f8f2e4")
+    pen = ImageDraw.Draw(image)
+    for stroke in (
+        [(92, 37), (138, 37)],
+        [(81, 65), (151, 65)],
+        [(116, 38), (114, 71), (105, 91), (82, 109)],
+        [(114, 72), (124, 91), (150, 109)],
+    ):
+        pen.line(stroke, fill="#26221c", width=4, joint="curve")
+    return image
+
+
+def read_image(data):
+    if len(data) > MAX_IMAGE_BYTES:
+        raise ValueError("Ảnh phải nhỏ hơn hoặc bằng 10 MB.")
+    with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
+        if image.width * image.height > MAX_IMAGE_PIXELS:
+            raise ValueError("Ảnh vượt quá 24 megapixel.")
+        return image.convert("RGB")
+
+
+def detect(image, key):
+    buffer = io.BytesIO()
+    image.save(buffer, "JPEG", quality=95)
+    image64 = base64.b64encode(buffer.getvalue()).decode("ascii")
+    boxes = token_plan_vision(
+        TOKEN_PLAN_QWEN, image64, "image/jpeg", *image.size, api_key=key,
+    )
+    regions = []
+    for text, (y1, x1, y2, x2) in boxes:
+        box = [max(0, math.floor(y1)), max(0, math.floor(x1)),
+               min(image.height, math.ceil(y2)), min(image.width, math.ceil(x2))]
+        if isinstance(text, str) and box[0] < box[2] and box[1] < box[3]:
+            regions.append((text, box))
+    return regions
+
+
+def make_record(url, name, caption, relevance, boxes, size, demo):
+    match = POST_URL.fullmatch(url)
+    result = stage({
+        "post_id": match[1] if match else None,
+        "url": url or None,
+        "image": name,
+        "caption": caption,
+        "caption_relevance": relevance,
+    }, None)
+    width, height = size
+    result.update(
+        image_size=[width, height],
+        box_model="demo_fixture" if demo else TOKEN_PLAN_QWEN if boxes is not None else None,
+        detected_boxes=[{"text": text, "bounding_box": box} for text, box in boxes or []],
+        percentage=None,
+        verify=False,
+    )
+    if result["label"] and boxes is not None:
+        label = han(result["label"])
+        matched, aligned, _ = analyze(boxes, label, width, height)
+        percentage = 100 * matched / len(label)
+        result.update(
+            percentage=round(percentage, 4),
+            verify=not demo and percentage > REVIEW_THRESHOLD,
+            ground_truth=[aligned[span] for span in sorted(aligned)],
+        )
+    return result
+
+
+def show_image(image, boxes):
+    preview = image.copy()
+    pen = ImageDraw.Draw(preview)
+    thickness = max(2, round(max(image.size) / 320))
+    for _, (y1, x1, y2, x2) in boxes or []:
+        pen.rectangle((x1, y1, x2 - 1, y2 - 1), outline="#16a34a", width=thickness)
+    st.image(preview, width="stretch")
+
+
+def main():
+    st.set_page_config(page_title="YC1 · Duyệt nhãn ảnh", layout="wide")
+    st.title("YC1 · Duyệt nhãn ảnh")
+    mode = st.radio("Nguồn ảnh", ["Danh sách của thầy", "Ảnh khác", "Mẫu minh họa"], horizontal=True)
+    demo = mode == "Mẫu minh họa"
+    url = ""
+    if mode == "Danh sách của thầy":
+        links = TEACHER_LIST.read_text(encoding="utf-8-sig").split()
+        url = st.selectbox("Bài Facebook", links, format_func=lambda link: f"Bài {link.split('/')[-1]}")
+        st.link_button("Mở bài để lấy ảnh và caption", url)
+    elif mode == "Ảnh khác":
+        url = st.text_input("URL bài Facebook (tùy chọn)").strip()
+        if url and not POST_URL.fullmatch(url):
+            st.error("Nhập URL bài viết dạng https://www.facebook.com/groups/<id>/posts/<id>.")
+            return
+
+    if demo:
+        st.info("Mẫu minh họa dùng box có sẵn để thử luồng duyệt. Chế độ này không gọi Qwen.")
+        image, name, image_id = demo_image(), "yc1-demo.png", "demo"
+    else:
+        uploaded = st.file_uploader("Ảnh của bài viết", type=["jpg", "jpeg", "png", "webp"], key=f"image:{url}")
+        if uploaded is None:
+            return
+        data = uploaded.getvalue()
+        try:
+            image = read_image(data)
+        except (ValueError, OSError, UnidentifiedImageError, Image.DecompressionBombError):
+            st.error("Không mở được ảnh. Hãy chọn ảnh JPEG, PNG hoặc WebP tối đa 10 MB và 24 megapixel.")
+            return
+        image_id = hashlib.sha256(data).hexdigest()
+        name = uploaded.name
+
+    source_key = hashlib.sha256(f"{url}\n{image_id}".encode()).hexdigest()
+    left, right = st.columns(2)
+    with left:
+        boxes = DEMO_BOXES if demo else None
+        if not demo:
+            key = os.environ.get("DASHSCOPE_TOKEN_PLAN_KEY", "").strip()
+            if not key:
+                key = st.text_input("Khóa Qwen Token Plan", type="password").strip()
+            if st.button("Phát hiện box bằng Qwen", disabled=not key):
+                st.session_state.pop("detection", None)
+                with st.spinner("Đang phát hiện vùng chữ…"):
+                    try:
+                        st.session_state["detection"] = (source_key, detect(image, key))
+                    except RuntimeError as error:
+                        st.error(str(error))
+                    except (ValueError, TypeError, KeyError, IndexError, OverflowError):
+                        st.error("Qwen trả dữ liệu box không hợp lệ hoặc chưa hoàn chỉnh.")
+            detection = st.session_state.get("detection")
+            if detection and detection[0] == source_key:
+                boxes = detection[1]
+                st.caption(f"Qwen phát hiện {len(boxes)} vùng chữ.")
+        show_image(image, boxes)
+    with right:
+        caption = st.text_area("Caption gốc", value="天" if demo else "", key=f"caption:{source_key}")
+        review_key = hashlib.sha256(f"{source_key}\n{caption}".encode()).hexdigest()
+        actions = {
+            "Chưa duyệt": None,
+            "Khớp ảnh": "relevant",
+            "Không liên quan": "irrelevant",
+        }
+        review = st.radio("Đối chiếu caption với ảnh", list(actions), key=f"review:{review_key}")
+        result = make_record(url, name, caption, actions[review], boxes, image.size, demo)
+        st.text(f"Caption chuẩn hóa\n{result['caption_clean'] or '∅'}")
+        if result["label"]:
+            st.success(f"Nhãn từ caption: {result['label']}")
+        elif result["status"] == "caption_review_required":
+            st.warning("Cần duyệt caption có chữ Hán–Nôm khớp ảnh.")
+        else:
+            st.warning("Cần nhãn thay thế. Kết quả Qwen đang dùng để xác định box.")
+        if result["percentage"] is not None:
+            st.metric("Tỷ lệ ký tự nhãn khớp OCR", f"{result['percentage']:.2f}%")
+        with st.expander("Xem bản ghi JSONL"):
+            st.json(result, expanded=False)
+        st.download_button(
+            "Tải bản ghi JSONL", json.dumps(result, ensure_ascii=False) + "\n",
+            file_name=f"yc1-{result['post_id'] or 'review'}.jsonl", mime="application/x-ndjson",
+        )
+
+
+if __name__ == "__main__":
+    main()

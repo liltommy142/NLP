@@ -1,0 +1,32 @@
+# YC1 · Duyệt nhãn ảnh
+
+App dùng Qwen Token Plan (`qwen3.8-flash`) để phát hiện các vùng chữ Hán–Nôm. Caption đã chuẩn hóa được ghi vào `label` sau khi người duyệt chọn **Khớp ảnh**. Khi caption rỗng hoặc không liên quan, bản ghi để trống `label` và giữ trạng thái cần nhãn thay thế.
+
+## Chạy trên máy
+
+Từ thư mục gốc của repo, cài Python 3.12 và chạy lệnh trong môi trường ảo.
+
+```sh
+python -m pip install -r projectCK/yc1/requirements.txt
+python -m streamlit run projectCK/yc1/scripts/streamlit_app.py --server.port=8501
+```
+
+Mở [Streamlit trên máy](http://localhost:8501). Chọn **Mẫu minh họa** để kiểm tra luồng duyệt và tải JSONL ngay. Mẫu này dùng box chuẩn bị sẵn và xuất `verify: false`.
+
+Để kiểm tra mẫu thật, chọn một trong 11 URL trong **Danh sách của thầy**. Mở bài bằng tài khoản có quyền xem, lưu ảnh, rồi tải ảnh và nhập đúng caption của bài vào app. Chọn **Ảnh khác** để nhập URL và ảnh ngoài danh sách. Nhập khóa Qwen Token Plan vào ô mật khẩu của phiên hoặc cấu hình biến môi trường `DASHSCOPE_TOKEN_PLAN_KEY` trước khi chạy app. Khi nhấn nút phát hiện box, app gửi ảnh đến Qwen. Caption được xử lý trong app.
+
+JSONL lưu một dòng cho mỗi ảnh được duyệt. `detected_boxes` chứa các box Qwen phát hiện theo thứ tự tọa độ pixel `[ymin, xmin, ymax, xmax]`. `ground_truth` chứa vùng chữ khớp trọn với một phần nhãn. `percentage` chỉ được tính khi đã chọn nhãn và có kết quả box.
+
+## Chạy bằng Docker
+
+Từ thư mục gốc của repo.
+
+```sh
+docker build -f projectCK/yc1/Dockerfile -t projectck-yc1 projectCK
+docker run --rm -p 127.0.0.1:8501:8501 projectck-yc1
+```
+
+Để nộp, mở tunnel từ máy chạy app bằng `cloudflared tunnel --url http://localhost:8501` hoặc `ngrok http 8501`. Giữ app và tunnel chạy trong thời gian thầy test. Với app public, có thể để người kiểm thử tự nhập khóa Qwen theo phiên. Giữ khóa API và cookie Facebook ngoài repo.
+
+- [Danh sách URL của thầy](../reference/詩情畫意筆墨結緣.txt)
+- [Repo Streamlit tham khảo](https://github.com/DucMinhNgo/claude-fb-streamlit)
