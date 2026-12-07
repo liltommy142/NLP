@@ -12,7 +12,7 @@ from pathlib import Path
 import streamlit as st
 from PIL import Image, ImageDraw, UnidentifiedImageError
 
-from yc1_clean_labels import stage
+from yc1_clean_labels import clean_caption, stage
 from yc1_ocr import REVIEW_THRESHOLD, TOKEN_PLAN_QWEN, analyze, han, token_plan_vision
 
 TEACHER_LIST = Path(__file__).resolve().parents[2] / "reference" / "詩情畫意筆墨結緣.txt"
@@ -60,7 +60,7 @@ def detect(image, key):
     return regions
 
 
-def make_record(url, name, caption, relevance, boxes, size, demo):
+def make_record(url, name, caption, relevance, boxes, size, demo, excerpt=""):
     match = POST_URL.fullmatch(url)
     result = stage({
         "post_id": match[1] if match else None,
@@ -69,6 +69,9 @@ def make_record(url, name, caption, relevance, boxes, size, demo):
         "caption": caption,
         "caption_relevance": relevance,
     }, None)
+    if result["label"] and excerpt:
+        result["caption_excerpt"] = excerpt
+        result["label"] = clean_caption(excerpt)
     width, height = size
     result.update(
         image_size=[width, height],
@@ -156,6 +159,10 @@ def main():
         default_caption = "天" if demo else ""
         with st.form(f"caption_review:{source_key}", enter_to_submit=False):
             caption_input = st.text_area("Caption gốc", value=default_caption)
+            excerpt_input = st.text_area(
+                "Đoạn caption khớp ảnh (tùy chọn)",
+                help="Chép đoạn chữ xuất hiện trên ảnh nếu caption còn có lời dẫn hoặc chú thích.",
+            ).strip()
             st.write("Đối chiếu caption với ảnh")
             pending, relevant, irrelevant = st.columns(3)
             with pending:
@@ -166,12 +173,18 @@ def main():
                 reject_caption = st.form_submit_button("Không liên quan")
         if save_pending or accept_caption or reject_caption:
             relevance = "relevant" if accept_caption else "irrelevant" if reject_caption else None
-            st.session_state["caption_review"] = (source_key, caption_input, relevance)
+            excerpt = excerpt_input if accept_caption else ""
+            cleaned_excerpt = han(clean_caption(excerpt))
+            if excerpt and (not cleaned_excerpt or cleaned_excerpt not in han(clean_caption(caption_input))):
+                st.session_state.pop("caption_review", None)
+                st.error("Đoạn khớp ảnh phải chứa chữ Hán–Nôm và nằm trong caption gốc.")
+            else:
+                st.session_state["caption_review"] = (source_key, caption_input, relevance, excerpt)
         saved_review = st.session_state.get("caption_review")
-        caption, relevance = default_caption, None
+        caption, relevance, excerpt = default_caption, None, ""
         if saved_review and saved_review[0] == source_key:
-            _, caption, relevance = saved_review
-        result = make_record(url, name, caption, relevance, boxes, image.size, demo)
+            _, caption, relevance, excerpt = saved_review
+        result = make_record(url, name, caption, relevance, boxes, image.size, demo, excerpt)
         st.text(f"Caption chuẩn hóa\n{result['caption_clean'] or '∅'}")
         if result["label"]:
             st.success(f"Nhãn từ caption: {result['label']}")
