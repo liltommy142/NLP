@@ -148,7 +148,16 @@ def show_image(image, boxes):
     thickness = max(2, round(max(image.size) / 320))
     for _, (y1, x1, y2, x2) in boxes or []:
         pen.rectangle((x1, y1, x2 - 1, y2 - 1), outline="#16a34a", width=thickness)
-    st.image(preview, width="stretch")
+    # Embed the rendered preview so it does not depend on a later /media request.
+    preview.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+    buffer = io.BytesIO()
+    preview.save(buffer, format="JPEG", quality=90)
+    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    alt = "Ảnh bài viết có khung chữ" if boxes else "Ảnh đang duyệt"
+    st.html(
+        f'<img src="data:image/jpeg;base64,{encoded}" alt="{alt}" '
+        'style="display:block;width:100%;height:auto;border-radius:0.5rem">'
+    )
 
 
 def main():
