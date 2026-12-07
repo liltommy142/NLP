@@ -224,7 +224,7 @@ def batch_inputs(configured_key):
         teacher_links = st.checkbox("Thêm 11 bài của thầy")
         key = configured_key
         if not key:
-            key = st.text_input("Khóa Qwen Token Plan (tùy chọn)", type="password",
+            key = st.text_input("Qwen (Token Plan) API Key (tùy chọn)", type="password",
                                 help="Để trống nếu chỉ cần lấy ảnh và caption.").strip()
         submitted = st.form_submit_button("Bắt đầu xử lý danh sách", type="primary")
     if submitted:
@@ -322,7 +322,7 @@ def main():
         key = os.environ.get("DASHSCOPE_TOKEN_PLAN_KEY", "").strip()
         with st.form("start_review", enter_to_submit=False):
             if not key:
-                key = st.text_input("Khóa Qwen Token Plan", type="password").strip()
+                key = st.text_input("Qwen (Token Plan) API Key", type="password").strip()
             start, preview_only = st.columns(2)
             with start:
                 run_qwen = st.form_submit_button("Bắt đầu", type="primary", disabled=not (url or uploaded))
