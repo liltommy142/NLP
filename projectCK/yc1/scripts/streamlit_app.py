@@ -33,7 +33,7 @@ APP_CSS = """
     [data-testid="stFileUploaderDropzone"] { border-radius: 12px; }
     [data-testid="stTabs"] [role="tablist"] { gap: 1rem; }
     button[kind="primary"], button[kind="primaryFormSubmit"] { color: #15192d; }
-    #MainMenu, [data-testid="stMainMenu"], footer { display: none; }
+    #MainMenu, [data-testid="stMainMenu"], [data-testid="stAppDeployButton"], footer { display: none; }
     @media (max-width: 640px) { .block-container { padding-top: 1rem; } }
 </style>
 """
@@ -443,11 +443,11 @@ def main():
             st.write("Đối chiếu caption với ảnh")
             pending, relevant, irrelevant = st.columns(3)
             with pending:
-                save_pending = st.form_submit_button("Chưa duyệt")
+                save_pending = st.form_submit_button("Chưa duyệt", width="stretch")
             with relevant:
-                accept_caption = st.form_submit_button("Khớp ảnh")
+                accept_caption = st.form_submit_button("Khớp ảnh", type="primary", width="stretch")
             with irrelevant:
-                reject_caption = st.form_submit_button("Không liên quan")
+                reject_caption = st.form_submit_button("Không liên quan", width="stretch")
         if save_pending or accept_caption or reject_caption:
             relevance = "relevant" if accept_caption else "irrelevant" if reject_caption else None
             excerpt = excerpt_input if accept_caption else ""
