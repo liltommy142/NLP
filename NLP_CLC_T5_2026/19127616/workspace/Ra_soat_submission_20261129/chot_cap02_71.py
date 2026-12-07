@@ -1,0 +1,8 @@
+from ghi_chot_cap12 import record
+record([
+ dict(id='C071_V370_R241_S01_Y03',flags=[0,0,0],label=1,note='Tự đọc Hán 71 và Việt 370: từ xứ này trở đi, một đường ngang vào Mường Bân, đường chính từ Bái Dương trở lên đều đủ. 此處而下 ở đây chỉ phần hành trình kế tiếp; bản Việt trở đi không tạo lỗi thiếu hay đảo hướng của chính đạo 而上.'),
+ dict(id='C071_V370_R242_S01',han='踰峒瓢樑行三更（路險無水），涉灅樑一更半（水少毒），共一日駐。',flags=[0,0,0],label=1,note='Tự đọc Hán 71/Việt 370, phóng tên cuối cột và đầu cột kế: 瓢樑 là tên núi Bầu Lương, suối 樑/Lương. Khôi phục bộ 氵 của 灅. Ba canh/đường hiểm/không nước, một canh rưỡi/nước hơi độc, cộng một ngày đóng lại khớp. Giữ 峒 dạng chữ chuẩn hoá của chữ núi viết 山 ở trên 同 trên ảnh.'),
+ dict(id='C071_V370_R243_S01_Y01',han='又行入過丘歌山（路險水毒），涉灅歌至站歌，至遵教州三更半（地險水毒），',flags=[0,0,0],label=1,note='Tự đọc Hán 71/Việt 370: đầu cột in 丘歌山, khôi phục 丘 ở chỗ chờ đọc; Nôm Kheo Ca. Sửa 灅 theo bộ thủy trên ảnh. Núi/suối/trạm Ca, châu Tuần Giáo, ba canh rưỡi và hai chú địa hình/nước đều đủ.'),
+ dict(id='C071_V370_R243_S01_Y02',han='行至芒啃二更，共一日駐（地險水少毒）。',flags=[0,0,0],label=1,note='Tự đọc Hán 71/Việt 370 và phóng riêng tên: chữ sau 芒 có 口 bên trái, 肯 bên phải, chép 啃. Tên Mường Khẳng, hai canh, cộng một ngày đóng lại, đất hiểm/nước hơi độc khớp đủ.'),
+ dict(id='C071_V370_R243_S01_Y03',han='行過岸吃（路險水良），涉灅吃，踰峒瓢吃三更半（地少險水毒），',flags=[0,0,0],label=1,note='Tự đọc Hán 71/Việt 370 và phóng đầu cột trái: chữ tên Ngọt là 吃 (口+乞), sửa OCR 叱; tên Biểu là 瓢. Sửa 灅 đúng bộ thủy. Ngàn/suối/núi Biểu Ngọt, ba canh rưỡi, đường hiểm/nước lành và đất hơi hiểm/nước độc đủ. 峒 là dạng chuẩn hoá chữ 山 trên 同 trong bản viết.')
+])

@@ -1,0 +1,36 @@
+# Python environments and caches
+.venv/
+.venv-*/
+.venv_*/
+.python/
+.cache/
+.cv16-cache/
+.cv16-python/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+/NLP_CLC_T5_2026/19127616/workspace/.deps/
+/NLP_CLC_T5_2026/19127616/workspace/.gpu_cap02/
+
+# Local settings and credentials
+/.vscode/
+.env
+.env.*
+!.env.example
+cookies.json
+.runs/
+/Reference/Models/Fine-tuning/Sesame_CSM_(1B)_TTS.ipynb
+
+# Generated output and archives
+/archives/
+/outputs/
+/lab01/output/
+/projectCK/yc1/output/
+/projectCK/yc2/output/
+*.rar
+*.zip
+/NLP_CLC_T5_2026/19127616/workspace/99_Luu_tru/
+
+# Large source data kept locally
+/projectCK/yc1/input/valid.jsonl
+/NLP_CLC_T5_2026/**/Cặp 3_Sách Dạy Về Sự Đánh Giặc Thiêng Liêng (Tập 2).pdf

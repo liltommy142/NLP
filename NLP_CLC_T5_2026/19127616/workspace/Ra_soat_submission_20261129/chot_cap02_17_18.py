@@ -1,0 +1,2 @@
+from ghi_chot_cap12 import record
+record([dict(id='C017-018_V340_R051_S01_Y02',han='鷺頸山在玉佩蟠龍山之……，層層重疊，其間又有禽苑山、腓山、天市山、妲麻山，皆極險峻。',flags=[0,0,0],label=0,note='AI tự đọc trực tiếp ảnh Hán PDF 17–18 và Việt 340 ngày 30/11/2026. Sau 之 có khoảng trống thật trên bản Hán, bản Việt cũng ghi phía...; giữ bằng dấu …… và không coi là mất câu. Đọc tên núi theo nét bản Hán là 禽苑; bản Việt in Huân Bông, chưa xác lập được tương ứng tên riêng nên Label_Target=0, không quy thành thiếu/thừa/mất nội dung. Ba cờ 0 chỉ áp dụng ba loại lỗi được định nghĩa trong template.')])

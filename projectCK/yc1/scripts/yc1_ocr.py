@@ -1,0 +1,311 @@
+"""Run YC1 on one image record. API calls send the image, without its label."""
+
+import argparse
+import base64
+import json
+import math
+import os
+import re
+import unicodedata
+from difflib import SequenceMatcher
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+
+REVIEW_THRESHOLD = 90
+TOKEN_PLAN_QWEN = "qwen3.8-flash"
+TOKEN_PLAN_DEEPSEEK = "deepseek-v4.1-flash"
+
+
+def han(text):
+    return "".join(
+        char for char in text
+        if unicodedata.name(char, "").startswith(
+            ("CJK UNIFIED IDEOGRAPH-", "CJK COMPATIBILITY IDEOGRAPH-")
+        ) or char == "〇"
+    )
+
+
+def request_json(url, headers, payload):
+    request = Request(url, data=json.dumps(payload).encode(), headers={
+        "Content-Type": "application/json", **headers,
+    })
+    try:
+        with urlopen(request, timeout=120) as response:
+            return json.load(response)
+    except HTTPError as error:
+        hint = {
+            400: "check the request and API key",
+            401: "check the API key",
+            403: "check project permissions and API key restrictions",
+            404: "check the model ID and its availability for this project",
+            429: "check quota and rate limits",
+        }.get(error.code, "check the provider status and retry if appropriate")
+        reasons = []
+        request_id = None
+        try:
+            body = json.loads(error.read(65536))
+            if isinstance(body, dict) and isinstance(body.get("error"), dict):
+                api_error = body["error"]
+                details = api_error.get("details", [])
+                codes = [api_error.get("status")]
+                if isinstance(details, list):
+                    codes.extend(
+                        item.get("reason") for item in details
+                        if isinstance(item, dict) and item.get("@type") ==
+                        "type.googleapis.com/google.rpc.ErrorInfo"
+                    )
+                reasons = [
+                    code for code in codes
+                    if isinstance(code, str) and 1 <= len(code) <= 80
+                    and all(char in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_" for char in code)
+                    and code not in headers.values()
+                ]
+            elif isinstance(body, dict):
+                # DashScope returns a top-level code, such as AccessDenied.
+                code = body.get("code")
+                if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_.]{1,80}", code):
+                    reasons = [code]
+                value = body.get("request_id")
+                if isinstance(value, str) and re.fullmatch(r"[A-Fa-f0-9-]{8,64}", value):
+                    request_id = value
+        except (ValueError, OSError):
+            pass
+        suffix = f" [{', '.join(reasons)}]" if reasons else ""
+        if request_id:
+            suffix += f" (request_id={request_id})"
+        if "AccessDenied.Unpurchased" in reasons:
+            hint = "check Model Studio activation and account eligibility"
+        raise RuntimeError(f"OCR API returned HTTP {error.code}{suffix}: {hint}") from None
+    except URLError as error:
+        raise RuntimeError(f"Could not connect to the OCR API: {error.reason}") from None
+    except TimeoutError:
+        raise RuntimeError("OCR API request timed out") from None
+
+
+def required_env(name):
+    value = os.environ.get(name, "").strip()
+    if not value:
+        raise RuntimeError(f"Set {name} in the current PowerShell session")
+    return value
+
+
+def qwen(image64, mime):
+    workspace = required_env("DASHSCOPE_WORKSPACE_ID")
+    region = os.environ.get("DASHSCOPE_REGION", "ap-southeast-1")
+    response = request_json(
+        f"https://{workspace}.{region}.maas.aliyuncs.com/api/v1/services/aigc/"
+        "multimodal-generation/generation",
+        {"Authorization": "Bearer " + required_env("DASHSCOPE_API_KEY")},
+        {
+            "model": "qwen-vl-ocr-2025-11-20",
+            "input": {"messages": [{"role": "user", "content": [
+                {"image": f"data:{mime};base64,{image64}", "enable_rotate": False},
+            ]}]},
+            "parameters": {"ocr_options": {"task": "advanced_recognition"}},
+        },
+    )
+    content = response["output"]["choices"][0]["message"]["content"]
+    result = next(item["ocr_result"] for item in content if "ocr_result" in item)
+    boxes = []
+    for item in result["words_info"]:
+        x, y, width, height, angle = item["rotate_rect"]
+        angle = math.radians(angle)
+        dx = (abs(width * math.cos(angle)) + abs(height * math.sin(angle))) / 2
+        dy = (abs(width * math.sin(angle)) + abs(height * math.cos(angle))) / 2
+        boxes.append((item["text"], [y - dy, x - dx, y + dy, x + dx]))
+    return boxes
+
+
+VISION_PROMPT = (
+    "Transcribe the Chinese calligraphy column by column. Use □ for illegible "
+    "characters. Return only a JSON array of objects with text and box_2d. "
+    "Each box must tightly enclose its column and use "
+    "[ymin,xmin,ymax,xmax] normalized to 0–1000."
+)
+
+
+def vision_boxes(raw, width, height):
+    raw = raw.strip()
+    if raw.startswith("```"):
+        raw = raw.split("\n", 1)[1].rsplit("```", 1)[0]
+    return [
+        (item["text"], [y1 * height / 1000, x1 * width / 1000,
+                        y2 * height / 1000, x2 * width / 1000])
+        for item in json.loads(raw)
+        for y1, x1, y2, x2 in [item["box_2d"]]
+    ]
+
+
+def token_plan_vision(model, image64, mime, width, height):
+    response = request_json(
+        "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/chat/completions",
+        {"Authorization": "Bearer " + required_env("DASHSCOPE_TOKEN_PLAN_KEY")},
+        {"model": model, "messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image64}"}},
+            {"type": "text", "text": VISION_PROMPT},
+        ]}]},
+    )
+    raw = response["choices"][0]["message"]["content"]
+    return vision_boxes(raw, width, height)
+
+
+def gemini(image64, mime, width, height):
+    model = required_env("GEMINI_MODEL").removeprefix("models/")
+    if not model or not all(char.isascii() and (char.isalnum() or char in "-_.") for char in model):
+        raise RuntimeError("GEMINI_MODEL must be a model ID, for example gemini-3.6-flash")
+    response = request_json(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        {"x-goog-api-key": required_env("GEMINI_API_KEY")},
+        {"contents": [{"parts": [
+            {"inlineData": {"mimeType": mime, "data": image64}},
+            {"text": VISION_PROMPT},
+        ]}], "generationConfig": {"responseMimeType": "application/json"}},
+    )
+    parts = response["candidates"][0]["content"]["parts"]
+    raw = "".join(part.get("text", "") for part in parts if not part.get("thought"))
+    return vision_boxes(raw, width, height)
+
+
+def local_boxes(path, width, height):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data["image_size"] != [width, height]:
+        raise ValueError("Saved Qwen result has different image dimensions")
+    raw = data["retry"]["positions"]["raw_response"].strip()
+    if raw.startswith("```"):
+        raw = raw.split("\n", 1)[1].rsplit("```", 1)[0]
+    return [
+        (item["text"], [y1, x1, y2, x2])
+        for item in json.loads(raw)
+        for x1, y1, x2, y2 in [item["box_2d"]]
+    ]
+
+
+def analyze(boxes, label, width, height):
+    # Reading order for the vertical calligraphy in sample 99999.
+    columns = []
+    for text, (y1, x1, y2, x2) in boxes:
+        box = [
+            max(0, math.floor(y1)), max(0, math.floor(x1)),
+            min(height, math.ceil(y2)), min(width, math.ceil(x2)),
+        ]
+        if box[0] < box[2] and box[1] < box[3] and han(text):
+            columns.append({"text": han(text), "bounding_box": box})
+    columns.sort(key=lambda item: (
+        -(item["bounding_box"][1] + item["bounding_box"][3]),
+        item["bounding_box"][0],
+    ))
+    recognized = "".join(item["text"] for item in columns)
+    blocks = SequenceMatcher(None, label, recognized, autojunk=False).get_matching_blocks()
+    matched = sum(block.size for block in blocks)
+
+    # A column-level OCR box is only suitable as ground truth for the
+    # complete column. A substring match cannot locate individual characters.
+    aligned = {}
+    offset = 0
+    for item in columns:
+        end = offset + len(item["text"])
+        for block in blocks:
+            if block.b <= offset and end <= block.b + block.size:
+                start = block.a + offset - block.b
+                aligned[(start, start + len(item["text"]))] = item
+                break
+        offset = end
+    return matched, aligned, columns
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sample", type=Path, help="Single-record JSONL file")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--local-qwen", type=Path, help="Reuse saved Qwen2.5-VL trial")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--offline", action="store_true", help="Use saved OCR only")
+    mode.add_argument("--qwen-only", action="store_true", help="Try Qwen API without Gemini")
+    mode.add_argument("--qwen-token-plan", action="store_true", help="Run Qwen only via Token Plan")
+    mode.add_argument("--token-plan", action="store_true",
+                      help="Run Qwen and add DeepSeek if the score is below 90%%")
+    mode.add_argument("--deepseek-with-qwen", type=Path, metavar="QWEN_JSONL",
+                      help="Compare DeepSeek Token Plan OCR with saved Qwen evidence")
+    args = parser.parse_args()
+    if args.offline and not args.local_qwen:
+        parser.error("--offline requires --local-qwen")
+    if (args.qwen_only or args.qwen_token_plan or args.token_plan
+            or args.deepseek_with_qwen) and args.local_qwen:
+        parser.error("The selected Qwen API mode cannot use --local-qwen")
+    if args.output.exists():
+        parser.error(f"Output already exists: {args.output}. Choose a new output path.")
+
+    from PIL import Image
+
+    record = json.loads(args.sample.read_text(encoding="utf-8-sig"))
+    image_path = args.sample.parent / record["image"].lstrip("/")
+    with Image.open(image_path) as image:
+        width, height = image.size
+        mime = Image.MIME[image.format]
+    label = han(record["label"])
+    if not label:
+        raise ValueError("Label contains no Han characters")
+    image64 = "" if args.offline else base64.b64encode(image_path.read_bytes()).decode("ascii")
+    sources = {}
+    if args.deepseek_with_qwen:
+        saved = json.loads(args.deepseek_with_qwen.read_text(encoding="utf-8-sig"))
+        if any(saved.get(field) != record.get(field) for field in ("post_id", "image", "label")):
+            parser.error("Saved Qwen result belongs to a different sample")
+        primary = TOKEN_PLAN_QWEN
+        evidence = saved.get("ocr_evidence", {})
+        if primary not in evidence:
+            parser.error(f"Saved result has no OCR evidence for {primary}")
+        boxes = [(item["text"], item["bounding_box"]) for item in evidence[primary]]
+    elif args.qwen_token_plan or args.token_plan:
+        primary = TOKEN_PLAN_QWEN
+        boxes = token_plan_vision(primary, image64, mime, width, height)
+    elif args.local_qwen:
+        primary = "qwen_local"
+        boxes = local_boxes(args.local_qwen, width, height)
+    else:
+        primary = "qwen_api"
+        boxes = qwen(image64, mime)
+    sources[primary] = analyze(boxes, label, width, height)
+
+    score = 100 * sources[primary][0] / len(label)
+    if args.deepseek_with_qwen or (args.token_plan and score < REVIEW_THRESHOLD):
+        deepseek_boxes = token_plan_vision(TOKEN_PLAN_DEEPSEEK, image64, mime, width, height)
+        sources[TOKEN_PLAN_DEEPSEEK] = analyze(deepseek_boxes, label, width, height)
+    elif score < REVIEW_THRESHOLD and not (args.offline or args.qwen_only or args.qwen_token_plan):
+        sources["gemini"] = analyze(gemini(image64, mime, width, height), label, width, height)
+
+    # Augment the stronger transcription with complete non-overlapping
+    # label spans from the other source. Keep the OCR evidence for review.
+    ranked = sorted(sources, key=lambda name: sources[name][0], reverse=True)
+    merged = {}
+    for name in ranked:
+        for (start, end), item in sources[name][1].items():
+            if all(end <= a or b <= start for a, b in merged):
+                merged[start, end] = item
+    matched = max(sources[ranked[0]][0], sum(end - start for start, end in merged))
+    percentage = 100 * matched / len(label)
+    complete_boxes = sum(end - start for start, end in merged) == len(label)
+    status = "review_required"
+    if args.offline:
+        status = "offline_trial"
+    elif complete_boxes:
+        status = "ready_for_spot_check"
+    record.update(
+        percentage=round(percentage, 4),
+        verify=percentage > REVIEW_THRESHOLD,
+        ground_truth=[merged[span] for span in sorted(merged)],
+        ocr_status=status,
+        ocr_evidence={name: sources[name][2] for name in ranked},
+    )
+    with args.output.open("x", encoding="utf-8") as output:
+        output.write(json.dumps(record, ensure_ascii=False) + "\n")
+    print(f"{args.output}: {percentage:.2f}% ({status})")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except RuntimeError as error:
+        raise SystemExit(str(error)) from None

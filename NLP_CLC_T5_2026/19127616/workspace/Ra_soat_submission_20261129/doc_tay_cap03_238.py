@@ -1,0 +1,6 @@
+from ghi_nhan_trang import page,W
+import json
+c=['恪羕𠂎爲欺各等𠂎群於代尼㐌濫碎佐𠊚共濫創名𠊚方之','翁聖樞棱欺群於世間德主支秋㐌固𢚸敬重𠊚朱旦耨𠹾累','𠊚𠳒法𠊚如昆𠳒𠳒吒丕時悲除於蓮𡗶别強敬重𠊚𱺵垠𱜢','段次𠄼𨒒没','𠰺格願吟𧗱仍事傷庫德主支秋吧吶𧗱仍理逐𢚸些敬勉𠊚','罷事願吟𠂎麻𪡔','閉饒格求願吧吟𧗱仍事傷庫德主支秋些㐌𠰺𠓀尼時㐌指','朱昆特用麻𠺤共德主𡗶恩怒恩箕雙離悲除些固意𠰺格願','吟朱特訴𪡔𢚸焠勉德主支秋𱺵体𱜢','𱒢油昆㐌揀𥙩調吟𧗱德主支秋𠹾㨂釘飽拘捽時仕推仍事']
+h=[c[0][:-2],c[0][-2:]+c[1]+c[2][:12],c[2][12:],''.join(c[3:7])+c[7][:14],c[7][14:]+c[8],c[9]]
+rs={r['id']:r for r in json.loads((W/'Cai_tien_quy_trinh/candidates.json').read_text(encoding='utf8'))};v={2:rs['Cap03.238.2']['viet'].replace('Phương chỉ','Phương chi').replace('nôi chịu','nỗi chịu'),4:'ĐOẠN THỨ NĂM MƯƠI MỐT\nDạy cách nguyện ngắm về những sự thương khó Đức Chúa Giê-su và nói về những lẽ giục lòng ta kính mến Người bởi sự nguyện ngắm ấy mà ra.\nBấy nhiêu cách cầu nguyện và ngắm về những sự thương khó Đức Chúa Giê-su ta đã dạy trước này thì đã chỉ cho con được dùng mà xin cùng Đức Chúa Trời ơn nọ ơn kia.',5:rs['Cap03.238.5']['viet'].replace('tổ ra','tỏ ra'),6:rs['Cap03.238.6']['viet'].replace('Griê-su','Giê-su').replace('đóng định','đóng đinh')}
+page(238,c,h,[1,1,1,1,1,1],viet=v,note='Khôi phục toàn phụ đề51 bị OCR bỏ, loại chuỗi số rác. Cột tiêu đề được đọc riêng, không dùng lưới24 ô cho tiêu đề ngắn. Sửa Phương chi/nỗi/tỏ/đinh theo bản Việt.')

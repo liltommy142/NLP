@@ -1,0 +1,2 @@
+from ghi_chot_cap12 import record
+record([dict(id='C040-041_V353_R123_S01_Y02',flags=[0,0,0],label=1,note='Tự đọc đầy đủ Hán 40–41 và Việt 353: Hán 有以毒箭插於嫩禹餘糧者不可治; Việt nếu tên độc đã cắm vào củ nâu non thì không thể nào chữa được. Nội dung điều kiện và kết luận đều đủ, không phải khuyết câu. Giữ tên dược vật 禹餘糧 theo chữ nguồn và cách diễn đạt củ nâu của bản dịch. Đây là đối chiếu văn bản lịch sử, không phải xác nhận nội dung y dược.')])

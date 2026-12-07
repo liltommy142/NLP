@@ -1,0 +1,16 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {createRequire} from 'node:module';
+const require=createRequire(process.execPath);
+const {SpreadsheetFile,FileBlob}=await import(pathToFileURL(require.resolve('@oai/artifact-tool')).href);
+const build=path.dirname(fileURLToPath(import.meta.url)),work=path.dirname(build);
+const data=JSON.parse(await fs.readFile(path.join(work,'Cai_tien_quy_trinh/candidates.json'),'utf8'));
+const cap=process.argv[2],id=process.argv[3],rows=data.filter(r=>r.cap===cap);
+const start=rows.findIndex(r=>r.id===id)+3;if(start<3)throw new Error('Unknown pair');
+const working=process.argv.includes('--working');
+const input=working?path.join(work,cap,'06_Cai_tien',`${cap}_Tach_y.xlsx`):path.join(work,'..',`submission/CV16_19127616/02_du_lieu/${cap}/${cap}.xlsx`);
+const wb=await SpreadsheetFile.importXlsx(await FileBlob.load(input));
+const png=await wb.render({sheetName:'Alignment_Dataset',range:`A${start}:K${Math.min(start+2,rows.length+2)}`,scale:1});
+await fs.writeFile(path.join(build,`preview_${cap}${working?'_working':''}.png`),new Uint8Array(await png.arrayBuffer()));
+console.log('Rendered actual '+(working?'working':'submission')+' rows',start,start+2);
