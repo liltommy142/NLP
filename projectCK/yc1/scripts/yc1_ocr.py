@@ -138,10 +138,10 @@ def vision_boxes(raw, width, height):
     ]
 
 
-def token_plan_vision(model, image64, mime, width, height):
+def token_plan_vision(model, image64, mime, width, height, *, api_key=None):
     response = request_json(
         "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/chat/completions",
-        {"Authorization": "Bearer " + required_env("DASHSCOPE_TOKEN_PLAN_KEY")},
+        {"Authorization": "Bearer " + (api_key or required_env("DASHSCOPE_TOKEN_PLAN_KEY"))},
         {"model": model, "messages": [{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image64}"}},
             {"type": "text", "text": VISION_PROMPT},

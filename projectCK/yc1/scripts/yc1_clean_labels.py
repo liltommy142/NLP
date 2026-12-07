@@ -60,7 +60,7 @@ def stage(record, source_line):
     if clean and relevance == "relevant":
         result.update(label=clean, label_source="caption", status="caption_accepted")
         return result
-    if clean and relevance != "irrelevant":
+    if caption.strip() and relevance != "irrelevant":
         result["status"] = "caption_review_required"
         return result
     regions = consensus(evidence)

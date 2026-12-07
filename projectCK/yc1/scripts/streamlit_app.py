@@ -1,0 +1,453 @@
+"""Review YC1 labels alongside Qwen text regions and export one JSONL record."""
+
+import base64
+import hashlib
+import io
+import json
+import math
+import os
+import re
+from html.parser import HTMLParser
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, build_opener
+from pathlib import Path
+
+import streamlit as st
+from PIL import Image, ImageDraw, UnidentifiedImageError
+
+from yc1_clean_labels import clean_caption, stage
+from yc1_ocr import REVIEW_THRESHOLD, TOKEN_PLAN_QWEN, analyze, han, token_plan_vision
+
+TEACHER_LIST = Path(__file__).resolve().parents[2] / "reference" / "詩情畫意筆墨結緣.txt"
+POST_URL = re.compile(r"https://www\.facebook\.com/groups/[0-9]+/posts/([0-9]+)/?")
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_IMAGE_PIXELS = 24_000_000
+DEMO_BOXES = [("天", [29, 74, 116, 157])]
+
+
+def demo_image():
+    image = Image.new("RGB", (230, 146), "#f8f2e4")
+    pen = ImageDraw.Draw(image)
+    for stroke in (
+        [(92, 37), (138, 37)],
+        [(81, 65), (151, 65)],
+        [(116, 38), (114, 71), (105, 91), (82, 109)],
+        [(114, 72), (124, 91), (150, 109)],
+    ):
+        pen.line(stroke, fill="#26221c", width=4, joint="curve")
+    return image
+
+
+def read_image(data):
+    if len(data) > MAX_IMAGE_BYTES:
+        raise ValueError("Ảnh phải nhỏ hơn hoặc bằng 10 MB.")
+    with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
+        if image.width * image.height > MAX_IMAGE_PIXELS:
+            raise ValueError("Ảnh vượt quá 24 megapixel.")
+        return image.convert("RGB")
+
+
+class OpenGraph(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.values = {}
+
+    def handle_starttag(self, tag, attributes):
+        if tag != "meta":
+            return
+        meta = dict(attributes)
+        name, value = meta.get("property"), meta.get("content")
+        if name in {"og:url", "og:image", "og:description"} and value:
+            self.values.setdefault(name, value)
+
+
+class NoRedirect(HTTPRedirectHandler):
+    # Remote fetches are restricted to the validated post and Meta's image CDN.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def facebook_preview(url):
+    if not POST_URL.fullmatch(url):
+        raise ValueError("URL bài viết không hợp lệ.")
+    opener = build_opener(NoRedirect)
+    with opener.open(url, timeout=12) as response:
+        page = response.read(2_000_000).decode("utf-8", errors="replace")
+    metadata = OpenGraph()
+    metadata.feed(page)
+    canonical = metadata.values.get("og:url", "")
+    if canonical.rstrip("/") != url.rstrip("/"):
+        raise ValueError("Facebook không trả về đúng bài đã chọn.")
+    image_url = metadata.values.get("og:image", "")
+    target = urlsplit(image_url)
+    if (target.scheme != "https" or target.username is not None
+            or target.port not in (None, 443)
+            or not (target.hostname or "").endswith(".fbcdn.net")):
+        raise ValueError("Bài viết không có ảnh xem trước từ Facebook.")
+    if any(segment in {"t39.30808-1", "t1.6435-1"} for segment in target.path.split("/")):
+        raise ValueError("Ảnh xem trước là ảnh đại diện, không phải ảnh của bài.")
+    with opener.open(image_url, timeout=12) as response:
+        data = response.read(MAX_IMAGE_BYTES + 1)
+    image = read_image(data)
+    normalized = io.BytesIO()
+    image.save(normalized, format="JPEG", quality=95)
+    return normalized.getvalue(), metadata.values.get("og:description", "")
+
+
+def detect(image, key):
+    buffer = io.BytesIO()
+    image.save(buffer, "JPEG", quality=95)
+    image64 = base64.b64encode(buffer.getvalue()).decode("ascii")
+    boxes = token_plan_vision(
+        TOKEN_PLAN_QWEN, image64, "image/jpeg", *image.size, api_key=key,
+    )
+    regions = []
+    for text, (y1, x1, y2, x2) in boxes:
+        box = [max(0, math.floor(y1)), max(0, math.floor(x1)),
+               min(image.height, math.ceil(y2)), min(image.width, math.ceil(x2))]
+        if isinstance(text, str) and box[0] < box[2] and box[1] < box[3]:
+            regions.append((text, box))
+    return regions
+
+
+def make_record(url, name, caption, relevance, boxes, size, demo, excerpt=""):
+    match = POST_URL.fullmatch(url)
+    result = stage({
+        "post_id": match[1] if match else None,
+        "url": url or None,
+        "image": name,
+        "caption": caption,
+        "caption_relevance": relevance,
+    }, None)
+    if result["label"] and excerpt:
+        result["caption_excerpt"] = excerpt
+        result["label"] = clean_caption(excerpt)
+    width, height = size
+    result.update(
+        image_size=[width, height],
+        box_model="demo_fixture" if demo else TOKEN_PLAN_QWEN if boxes is not None else None,
+        detected_boxes=[{"text": text, "bounding_box": box} for text, box in boxes or []],
+        percentage=None,
+        verify=False,
+    )
+    if result["label"] and boxes is not None:
+        label = han(result["label"])
+        matched, aligned, _ = analyze(boxes, label, width, height)
+        percentage = 100 * matched / len(label)
+        result.update(
+            percentage=round(percentage, 4),
+            verify=not demo and percentage > REVIEW_THRESHOLD,
+            ground_truth=[aligned[span] for span in sorted(aligned)],
+        )
+    return result
+
+
+def show_image(image, boxes):
+    preview = image.copy()
+    pen = ImageDraw.Draw(preview)
+    thickness = max(2, round(max(image.size) / 320))
+    for _, (y1, x1, y2, x2) in boxes or []:
+        pen.rectangle((x1, y1, x2 - 1, y2 - 1), outline="#16a34a", width=thickness)
+    # Embed the rendered preview so it does not depend on a later /media request.
+    preview.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+    buffer = io.BytesIO()
+    preview.save(buffer, format="JPEG", quality=90)
+    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    alt = "Ảnh bài viết có khung chữ" if boxes else "Ảnh đang duyệt"
+    st.html(
+        f'<img src="data:image/jpeg;base64,{encoded}" alt="{alt}" '
+        'style="display:block;width:100%;height:auto;border-radius:0.5rem">'
+    )
+
+
+BATCH_LIMIT = 25
+
+
+def parse_batch_links(text):
+    valid, rejected = [], []
+    for entry in dict.fromkeys(re.split(r"[\s,\[\]\"']+", text.strip())):
+        if not entry:
+            continue
+        candidate = entry if "://" in entry else f"https://{entry}"
+        try:
+            parts = urlsplit(candidate)
+            host = parts.hostname
+            port = parts.port
+        except ValueError:
+            rejected.append(entry)
+            continue
+        post = re.fullmatch(r"/groups/([0-9]+)/(?:posts|permalink)/([0-9]+)/?", parts.path)
+        if (parts.scheme not in {"https", "http"} or port is not None or parts.username is not None
+                or host not in {"www.facebook.com", "facebook.com", "m.facebook.com",
+                                "mbasic.facebook.com"} or not post):
+            rejected.append(entry)
+            continue
+        canonical = f"https://www.facebook.com/groups/{post[1]}/posts/{post[2]}"
+        if canonical not in valid:
+            valid.append(canonical)
+    return valid, rejected
+
+
+def load_batch(links, key):
+    progress = st.progress(0, text="Đang lấy bài viết…")
+    results = {}
+    for index, url in enumerate(links, 1):
+        progress.progress((index - 1) / len(links), text=f"Đang xử lý bài {index}/{len(links)}")
+        try:
+            data, caption = facebook_preview(url)
+            image = read_image(data)
+        except (OSError, ValueError, Image.DecompressionBombError):
+            results[url] = {"status": "Không lấy được ảnh công khai"}
+            continue
+
+        boxes = None
+        status = "Đã lấy ảnh và caption"
+        if key:
+            try:
+                boxes = detect(image, key)
+                status = f"Qwen phát hiện {len(boxes)} vùng"
+            except (RuntimeError, ValueError, TypeError, KeyError, IndexError, OverflowError):
+                status = "Đã lấy ảnh, Qwen chưa trả kết quả"
+        name = f"{POST_URL.fullmatch(url)[1]}-preview.jpg"
+        record = make_record(url, name, caption, None, boxes, image.size, False)
+        results[url] = {"data": data, "record": record, "status": status}
+    progress.empty()
+    return results
+
+
+def batch_inputs(configured_key):
+    with st.form("review_many", enter_to_submit=False):
+        pasted = st.text_area(
+            "Link bài viết Facebook", placeholder="Dán một hoặc nhiều link, mỗi link một dòng."
+        )
+        link_file = st.file_uploader("Hoặc tải danh sách .txt", type=["txt"], max_upload_size=1)
+        teacher_links = st.checkbox("Thêm 11 bài của thầy")
+        key = configured_key
+        if not key:
+            key = st.text_input("Khóa Qwen Token Plan (tùy chọn)", type="password",
+                                help="Để trống nếu chỉ cần lấy ảnh và caption.").strip()
+        submitted = st.form_submit_button("Bắt đầu xử lý danh sách", type="primary")
+    if submitted:
+        try:
+            file_text = link_file.getvalue().decode("utf-8-sig") if link_file else ""
+        except UnicodeDecodeError:
+            st.error("Hãy lưu tệp TXT theo mã hóa UTF-8.")
+            return st.session_state.get("batch_results", {})
+        reference = TEACHER_LIST.read_text(encoding="utf-8-sig") if teacher_links else ""
+        links, rejected = parse_batch_links("\n".join((pasted, file_text, reference)))
+        if rejected:
+            st.warning(f"Bỏ qua {len(rejected)} mục không phải permalink bài nhóm Facebook hợp lệ.")
+        if not links:
+            st.error("Hãy nhập ít nhất một link bài viết dạng /groups/…/posts/… hoặc /permalink/…")
+        elif len(links) > BATCH_LIMIT:
+            st.error(f"Mỗi lượt hỗ trợ tối đa {BATCH_LIMIT} bài để giữ thời gian chờ phù hợp.")
+        else:
+            st.session_state["batch_results"] = load_batch(links, key)
+            st.session_state["batch_reviews"] = {}
+    return st.session_state.get("batch_results", {})
+
+
+def show_batch_results(results):
+    records = []
+    rows = []
+    for url, item in results.items():
+        record = item.get("record")
+        rows.append({
+            "Bài Facebook": url,
+            "Tiến độ": item["status"],
+            "Caption": record["caption"] if record else "",
+            "Nhãn đã duyệt": (record["label"] or "") if record else "",
+            "Box": len(record["detected_boxes"]) if record else 0,
+        })
+        if record:
+            records.append(record)
+    st.subheader("Kết quả theo bài")
+    st.caption(f"{len(records)}/{len(rows)} bài lấy được ảnh.")
+    st.dataframe(rows, hide_index=True,
+                 column_config={"Bài Facebook": st.column_config.LinkColumn()})
+    if records:
+        st.download_button(
+            "Tải JSONL cả lượt",
+            "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records),
+            file_name="yc1-danh-sach.jsonl", mime="application/x-ndjson",
+        )
+
+
+def main():
+    st.set_page_config(page_title="YC1 · Duyệt nhãn ảnh", layout="wide")
+    st.title("YC1 · Duyệt nhãn ảnh")
+    mode = st.radio("Nguồn ảnh", ["Danh sách của thầy", "Nhập nhiều link", "Ảnh khác", "Mẫu minh họa"], horizontal=True)
+    demo = mode == "Mẫu minh họa"
+    teacher_mode = mode == "Danh sách của thầy"
+    batch_mode = mode == "Nhập nhiều link"
+    url = ""
+    default_caption = "天" if demo else ""
+    if teacher_mode:
+        links = TEACHER_LIST.read_text(encoding="utf-8-sig").split()
+        url = st.selectbox("Bài Facebook", links, format_func=lambda link: f"Bài {link.split('/')[-1]}")
+    elif mode == "Ảnh khác":
+        url = st.text_input("URL bài Facebook (tùy chọn)").strip()
+        if url and not POST_URL.fullmatch(url):
+            st.error("Nhập URL bài viết dạng https://www.facebook.com/groups/<id>/posts/<id>.")
+            return
+
+    run_qwen = False
+    if batch_mode:
+        results = batch_inputs(os.environ.get("DASHSCOPE_TOKEN_PLAN_KEY", "").strip())
+        if not results:
+            return
+        summary = st.container()
+        available = [link for link, item in results.items() if "record" in item]
+        if not available:
+            with summary:
+                show_batch_results(results)
+            return
+        url = st.selectbox("Chọn bài để duyệt", available, format_func=lambda link: f"Bài {link.split('/')[-1]}")
+        batch_item = results[url]
+        data, captured = batch_item["data"], batch_item["record"]
+        image = read_image(data)
+        name, default_caption = captured["image"], captured["caption"]
+        image_id = hashlib.sha256(data).hexdigest()
+        batch_boxes = (
+            [(region["text"], region["bounding_box"]) for region in captured["detected_boxes"]]
+            if captured["box_model"] else None
+        )
+    elif demo:
+        st.info("Mẫu minh họa dùng box có sẵn để thử luồng duyệt. Chế độ này không gọi Qwen.")
+        image, name, image_id = demo_image(), "yc1-demo.png", "demo"
+    else:
+        if url:
+            st.link_button("Mở bài trên Facebook", url)
+        uploaded = st.file_uploader("Ảnh của bài viết", type=["jpg", "jpeg", "png", "webp"], key=f"image:{url}")
+        key = os.environ.get("DASHSCOPE_TOKEN_PLAN_KEY", "").strip()
+        with st.form("start_review", enter_to_submit=False):
+            if not key:
+                key = st.text_input("Khóa Qwen Token Plan", type="password").strip()
+            start, preview_only = st.columns(2)
+            with start:
+                run_qwen = st.form_submit_button("Bắt đầu", type="primary", disabled=not (url or uploaded))
+            with preview_only:
+                fetch_only = st.form_submit_button("Chỉ lấy ảnh và caption", disabled=not url or uploaded is not None)
+        if run_qwen and not key:
+            st.warning("Nhập khóa Qwen để phát hiện box hoặc chọn Chỉ lấy ảnh và caption.")
+            return
+
+        preview = st.session_state.get("facebook_preview")
+        if uploaded is None and url and (fetch_only or (run_qwen and (not preview or preview[0] != url))):
+            with st.spinner("Đang lấy ảnh và caption từ Facebook…"):
+                try:
+                    data, caption = facebook_preview(url)
+                except (OSError, ValueError, Image.DecompressionBombError):
+                    st.warning("Facebook chưa trả ảnh xem trước cho bài này. "
+                               "Hãy tải ảnh từ máy hoặc chọn Mẫu minh họa.")
+                    return
+                preview = (url, data, caption)
+                st.session_state["facebook_preview"] = preview
+
+        if uploaded is not None:
+            data, name = uploaded.getvalue(), uploaded.name
+        elif preview and preview[0] == url:
+            _, data, default_caption = preview
+            name = f"{POST_URL.fullmatch(url)[1]}-preview.jpg"
+            st.caption("Ảnh và caption xem trước từ Facebook. Hãy kiểm tra caption trước khi duyệt.")
+        else:
+            return
+        try:
+            image = read_image(data)
+        except (ValueError, OSError, UnidentifiedImageError, Image.DecompressionBombError):
+            st.error("Không mở được ảnh. Hãy chọn ảnh JPEG, PNG hoặc WebP tối đa 10 MB và 24 megapixel.")
+            return
+        image_id = hashlib.sha256(data).hexdigest()
+
+    source_key = hashlib.sha256(f"{url}\n{image_id}".encode()).hexdigest()
+    left, right = st.columns(2)
+    with left:
+        boxes = DEMO_BOXES if demo else None
+        if batch_mode:
+            boxes = batch_boxes
+            st.caption(batch_item["status"])
+        elif not demo:
+            if run_qwen:
+                st.session_state.pop("detection", None)
+                with st.spinner("Đang phát hiện vùng chữ…"):
+                    try:
+                        st.session_state["detection"] = (source_key, detect(image, key))
+                    except RuntimeError as error:
+                        st.error(str(error))
+                    except (ValueError, TypeError, KeyError, IndexError, OverflowError):
+                        st.error("Qwen trả dữ liệu box không hợp lệ hoặc chưa hoàn chỉnh.")
+            detection = st.session_state.get("detection")
+            if detection and detection[0] == source_key:
+                boxes = detection[1]
+                st.caption(f"Qwen phát hiện {len(boxes)} vùng chữ.")
+        show_boxes = st.toggle("Hiện khung chữ", value=True) if boxes else False
+        show_image(image, boxes if show_boxes else None)
+        if not demo:
+            st.download_button("Tải ảnh đang duyệt", data, file_name=name,
+                               mime="application/octet-stream")
+        if boxes:
+            with st.expander("Chữ và tọa độ từng vùng"):
+                st.dataframe(
+                    [{"Chữ nhận dạng": text, "Box [ymin, xmin, ymax, xmax]": box}
+                     for text, box in boxes],
+                    hide_index=True,
+                )
+    with right:
+        reviews = st.session_state.setdefault("batch_reviews", {}) if batch_mode else st.session_state
+        review_slot = source_key if batch_mode else "caption_review"
+        saved_review = reviews.get(review_slot)
+        if saved_review and saved_review[0] != source_key:
+            saved_review = None
+        with st.form(f"caption_review:{source_key}", enter_to_submit=False):
+            caption_input = st.text_area("Caption gốc", value=saved_review[1] if saved_review else default_caption)
+            excerpt_input = st.text_area(
+                "Đoạn caption khớp ảnh (tùy chọn)",
+                value=saved_review[3] if saved_review else "",
+                help="Chép đoạn chữ xuất hiện trên ảnh nếu caption còn có lời dẫn hoặc chú thích.",
+            ).strip()
+            st.write("Đối chiếu caption với ảnh")
+            pending, relevant, irrelevant = st.columns(3)
+            with pending:
+                save_pending = st.form_submit_button("Chưa duyệt")
+            with relevant:
+                accept_caption = st.form_submit_button("Khớp ảnh")
+            with irrelevant:
+                reject_caption = st.form_submit_button("Không liên quan")
+        if save_pending or accept_caption or reject_caption:
+            relevance = "relevant" if accept_caption else "irrelevant" if reject_caption else None
+            excerpt = excerpt_input if accept_caption else ""
+            cleaned_excerpt = han(clean_caption(excerpt))
+            if excerpt and (not cleaned_excerpt or cleaned_excerpt not in han(clean_caption(caption_input))):
+                reviews.pop(review_slot, None)
+                st.error("Đoạn khớp ảnh phải chứa chữ Hán–Nôm và nằm trong caption gốc.")
+            else:
+                reviews[review_slot] = (source_key, caption_input, relevance, excerpt)
+        saved_review = reviews.get(review_slot)
+        caption, relevance, excerpt = default_caption, None, ""
+        if saved_review and saved_review[0] == source_key:
+            _, caption, relevance, excerpt = saved_review
+        result = make_record(url, name, caption, relevance, boxes, image.size, demo, excerpt)
+        st.text(f"Caption chuẩn hóa\n{result['caption_clean'] or '∅'}")
+        if result["label"]:
+            st.success(f"Nhãn từ caption: {result['label']}")
+        elif result["status"] == "caption_review_required":
+            st.warning("Cần duyệt caption có chữ Hán–Nôm khớp ảnh.")
+        else:
+            st.warning("Cần nhãn thay thế. Hãy kiểm tra ảnh trước khi bổ sung nhãn.")
+        if result["percentage"] is not None:
+            st.metric("Tỷ lệ ký tự nhãn khớp OCR", f"{result['percentage']:.2f}%")
+        with st.expander("Xem bản ghi JSONL"):
+            st.json(result, expanded=False)
+        st.download_button(
+            "Tải bản ghi JSONL", json.dumps(result, ensure_ascii=False) + "\n",
+            file_name=f"yc1-{result['post_id'] or 'review'}.jsonl", mime="application/x-ndjson",
+        )
+
+    if batch_mode:
+        batch_item["record"] = result
+        with summary:
+            show_batch_results(results)
+
+
+if __name__ == "__main__":
+    main()
