@@ -9,17 +9,14 @@
 __pycache__/
 *.py[cod]
 .ipynb_checkpoints/
-/NLP_CLC_T5_2026/19127616/workspace/.deps/
-/NLP_CLC_T5_2026/19127616/workspace/.gpu_cap02/
 
 # Local settings and credentials
-/.vscode/
+.vscode/
 .env
 .env.*
 !.env.example
 cookies.json
 .runs/
-/Reference/Models/Fine-tuning/Sesame_CSM_(1B)_TTS.ipynb
 
 # Generated output and archives
 /archives/
@@ -29,8 +26,12 @@ cookies.json
 /projectCK/yc2/output/
 *.rar
 *.zip
-/NLP_CLC_T5_2026/19127616/workspace/99_Luu_tru/
 
-# Large source data kept locally
-/projectCK/yc1/input/valid.jsonl
-/NLP_CLC_T5_2026/**/Cặp 3_Sách Dạy Về Sự Đánh Giặc Thiêng Liêng (Tập 2).pdf
+# Course data, submissions and reference material kept locally.
+# Tracked source remains visible to Git. Add a specific exception to publish new files here.
+/NLP_CLC_T5_2026/*
+/Reference/*
+!/Reference/Templates/
+/lab01/LabOCR.pdf
+/projectCK/reference/
+/projectCK/yc1/input/
