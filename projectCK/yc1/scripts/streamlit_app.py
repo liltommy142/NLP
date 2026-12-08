@@ -176,7 +176,8 @@ THEME_SWITCH = """
     const app = button?.closest('[data-testid="stApp"]');
     if (!app || button.dataset.initialized) return;
     button.dataset.initialized = "true";
-    const preferenceKey = "yc1-theme-selected";
+    const preferenceKey = "yc1-theme-manual";
+    const legacyKey = "yc1-theme-selected";
     const menu = () => document.querySelector('[data-testid="stMainMenuButton"]');
     const sync = () => {
         button.disabled = !menu();
@@ -184,7 +185,7 @@ THEME_SWITCH = """
     };
     sync();
     new MutationObserver(sync).observe(app, { attributes: true, attributeFilter: ["class", "style"] });
-    const selectTheme = (theme, restoreFocus) => {
+    const selectTheme = (theme, manual) => {
         const mainMenu = menu();
         if (!mainMenu || button.hasAttribute("aria-busy")) return;
         button.dataset.switching = "true";
@@ -194,7 +195,7 @@ THEME_SWITCH = """
             delete button.dataset.switching;
             button.removeAttribute("aria-busy");
             sync();
-            if (restoreFocus) button.focus();
+            if (manual) button.focus();
         };
         const observer = new MutationObserver(() => {
             const choice = document.querySelector(`[data-testid="stMainMenuItem-theme-${theme}"]`);
@@ -202,7 +203,7 @@ THEME_SWITCH = """
             observer.disconnect();
             clearTimeout(timeout);
             choice.click();
-            localStorage.setItem(preferenceKey, "true");
+            if (manual) localStorage.setItem(preferenceKey, "true");
             requestAnimationFrame(finish);
         });
         const timeout = setTimeout(() => {
@@ -215,7 +216,17 @@ THEME_SWITCH = """
     button.addEventListener("click", () => {
         selectTheme(button.getAttribute("aria-checked") === "true" ? "Light" : "Dark", true);
     });
-    if (!localStorage.getItem(preferenceKey)) selectTheme("Light", false);
+    const isDark = button.getAttribute("aria-checked") === "true";
+    // The previous version applied Light automatically, so only its Dark choice can be migrated.
+    if (localStorage.getItem(legacyKey)) {
+        if (isDark) localStorage.setItem(preferenceKey, "true");
+        localStorage.removeItem(legacyKey);
+    }
+    if (!localStorage.getItem(preferenceKey)) {
+        const hour = new Date().getHours();
+        const useDark = hour < 6 || hour >= 18;
+        if (useDark !== isDark) selectTheme(useDark ? "Dark" : "Light", false);
+    }
 })();
 </script>
 """
