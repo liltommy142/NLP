@@ -167,7 +167,8 @@ APP_CSS = """
 
 # Use Streamlit's theme menu so inputs, alerts and canvas tables share the same theme.
 THEME_SWITCH = """
-<button class="yc1-theme-switch" type="button" role="switch" aria-checked="false" disabled>
+<button class="yc1-theme-switch" type="button" role="switch" aria-checked="false"
+        title="App chọn nền theo giờ địa phương khi bạn chưa đổi thủ công" disabled>
     <span class="yc1-theme-track" aria-hidden="true"></span>Giao diện tối
 </button>
 <script>
