@@ -59,14 +59,69 @@ QWEN_PROVIDERS = {
 
 APP_CSS = """
 <style>
-    .block-container { max-width: 1280px; padding-top: 2rem; padding-bottom: 2.5rem; }
-    [data-testid="stVerticalBlockBorderWrapper"],
-    [data-testid="stForm"],
-    [data-testid="stFileUploaderDropzone"] { border-radius: 12px; }
-    [data-testid="stTabs"] [role="tablist"] { gap: 1rem; }
-    button[kind="primary"], button[kind="primaryFormSubmit"] { color: #15192d; }
+    .block-container { max-width: 1200px; padding: 3.1rem 2.3rem 3rem; }
+    .st-key-yc1_intro {
+        border: 1px solid #35493e;
+        border-radius: 1.3rem;
+        padding: clamp(1.25rem, 4vw, 2.5rem);
+        background: linear-gradient(110deg, #24372d, #192620 62%, #141d19);
+    }
+    .st-key-yc1_intro [data-testid="stVerticalBlock"] { gap: .35rem; }
+    .st-key-yc1_intro h1 {
+        padding: 0;
+        letter-spacing: -.04em;
+        font-size: clamp(2rem, 5vw, 3.35rem);
+        line-height: 1.05;
+    }
+    .yc1-kicker {
+        color: #B8DFC7;
+        margin: 0;
+        font-size: .78rem;
+        font-weight: 650;
+        letter-spacing: .13em;
+    }
+    .st-key-yc1_intro [data-testid="stCaptionContainer"] p { color: #C8D7CF; }
+    [data-testid="stTabs"] [role="tablist"] { gap: 1.25rem; }
+    [data-testid="stTabs"] [role="tab"] { min-height: 2.85rem; font-weight: 650; }
+    [data-testid="stTabs"] [role="tabpanel"] { padding-top: .85rem; }
+    :is(.st-key-yc1_sources, .st-key-yc1_settings, .st-key-yc1_image, .st-key-yc1_review) {
+        background: #151e1a;
+        border-radius: 1rem;
+    }
+    .st-key-yc1_settings { background: #17211c; }
+    .st-key-yc1_sources [data-testid="stRadio"] [role="radiogroup"] { gap: .5rem; }
+    .st-key-yc1_sources [data-testid="stRadio"] [role="radiogroup"] label {
+        background: #1b2520;
+        border: 1px solid #35453c;
+        border-radius: .65rem;
+        margin: 0;
+        padding: .45rem .7rem;
+    }
+    .st-key-yc1_sources [data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) {
+        background: #26382e;
+        border-color: #80aa8e;
+    }
+    .yc1-preview {
+        background: #0f1512;
+        border: 1px solid #35453c;
+        border-radius: .8rem;
+        margin: 0;
+        overflow: hidden;
+    }
+    .yc1-preview img { display: block; width: 100%; max-height: 79vh; object-fit: contain; }
+    .st-key-yc1_review code { white-space: pre-wrap; overflow-wrap: anywhere; }
+    button[kind="primary"], button[kind="primaryFormSubmit"] { color: #12231a; }
     #MainMenu, [data-testid="stMainMenu"], [data-testid="stAppDeployButton"], footer { display: none; }
-    @media (max-width: 640px) { .block-container { padding-top: 1rem; } }
+    @media (max-width: 760px) {
+        .block-container { padding: 2.35rem 1rem 2rem; }
+        :is(.st-key-yc1_sources_layout, .st-key-yc1_review_layout) [data-testid="stHorizontalBlock"] {
+            flex-wrap: wrap;
+        }
+        :is(.st-key-yc1_sources_layout, .st-key-yc1_review_layout) [data-testid="stColumn"] {
+            flex: 1 1 100%;
+            min-width: 0;
+        }
+    }
 </style>
 """
 
@@ -310,8 +365,7 @@ def show_image(image, boxes):
     encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
     alt = "Ảnh bài viết có khung chữ" if boxes else "Ảnh đang duyệt"
     st.html(
-        f'<img src="data:image/jpeg;base64,{encoded}" alt="{alt}" '
-        'style="display:block;width:100%;height:auto;border-radius:0.5rem">'
+        f'<figure class="yc1-preview"><img src="data:image/jpeg;base64,{encoded}" alt="{alt}"></figure>'
     )
 
 
@@ -433,17 +487,22 @@ def show_batch_results(results):
 def main():
     st.set_page_config(page_title="YC1 · Duyệt nhãn ảnh", layout="wide", initial_sidebar_state="collapsed")
     st.html(APP_CSS)
-    st.title("YC1 · Duyệt nhãn ảnh", anchor=False)
-    st.caption("Đối chiếu chữ Hán–Nôm trên ảnh với caption và xuất nhãn JSONL.")
+    with st.container(key="yc1_intro"):
+        st.html('<p class="yc1-kicker">YC1 / HÁN–NÔM</p>')
+        st.title("Duyệt nhãn ảnh", anchor=False)
+        st.caption("Đối chiếu chữ trên ảnh với caption và xuất nhãn JSONL.")
     input_tab, review_tab = st.tabs(["Nguồn dữ liệu", "Duyệt kết quả"])
     empty_review = review_tab.empty()
     empty_review.info("Chọn nguồn và mở ảnh trong tab Nguồn dữ liệu để bắt đầu duyệt.")
 
-    source_panel = input_tab.container(border=True)
+    with input_tab.container(key="yc1_sources_layout"):
+        source_col, settings_col = st.columns([1.55, 1], gap="medium")
+    source_panel = source_col.container(key="yc1_sources", border=True)
     with source_panel:
+        st.subheader("Chọn ảnh", anchor=False)
         mode = st.radio(
             "Nguồn ảnh", ["Danh sách của thầy", "Nhập nhiều link", "Ảnh khác", "Mẫu minh họa"],
-            horizontal=True,
+            horizontal=True, label_visibility="collapsed",
         )
     demo = mode == "Mẫu minh họa"
     teacher_mode = mode == "Danh sách của thầy"
@@ -459,7 +518,11 @@ def main():
             if url and not POST_URL.fullmatch(url):
                 st.error("Nhập URL bài viết dạng https://www.facebook.com/groups/<id>/posts/<id>.")
                 return
-        if not demo:
+    with settings_col.container(key="yc1_settings", border=True):
+        st.subheader("Cấu hình nhận dạng", anchor=False)
+        if demo:
+            st.caption("Mẫu minh họa có sẵn ảnh và khung chữ. Mở tab Duyệt kết quả để thử gán nhãn.")
+        else:
             qwen_config = qwen_inputs()
             provider, model, key = qwen_config
             gemini_config = gemini_inputs()
@@ -491,8 +554,6 @@ def main():
             if box_model else None
         )
     elif demo:
-        with source_panel:
-            st.info("Mẫu minh họa dùng box có sẵn để thử luồng duyệt. Chế độ này không gọi Qwen.")
         image, name, image_id = demo_image(), "yc1-demo.png", "demo"
     else:
         with source_panel:
@@ -542,9 +603,9 @@ def main():
     empty_review.empty()
     source_key = hashlib.sha256(f"{url}\n{image_id}".encode()).hexdigest()
     fallbacks = st.session_state.setdefault("batch_ocr_fallbacks" if batch_mode else "ocr_fallbacks", {})
-    with review_tab:
-        left, right = st.columns([1.05, 1], gap="large")
-    with left, st.container(border=True):
+    with review_tab.container(key="yc1_review_layout"):
+        left, right = st.columns([1.18, 1], gap="medium")
+    with left.container(key="yc1_image", border=True):
         st.subheader("Ảnh và khung chữ", anchor=False)
         boxes = DEMO_BOXES if demo else None
         if batch_mode:
@@ -581,8 +642,8 @@ def main():
                      for text, box in boxes],
                     hide_index=True,
                 )
-    with right, st.container(border=True):
-        st.subheader("Nhãn từ caption", anchor=False)
+    with right.container(key="yc1_review", border=True):
+        st.subheader("Duyệt nhãn", anchor=False)
         reviews = st.session_state.setdefault("batch_reviews", {}) if batch_mode else st.session_state
         review_slot = source_key if batch_mode else "caption_review"
         saved_review = reviews.get(review_slot)
