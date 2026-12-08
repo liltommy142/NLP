@@ -10,12 +10,13 @@ import unicodedata
 from difflib import SequenceMatcher
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 
 REVIEW_THRESHOLD = 90
 TOKEN_PLAN_QWEN = "qwen3.8-flash"
 TOKEN_PLAN_DEEPSEEK = "deepseek-v4.1-flash"
+TOKEN_PLAN_BASE_URL = "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
 
 
 def han(text):
@@ -27,12 +28,17 @@ def han(text):
     )
 
 
-def request_json(url, headers, payload):
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def request_json(url, headers, payload, *, open_response=urlopen):
     request = Request(url, data=json.dumps(payload).encode(), headers={
         "Content-Type": "application/json", **headers,
     })
     try:
-        with urlopen(request, timeout=120) as response:
+        with open_response(request, timeout=120) as response:
             return json.load(response)
     except HTTPError as error:
         hint = {
@@ -124,31 +130,57 @@ VISION_PROMPT = (
     "Each box must tightly enclose its column and use "
     "[ymin,xmin,ymax,xmax] normalized to 0–1000."
 )
+FIT_VISION_PROMPT = (
+    "Transcribe the Chinese calligraphy column by column, right to left and "
+    "top to bottom. Use □ for illegible characters. Return a JSON object "
+    'with a "lines" array. Each line contains "text" and "bounding_box". '
+    "Enclose one complete column per box, excluding decorations. Use "
+    "[ymin,xmin,ymax,xmax] normalized to the original image dimensions (0–1000)."
+)
 
 
 def vision_boxes(raw, width, height):
+    if not isinstance(raw, str):
+        raise ValueError("Expected JSON text from the vision model")
     raw = raw.strip()
     if raw.startswith("```"):
         raw = raw.split("\n", 1)[1].rsplit("```", 1)[0]
+    items = json.loads(raw)
+    if isinstance(items, dict):
+        items = items.get("lines", items.get("results"))
+    if not isinstance(items, list):
+        raise ValueError("Expected a list of text regions")
     return [
         (item["text"], [y1 * height / 1000, x1 * width / 1000,
                         y2 * height / 1000, x2 * width / 1000])
-        for item in json.loads(raw)
-        for y1, x1, y2, x2 in [item["box_2d"]]
+        for item in items
+        for y1, x1, y2, x2 in [item["box_2d"] if "box_2d" in item else item["bounding_box"]]
     ]
 
 
-def token_plan_vision(model, image64, mime, width, height, *, api_key=None):
+def compatible_vision(base_url, model, image64, mime, width, height, *, api_key, fit_format=False):
+    prompt = FIT_VISION_PROMPT if fit_format else VISION_PROMPT
+    payload = {"model": model, "messages": [{"role": "user", "content": [
+        {"type": "text", "text": prompt},
+        {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image64}"}},
+    ]}]}
+    if fit_format:
+        payload.update(response_format={"type": "json_object"}, temperature=0.1)
     response = request_json(
-        "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/chat/completions",
-        {"Authorization": "Bearer " + (api_key or required_env("DASHSCOPE_TOKEN_PLAN_KEY"))},
-        {"model": model, "messages": [{"role": "user", "content": [
-            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image64}"}},
-            {"type": "text", "text": VISION_PROMPT},
-        ]}]},
+        f"{base_url.rstrip('/')}/chat/completions",
+        {"Authorization": "Bearer " + api_key},
+        payload,
+        open_response=build_opener(NoRedirect).open,
     )
     raw = response["choices"][0]["message"]["content"]
     return vision_boxes(raw, width, height)
+
+
+def token_plan_vision(model, image64, mime, width, height, *, api_key=None):
+    return compatible_vision(
+        TOKEN_PLAN_BASE_URL, model, image64, mime, width, height,
+        api_key=api_key or required_env("DASHSCOPE_TOKEN_PLAN_KEY"),
+    )
 
 
 def gemini(image64, mime, width, height):

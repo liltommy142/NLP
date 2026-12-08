@@ -7,22 +7,53 @@ import json
 import math
 import os
 import re
+from dataclasses import dataclass
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, build_opener
+from urllib.request import build_opener
 from pathlib import Path
 
 import streamlit as st
 from PIL import Image, ImageDraw, UnidentifiedImageError
 
 from yc1_clean_labels import clean_caption, stage
-from yc1_ocr import REVIEW_THRESHOLD, TOKEN_PLAN_QWEN, analyze, han, token_plan_vision
+from yc1_ocr import (
+    REVIEW_THRESHOLD, TOKEN_PLAN_BASE_URL, TOKEN_PLAN_QWEN, NoRedirect,
+    analyze, compatible_vision, han,
+)
 
 TEACHER_LIST = Path(__file__).resolve().parents[2] / "reference" / "詩情畫意筆墨結緣.txt"
 POST_URL = re.compile(r"https://www\.facebook\.com/groups/[0-9]+/posts/([0-9]+)/?")
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_PIXELS = 24_000_000
 DEMO_BOXES = [("天", [29, 74, 116, 157])]
+
+
+@dataclass(frozen=True)
+class QwenProvider:
+    base_url: str
+    model: str
+    key_env: str
+    fit_format: bool = False
+
+
+QWEN_PROVIDERS = {
+    "Alibaba Cloud · Token Plan": QwenProvider(
+        TOKEN_PLAN_BASE_URL, TOKEN_PLAN_QWEN, "DASHSCOPE_TOKEN_PLAN_KEY",
+    ),
+    "Alibaba Cloud · DashScope quốc tế (Singapore)": QwenProvider(
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        "qwen3-vl-plus", "DASHSCOPE_INTL_API_KEY",
+    ),
+    "Alibaba Cloud · DashScope Trung Quốc (Bắc Kinh)": QwenProvider(
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "qwen3-vl-plus", "DASHSCOPE_API_KEY",
+    ),
+    "FIT HCMUS": QwenProvider(
+        "https://api-fit.hcmus.edu.vn/v1", "Qwen3.6-27B-CTX-256K", "FIT_API_KEY",
+        fit_format=True,
+    ),
+}
 
 
 APP_CSS = """
@@ -75,12 +106,6 @@ class OpenGraph(HTMLParser):
             self.values.setdefault(name, value)
 
 
-class NoRedirect(HTTPRedirectHandler):
-    # Remote fetches are restricted to the validated post and Meta's image CDN.
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 def facebook_preview(url):
     if not POST_URL.fullmatch(url):
         raise ValueError("URL bài viết không hợp lệ.")
@@ -108,12 +133,40 @@ def facebook_preview(url):
     return normalized.getvalue(), metadata.values.get("og:description", "")
 
 
-def detect(image, key):
+def qwen_inputs():
+    providers = dict(QWEN_PROVIDERS)
+    custom_base = os.environ.get("QWEN_CUSTOM_BASE_URL", "").strip().rstrip("/")
+    try:
+        custom = urlsplit(custom_base)
+        if (custom.scheme == "https" and custom.hostname and custom.username is None
+                and custom.port in (None, 443) and not custom.query and not custom.fragment):
+            providers["Qwen · Endpoint do quản trị viên cấu hình"] = QwenProvider(
+                custom_base, os.environ.get("QWEN_CUSTOM_MODEL", "").strip(), "QWEN_CUSTOM_API_KEY",
+            )
+    except ValueError:
+        pass
+
+    provider_name = st.selectbox("Nhà cung cấp Qwen", providers, key="qwen_provider")
+    provider = providers[provider_name]
+    key = st.text_input(
+        "API key Qwen của bạn", type="password", key=f"qwen_key:{provider_name}",
+        help="Dùng khóa do nhà cung cấp đã chọn cấp. Để trống nếu chỉ lấy ảnh và caption.",
+    ).strip()
+    with st.expander("Đổi model Qwen"):
+        model = st.text_input(
+            "Model ID", placeholder=provider.model, key=f"qwen_model:{provider_name}",
+            help="Dùng tên model hỗ trợ ảnh mà khóa của bạn có quyền gọi.",
+        ).strip() or provider.model
+    return provider, model, key or os.environ.get(provider.key_env, "").strip()
+
+
+def detect(image, provider, model, key):
     buffer = io.BytesIO()
     image.save(buffer, "JPEG", quality=95)
     image64 = base64.b64encode(buffer.getvalue()).decode("ascii")
-    boxes = token_plan_vision(
-        TOKEN_PLAN_QWEN, image64, "image/jpeg", *image.size, api_key=key,
+    boxes = compatible_vision(
+        provider.base_url, model, image64, "image/jpeg", *image.size,
+        api_key=key, fit_format=provider.fit_format,
     )
     regions = []
     for text, (y1, x1, y2, x2) in boxes:
@@ -124,7 +177,7 @@ def detect(image, key):
     return regions
 
 
-def make_record(url, name, caption, relevance, boxes, size, demo, excerpt=""):
+def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *, box_model=None):
     match = POST_URL.fullmatch(url)
     result = stage({
         "post_id": match[1] if match else None,
@@ -139,7 +192,7 @@ def make_record(url, name, caption, relevance, boxes, size, demo, excerpt=""):
     width, height = size
     result.update(
         image_size=[width, height],
-        box_model="demo_fixture" if demo else TOKEN_PLAN_QWEN if boxes is not None else None,
+        box_model="demo_fixture" if demo else box_model,
         detected_boxes=[{"text": text, "bounding_box": box} for text, box in boxes or []],
         percentage=None,
         verify=False,
@@ -202,7 +255,7 @@ def parse_batch_links(text):
     return valid, rejected
 
 
-def load_batch(links, key):
+def load_batch(links, provider, model, key):
     progress = st.progress(0, text="Đang lấy bài viết…")
     results = {}
     for index, url in enumerate(links, 1):
@@ -218,28 +271,27 @@ def load_batch(links, key):
         status = "Đã lấy ảnh và caption"
         if key:
             try:
-                boxes = detect(image, key)
+                boxes = detect(image, provider, model, key)
                 status = f"Qwen phát hiện {len(boxes)} vùng"
-            except (RuntimeError, ValueError, TypeError, KeyError, IndexError, OverflowError):
-                status = "Đã lấy ảnh, Qwen chưa trả kết quả"
+            except RuntimeError as error:
+                status = f"Đã lấy ảnh · {error}"
+            except (ValueError, TypeError, KeyError, IndexError, OverflowError):
+                status = "Đã lấy ảnh · Qwen trả dữ liệu box không hợp lệ."
         name = f"{POST_URL.fullmatch(url)[1]}-preview.jpg"
-        record = make_record(url, name, caption, None, boxes, image.size, False)
+        record = make_record(url, name, caption, None, boxes, image.size, False,
+                             box_model=model if boxes is not None else None)
         results[url] = {"data": data, "record": record, "status": status}
     progress.empty()
     return results
 
 
-def batch_inputs(configured_key):
+def batch_inputs(provider, model, key):
     with st.form("review_many", enter_to_submit=False, border=False):
         pasted = st.text_area(
             "Link bài viết Facebook", placeholder="Dán một hoặc nhiều link, mỗi link một dòng."
         )
         link_file = st.file_uploader("Hoặc tải danh sách .txt", type=["txt"], max_upload_size=1)
         teacher_links = st.checkbox("Thêm 11 bài của thầy")
-        key = configured_key
-        if not key:
-            key = st.text_input("Qwen (Token Plan) API Key (tùy chọn)", type="password",
-                                help="Để trống nếu chỉ cần lấy ảnh và caption.").strip()
         submitted = st.form_submit_button("Bắt đầu xử lý danh sách", type="primary")
     if submitted:
         try:
@@ -255,8 +307,10 @@ def batch_inputs(configured_key):
             st.error("Hãy nhập ít nhất một link bài viết dạng /groups/…/posts/… hoặc /permalink/…")
         elif len(links) > BATCH_LIMIT:
             st.error(f"Mỗi lượt hỗ trợ tối đa {BATCH_LIMIT} bài để giữ thời gian chờ phù hợp.")
+        elif key and not model:
+            st.error("Nhập Model ID hỗ trợ ảnh trước khi gọi Qwen.")
         else:
-            st.session_state["batch_results"] = load_batch(links, key)
+            st.session_state["batch_results"] = load_batch(links, provider, model, key)
             st.session_state["batch_reviews"] = {}
     return st.session_state.get("batch_results", {})
 
@@ -316,11 +370,14 @@ def main():
             if url and not POST_URL.fullmatch(url):
                 st.error("Nhập URL bài viết dạng https://www.facebook.com/groups/<id>/posts/<id>.")
                 return
+        if not demo:
+            provider, model, key = qwen_inputs()
 
     run_qwen = False
+    box_model = None
     if batch_mode:
         with source_panel:
-            results = batch_inputs(os.environ.get("DASHSCOPE_TOKEN_PLAN_KEY", "").strip())
+            results = batch_inputs(provider, model, key)
         if not results:
             return
         empty_review.empty()
@@ -337,9 +394,10 @@ def main():
         image = read_image(data)
         name, default_caption = captured["image"], captured["caption"]
         image_id = hashlib.sha256(data).hexdigest()
+        box_model = captured["box_model"]
         batch_boxes = (
             [(region["text"], region["bounding_box"]) for region in captured["detected_boxes"]]
-            if captured["box_model"] else None
+            if box_model else None
         )
     elif demo:
         with source_panel:
@@ -350,10 +408,7 @@ def main():
             if url:
                 st.link_button("Mở bài trên Facebook", url)
             uploaded = st.file_uploader("Ảnh của bài viết", type=["jpg", "jpeg", "png", "webp"], key=f"image:{url}")
-            key = os.environ.get("DASHSCOPE_TOKEN_PLAN_KEY", "").strip()
             with st.form("start_review", enter_to_submit=False, border=False):
-                if not key:
-                    key = st.text_input("Qwen (Token Plan) API Key", type="password").strip()
                 start, preview_only = st.columns(2)
                 with start:
                     run_qwen = st.form_submit_button("Bắt đầu", type="primary", disabled=not (url or uploaded))
@@ -361,6 +416,9 @@ def main():
                     fetch_only = st.form_submit_button("Chỉ lấy ảnh và caption", disabled=not url or uploaded is not None)
             if run_qwen and not key:
                 st.warning("Nhập khóa Qwen để phát hiện box hoặc chọn Chỉ lấy ảnh và caption.")
+                return
+            if run_qwen and not model:
+                st.warning("Nhập Model ID hỗ trợ ảnh trước khi gọi Qwen.")
                 return
 
             preview = st.session_state.get("facebook_preview")
@@ -405,7 +463,7 @@ def main():
                 st.session_state.pop("detection", None)
                 with source_panel, st.spinner("Đang phát hiện vùng chữ…"):
                     try:
-                        st.session_state["detection"] = (source_key, detect(image, key))
+                        st.session_state["detection"] = (source_key, detect(image, provider, model, key), model)
                     except RuntimeError as error:
                         st.error(str(error))
                     except (ValueError, TypeError, KeyError, IndexError, OverflowError):
@@ -413,6 +471,7 @@ def main():
             detection = st.session_state.get("detection")
             if detection and detection[0] == source_key:
                 boxes = detection[1]
+                box_model = detection[2] if len(detection) > 2 else TOKEN_PLAN_QWEN
                 st.caption(f"Qwen phát hiện {len(boxes)} vùng chữ.")
         show_boxes = st.toggle("Hiện khung chữ", value=True) if boxes else False
         show_image(image, boxes if show_boxes else None)
@@ -461,7 +520,9 @@ def main():
         caption, relevance, excerpt = default_caption, None, ""
         if saved_review and saved_review[0] == source_key:
             _, caption, relevance, excerpt = saved_review
-        result = make_record(url, name, caption, relevance, boxes, image.size, demo, excerpt)
+        result = make_record(
+            url, name, caption, relevance, boxes, image.size, demo, excerpt, box_model=box_model,
+        )
         with st.expander("Caption chuẩn hóa"):
             st.text(result["caption_clean"] or "∅")
         if result["label"]:
