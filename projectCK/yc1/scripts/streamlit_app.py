@@ -61,57 +61,91 @@ APP_CSS = """
 <style>
     .block-container { max-width: 1200px; padding: 4.7rem 2.3rem 3rem; }
     .st-key-yc1_intro {
-        border: 1px solid #35493e;
+        border: 1px solid light-dark(#bdd3c3, #35493e);
         border-radius: 1.3rem;
         padding: clamp(1.25rem, 4vw, 2.5rem);
-        background: linear-gradient(110deg, #24372d, #192620 62%, #141d19);
+        background: linear-gradient(110deg, light-dark(#e0efe4, #24372d),
+            light-dark(#eef5ef, #192620) 62%, light-dark(#f9fbf8, #141d19));
     }
     .st-key-yc1_intro [data-testid="stVerticalBlock"] { gap: .35rem; }
     .st-key-yc1_intro h1 {
-        padding: 0;
+        padding: 0 0 .4rem;
         letter-spacing: -.04em;
         font-size: clamp(2rem, 5vw, 3.35rem);
         line-height: 1.05;
     }
     .yc1-kicker {
-        color: #B8DFC7;
+        color: light-dark(#28583d, #B8DFC7);
         margin: 0;
         font-size: .78rem;
         font-weight: 650;
         letter-spacing: .13em;
     }
-    .st-key-yc1_intro [data-testid="stCaptionContainer"] p { color: #C8D7CF; }
+    .st-key-yc1_intro [data-testid="stCaptionContainer"] p { color: light-dark(#415a4b, #C8D7CF); }
     [data-testid="stTabs"] [role="tablist"] { gap: 1.25rem; }
     [data-testid="stTabs"] [role="tab"] { min-height: 2.85rem; font-weight: 650; }
     [data-testid="stTabs"] [role="tabpanel"] { padding-top: .85rem; }
     :is(.st-key-yc1_sources, .st-key-yc1_settings, .st-key-yc1_image, .st-key-yc1_review) {
-        background: #151e1a;
+        background: light-dark(#fff, #151e1a);
         border-radius: 1rem;
     }
-    .st-key-yc1_settings { background: #17211c; }
+    .st-key-yc1_settings { background: light-dark(#f1f6f2, #17211c); }
     .st-key-yc1_sources [data-testid="stRadio"] [role="radiogroup"] { gap: .5rem; }
     .st-key-yc1_sources [data-testid="stRadio"] [role="radiogroup"] label {
-        background: #1b2520;
-        border: 1px solid #35453c;
+        background: light-dark(#f8fbf8, #1b2520);
+        border: 1px solid light-dark(#c5d5ca, #35453c);
         border-radius: .65rem;
         margin: 0;
         padding: .45rem .7rem;
     }
     .st-key-yc1_sources [data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) {
-        background: #26382e;
-        border-color: #80aa8e;
+        background: light-dark(#e0efe4, #26382e);
+        border-color: light-dark(#5b896c, #80aa8e);
     }
     .yc1-preview {
-        background: #0f1512;
-        border: 1px solid #35453c;
+        background: light-dark(#e9efe9, #0f1512);
+        border: 1px solid light-dark(#c5d5ca, #35453c);
         border-radius: .8rem;
         margin: 0;
         overflow: hidden;
     }
     .yc1-preview img { display: block; width: 100%; max-height: 79vh; object-fit: contain; }
     .st-key-yc1_review code { white-space: pre-wrap; overflow-wrap: anywhere; }
-    button[kind="primary"], button[kind="primaryFormSubmit"] { color: #12231a; }
-    #MainMenu, [data-testid="stMainMenu"], [data-testid="stAppDeployButton"], footer { display: none; }
+    button[kind="primary"], button[kind="primaryFormSubmit"] { color: light-dark(#fff, #12231a); }
+    .yc1-theme-switch {
+        display: inline-flex;
+        align-items: center;
+        gap: .55rem;
+        padding: .42rem .6rem;
+        border: 1px solid light-dark(#a6bdad, #648171);
+        border-radius: .65rem;
+        background: light-dark(#f8fbf8, #192620);
+        color: light-dark(#274536, #e4f0e8);
+        font-size: .82rem;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .yc1-theme-switch:disabled { display: none; }
+    .st-key-yc1_theme_control { text-align: right; }
+    .yc1-theme-switch:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+    .yc1-theme-track {
+        display: flex;
+        width: 1.85rem;
+        padding: .17rem;
+        border-radius: 1rem;
+        background: light-dark(#c3d6c8, #567363);
+    }
+    .yc1-theme-track::after {
+        content: "";
+        width: .7rem;
+        height: .7rem;
+        border-radius: 50%;
+        background: light-dark(#2c6548, #ecf6ee);
+    }
+    .yc1-theme-switch[aria-checked="true"] .yc1-theme-track { justify-content: flex-end; }
+    [data-testid="stAppDeployButton"], footer { display: none; }
+    body:has(.yc1-theme-switch:not(:disabled)) [data-testid="stMainMenuButton"] { visibility: hidden; }
+    body:has(.yc1-theme-switch[data-switching]) .stMainMenuPopover { visibility: hidden !important; }
     @media (max-width: 760px) {
         .block-container { padding: 4.25rem 1rem 2rem; }
         :is(.st-key-yc1_sources_layout, .st-key-yc1_review_layout) [data-testid="stHorizontalBlock"] {
@@ -122,7 +156,68 @@ APP_CSS = """
             min-width: 0;
         }
     }
+    @media (max-width: 600px) {
+        .st-key-yc1_intro [data-testid="stHorizontalBlock"] { flex-wrap: wrap; gap: .7rem; }
+        .st-key-yc1_intro [data-testid="stColumn"] { flex: 1 1 100%; min-width: 0; }
+        .st-key-yc1_theme_control { text-align: left; }
+    }
 </style>
+"""
+
+
+# Use Streamlit's theme menu so inputs, alerts and canvas tables share the same theme.
+THEME_SWITCH = """
+<button class="yc1-theme-switch" type="button" role="switch" aria-checked="false" disabled>
+    <span class="yc1-theme-track" aria-hidden="true"></span>Giao diện tối
+</button>
+<script>
+(() => {
+    const button = document.querySelector(".yc1-theme-switch");
+    const app = button?.closest('[data-testid="stApp"]');
+    if (!app || button.dataset.initialized) return;
+    button.dataset.initialized = "true";
+    const preferenceKey = "yc1-theme-selected";
+    const menu = () => document.querySelector('[data-testid="stMainMenuButton"]');
+    const sync = () => {
+        button.disabled = !menu();
+        button.setAttribute("aria-checked", String(getComputedStyle(app).colorScheme === "dark"));
+    };
+    sync();
+    new MutationObserver(sync).observe(app, { attributes: true, attributeFilter: ["class", "style"] });
+    const selectTheme = (theme, restoreFocus) => {
+        const mainMenu = menu();
+        if (!mainMenu || button.hasAttribute("aria-busy")) return;
+        button.dataset.switching = "true";
+        button.setAttribute("aria-busy", "true");
+        const finish = () => {
+            if (mainMenu.getAttribute("aria-expanded") === "true") mainMenu.click();
+            delete button.dataset.switching;
+            button.removeAttribute("aria-busy");
+            sync();
+            if (restoreFocus) button.focus();
+        };
+        const observer = new MutationObserver(() => {
+            const choice = document.querySelector(`[data-testid="stMainMenuItem-theme-${theme}"]`);
+            if (!choice) return;
+            observer.disconnect();
+            clearTimeout(timeout);
+            choice.click();
+            localStorage.setItem(preferenceKey, "true");
+            requestAnimationFrame(finish);
+        });
+        const timeout = setTimeout(() => {
+            observer.disconnect();
+            finish();
+        }, 1000);
+        observer.observe(document.body, { childList: true, subtree: true });
+        mainMenu.click();
+    };
+    button.addEventListener("click", () => {
+        selectTheme(button.getAttribute("aria-checked") === "true" ? "Light" : "Dark", true);
+    });
+    if (!localStorage.getItem(preferenceKey)) selectTheme("Light", false);
+})();
+</script>
 """
 
 
@@ -488,9 +583,13 @@ def main():
     st.set_page_config(page_title="YC1 · Duyệt nhãn ảnh", layout="wide", initial_sidebar_state="collapsed")
     st.html(APP_CSS)
     with st.container(key="yc1_intro"):
-        st.html('<p class="yc1-kicker">YC1 / HÁN–NÔM</p>')
-        st.title("Duyệt nhãn ảnh", anchor=False)
-        st.caption("Đối chiếu chữ trên ảnh với caption và xuất nhãn JSONL.")
+        heading, theme = st.columns([3, 1], gap="small")
+        with heading:
+            st.html('<p class="yc1-kicker">YC1 / HÁN–NÔM</p>')
+            st.title("Duyệt nhãn ảnh", anchor=False)
+            st.caption("Đối chiếu chữ trên ảnh với caption và xuất nhãn JSONL.")
+        with theme.container(key="yc1_theme_control"):
+            st.html(THEME_SWITCH, unsafe_allow_javascript=True)
     input_tab, review_tab = st.tabs(["Nguồn dữ liệu", "Duyệt kết quả"])
     empty_review = review_tab.empty()
     empty_review.info("Chọn nguồn và mở ảnh trong tab Nguồn dữ liệu để bắt đầu duyệt.")

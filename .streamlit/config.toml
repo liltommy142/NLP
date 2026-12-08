@@ -1,11 +1,20 @@
 [theme]
-base = "dark"
+base = "light"
+font = "sans serif"
+baseRadius = "medium"
+buttonRadius = "medium"
+showWidgetBorder = true
+
+[theme.light]
+primaryColor = "#2C6548"
+backgroundColor = "#F5F8F5"
+secondaryBackgroundColor = "#EDF3EE"
+textColor = "#192E22"
+borderColor = "#C5D5CA"
+
+[theme.dark]
 primaryColor = "#B8DFC7"
 backgroundColor = "#101614"
 secondaryBackgroundColor = "#1B2521"
 textColor = "#EEF4EF"
 borderColor = "#35453C"
-font = "sans serif"
-baseRadius = "medium"
-buttonRadius = "medium"
-showWidgetBorder = true
