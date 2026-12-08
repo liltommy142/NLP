@@ -4,18 +4,18 @@ App dùng Qwen để phát hiện các vùng chữ Hán–Nôm. Caption đã chu
 
 ## Cấu hình khóa dùng chung
 
-Quản trị viên lưu khóa trong **Settings → Secrets** của app trên Streamlit Community Cloud. Với tài khoản Alibaba Token Plan, cấu hình tối thiểu là:
+Quản trị viên lưu khóa trong **Settings → Secrets** của app trên Streamlit Community Cloud. Mặc định app dùng model `qwen3-vl-plus` qua DashScope quốc tế (Singapore):
 
 ```toml
-DASHSCOPE_TOKEN_PLAN_KEY = "khóa Token Plan"
+DASHSCOPE_INTL_API_KEY = "khóa DashScope quốc tế"
 ```
 
 Khách mở app và bấm **Bắt đầu** để dùng khóa chung. App gửi ảnh đến API đã cấu hình, xử lý caption tại máy chủ và lưu tên model thực tế trong `box_model`.
 
 | `YC1_QWEN_PROVIDER` | Model mặc định | Tên khóa trong Secrets |
 |---|---|---|
-| `token_plan` (mặc định) | `qwen3.8-flash` | `DASHSCOPE_TOKEN_PLAN_KEY` |
-| `dashscope_intl` | `qwen3-vl-plus` | `DASHSCOPE_INTL_API_KEY` |
+| `dashscope_intl` (mặc định) | `qwen3-vl-plus` | `DASHSCOPE_INTL_API_KEY` |
+| `token_plan` | `qwen3.8-flash` | `DASHSCOPE_TOKEN_PLAN_KEY` |
 | `dashscope_cn` | `qwen3-vl-plus` | `DASHSCOPE_API_KEY` |
 | `fit` | `Qwen3.6-27B-CTX-256K` | `FIT_API_KEY` |
 

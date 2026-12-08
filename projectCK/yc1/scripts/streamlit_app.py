@@ -361,7 +361,7 @@ def server_setting(name):
 
 
 def qwen_settings():
-    provider_name = server_setting("YC1_QWEN_PROVIDER") or "token_plan"
+    provider_name = server_setting("YC1_QWEN_PROVIDER") or "dashscope_intl"
     provider = QWEN_PROVIDERS.get(provider_name)
     if provider_name == "custom":
         base_url = server_setting("QWEN_CUSTOM_BASE_URL").rstrip("/")
@@ -694,9 +694,9 @@ def main():
             provider, model, key = qwen_config
             gemini_config = gemini_settings()
             if key and model:
-                st.caption("Qwen phát hiện khung chữ khi bấm Bắt đầu.")
+                st.caption(f"{model} phát hiện khung chữ khi bấm Bắt đầu.")
             else:
-                st.info("Nhận dạng Qwen chưa được cấu hình. Bạn vẫn có thể lấy ảnh và duyệt caption.")
+                st.info(f"{model or 'Qwen'} chưa được cấu hình. Bạn vẫn có thể lấy ảnh và duyệt caption.")
 
     run_qwen = False
     box_model = None
