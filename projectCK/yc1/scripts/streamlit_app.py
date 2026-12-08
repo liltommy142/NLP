@@ -97,7 +97,10 @@ APP_CSS = """
         color: light-dark(#fffdf8, #27140f);
         padding: .25rem .42rem;
     }
-    .st-key-yc1_intro [data-testid="stCaptionContainer"] { opacity: 1; }
+    .st-key-yc1_intro [data-testid="stCaptionContainer"] {
+        opacity: 1;
+        margin-top: 1rem;
+    }
     .st-key-yc1_intro [data-testid="stCaptionContainer"] p {
         color: var(--yc1-muted);
         font-size: .95rem;
@@ -168,6 +171,9 @@ APP_CSS = """
         cursor: pointer;
     }
     .yc1-theme-switch:disabled { display: none; }
+    .yc1-theme-label { color: var(--yc1-muted); }
+    .yc1-theme-switch[aria-checked="false"] .yc1-theme-label-light,
+    .yc1-theme-switch[aria-checked="true"] .yc1-theme-label-dark { color: var(--yc1-accent); }
     .st-key-yc1_theme_control { text-align: right; }
     .yc1-theme-switch:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
     .yc1-theme-track {
@@ -214,9 +220,11 @@ APP_CSS = """
 
 # Use Streamlit's theme menu so inputs, alerts and canvas tables share the same theme.
 THEME_SWITCH = """
-<button class="yc1-theme-switch" type="button" role="switch" aria-checked="false"
+<button class="yc1-theme-switch" type="button" role="switch" aria-label="Giao diện tối" aria-checked="false"
         title="App chọn nền theo giờ địa phương khi bạn chưa đổi thủ công" disabled>
-    <span class="yc1-theme-track" aria-hidden="true"></span>Giao diện tối
+    <span class="yc1-theme-label yc1-theme-label-light" aria-hidden="true">Sáng</span>
+    <span class="yc1-theme-track" aria-hidden="true"></span>
+    <span class="yc1-theme-label yc1-theme-label-dark" aria-hidden="true">Tối</span>
 </button>
 <script>
 (() => {
