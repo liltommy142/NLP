@@ -59,7 +59,7 @@ QWEN_PROVIDERS = {
 
 APP_CSS = """
 <style>
-    .block-container { max-width: 1200px; padding: 3.1rem 2.3rem 3rem; }
+    .block-container { max-width: 1200px; padding: 4.7rem 2.3rem 3rem; }
     .st-key-yc1_intro {
         border: 1px solid #35493e;
         border-radius: 1.3rem;
@@ -113,7 +113,7 @@ APP_CSS = """
     button[kind="primary"], button[kind="primaryFormSubmit"] { color: #12231a; }
     #MainMenu, [data-testid="stMainMenu"], [data-testid="stAppDeployButton"], footer { display: none; }
     @media (max-width: 760px) {
-        .block-container { padding: 2.35rem 1rem 2rem; }
+        .block-container { padding: 4.25rem 1rem 2rem; }
         :is(.st-key-yc1_sources_layout, .st-key-yc1_review_layout) [data-testid="stHorizontalBlock"] {
             flex-wrap: wrap;
         }
@@ -559,13 +559,20 @@ def main():
         with source_panel:
             if url:
                 st.link_button("Mở bài trên Facebook", url)
-            uploaded = st.file_uploader("Ảnh của bài viết", type=["jpg", "jpeg", "png", "webp"], key=f"image:{url}")
+            uploaded = st.file_uploader(
+                "Ảnh của bài viết", type=["jpg", "jpeg", "png", "webp"], key=f"image:{url}",
+                max_upload_size=MAX_IMAGE_BYTES // (1024 * 1024),
+            )
             with st.form("start_review", enter_to_submit=False, border=False):
                 start, preview_only = st.columns(2)
                 with start:
-                    run_qwen = st.form_submit_button("Bắt đầu", type="primary", disabled=not (url or uploaded))
+                    run_qwen = st.form_submit_button(
+                        "Bắt đầu", type="primary", width="stretch", disabled=not (url or uploaded),
+                    )
                 with preview_only:
-                    fetch_only = st.form_submit_button("Chỉ lấy ảnh và caption", disabled=not url or uploaded is not None)
+                    fetch_only = st.form_submit_button(
+                        "Chỉ lấy ảnh và caption", width="stretch", disabled=not url or uploaded is not None,
+                    )
             if run_qwen and not key:
                 st.warning("Nhập khóa Qwen để phát hiện box hoặc chọn Chỉ lấy ảnh và caption.")
                 return
