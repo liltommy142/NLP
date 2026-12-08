@@ -6,15 +6,15 @@ buttonRadius = "medium"
 showWidgetBorder = true
 
 [theme.light]
-primaryColor = "#2C6548"
-backgroundColor = "#F5F8F5"
-secondaryBackgroundColor = "#EDF3EE"
-textColor = "#192E22"
-borderColor = "#C5D5CA"
+primaryColor = "#A13B2D"
+backgroundColor = "#F7F4EE"
+secondaryBackgroundColor = "#F1ECE3"
+textColor = "#2B241E"
+borderColor = "#D8CFC1"
 
 [theme.dark]
-primaryColor = "#B8DFC7"
-backgroundColor = "#101614"
-secondaryBackgroundColor = "#1B2521"
-textColor = "#EEF4EF"
-borderColor = "#35453C"
+primaryColor = "#F2A38C"
+backgroundColor = "#1B1816"
+secondaryBackgroundColor = "#2D2621"
+textColor = "#F3EAE0"
+borderColor = "#514138"

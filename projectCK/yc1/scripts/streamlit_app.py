@@ -59,68 +59,110 @@ QWEN_PROVIDERS = {
 
 APP_CSS = """
 <style>
-    .block-container { max-width: 1200px; padding: 4.7rem 2.3rem 3rem; }
+    [data-testid="stApp"] {
+        --yc1-ink: light-dark(#2b241e, #f3eae0);
+        --yc1-muted: light-dark(#6e5e50, #beac9f);
+        --yc1-line: light-dark(#d8cfc1, #514138);
+        --yc1-paper: light-dark(#fffdf8, #241e1b);
+        --yc1-accent: light-dark(#a13b2d, #f2a38c);
+        --yc1-selected: light-dark(#f8e9df, #402a24);
+    }
+    .block-container { max-width: 1160px; padding: 4.55rem 2rem 3rem; }
     .st-key-yc1_intro {
-        border: 1px solid light-dark(#bdd3c3, #35493e);
-        border-radius: 1.3rem;
-        padding: clamp(1.25rem, 4vw, 2.5rem);
-        background: linear-gradient(110deg, light-dark(#e0efe4, #24372d),
-            light-dark(#eef5ef, #192620) 62%, light-dark(#f9fbf8, #141d19));
+        border-top: 2px solid var(--yc1-ink);
+        padding-block: 1.1rem 1rem;
     }
     .st-key-yc1_intro [data-testid="stVerticalBlock"] { gap: .35rem; }
     .st-key-yc1_intro h1 {
-        padding: 0 0 .4rem;
-        letter-spacing: -.04em;
-        font-size: clamp(2rem, 5vw, 3.35rem);
-        line-height: 1.05;
+        padding: 0 0 .55rem;
+        font-family: Georgia, serif;
+        font-weight: 700;
+        letter-spacing: -.05em;
+        font-size: clamp(2.35rem, 6vw, 4.15rem);
+        line-height: 1.07;
     }
     .yc1-kicker {
-        color: light-dark(#28583d, #B8DFC7);
+        display: inline-flex;
+        align-items: center;
+        gap: .65rem;
+        color: var(--yc1-ink);
         margin: 0;
         font-size: .78rem;
+        font-weight: 700;
+        letter-spacing: .11em;
+    }
+    .yc1-kicker span {
+        background: var(--yc1-accent);
+        border-radius: .2rem;
+        color: light-dark(#fffdf8, #27140f);
+        padding: .25rem .42rem;
+    }
+    .st-key-yc1_intro [data-testid="stCaptionContainer"] { opacity: 1; }
+    .st-key-yc1_intro [data-testid="stCaptionContainer"] p {
+        color: var(--yc1-muted);
+        font-size: .95rem;
+    }
+    [data-testid="stTabs"] [role="tablist"] { gap: .4rem; }
+    [data-testid="stTabs"] [role="tab"] {
+        min-height: 2.6rem;
+        padding-inline: 1rem;
         font-weight: 650;
-        letter-spacing: .13em;
+        border-radius: .45rem .45rem 0 0;
     }
-    .st-key-yc1_intro [data-testid="stCaptionContainer"] p { color: light-dark(#415a4b, #C8D7CF); }
-    [data-testid="stTabs"] [role="tablist"] { gap: 1.25rem; }
-    [data-testid="stTabs"] [role="tab"] { min-height: 2.85rem; font-weight: 650; }
-    [data-testid="stTabs"] [role="tabpanel"] { padding-top: .85rem; }
+    [data-testid="stTabs"] [role="tab"][aria-selected="true"] { background: var(--yc1-selected); }
+    [data-testid="stTabs"] [role="tabpanel"] { padding-top: .95rem; }
     :is(.st-key-yc1_sources, .st-key-yc1_settings, .st-key-yc1_image, .st-key-yc1_review) {
-        background: light-dark(#fff, #151e1a);
-        border-radius: 1rem;
+        background: var(--yc1-paper);
+        border-radius: .8rem;
+        padding: clamp(1rem, 2.3vw, 1.6rem);
     }
-    .st-key-yc1_settings { background: light-dark(#f1f6f2, #17211c); }
-    .st-key-yc1_sources [data-testid="stRadio"] [role="radiogroup"] { gap: .5rem; }
+    :is(.st-key-yc1_sources, .st-key-yc1_settings, .st-key-yc1_image, .st-key-yc1_review) h3 {
+        padding: 0;
+        font-size: 1.25rem;
+        letter-spacing: -.025em;
+    }
+    .st-key-yc1_settings { background: light-dark(#f3eee5, #27211d); }
+    .st-key-yc1_sources [data-testid="stRadio"] [role="radiogroup"] {
+        display: grid;
+        width: 100%;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        align-items: stretch;
+        gap: .45rem;
+    }
     .st-key-yc1_sources [data-testid="stRadio"] [role="radiogroup"] label {
-        background: light-dark(#f8fbf8, #1b2520);
-        border: 1px solid light-dark(#c5d5ca, #35453c);
-        border-radius: .65rem;
+        min-height: 2.65rem;
+        background: var(--yc1-paper);
+        border: 1px solid var(--yc1-line);
+        border-radius: .5rem;
         margin: 0;
-        padding: .45rem .7rem;
+        padding: .4rem .65rem;
     }
     .st-key-yc1_sources [data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) {
-        background: light-dark(#e0efe4, #26382e);
-        border-color: light-dark(#5b896c, #80aa8e);
+        background: var(--yc1-selected);
+        border-color: var(--yc1-accent);
+    }
+    .st-key-yc1_sources [data-testid="stFileUploaderDropzone"] {
+        border: 1px dashed var(--yc1-line);
     }
     .yc1-preview {
-        background: light-dark(#e9efe9, #0f1512);
-        border: 1px solid light-dark(#c5d5ca, #35453c);
-        border-radius: .8rem;
+        background: light-dark(#ede7db, #1b1816);
+        border: 1px solid var(--yc1-line);
+        border-radius: .65rem;
         margin: 0;
         overflow: hidden;
     }
     .yc1-preview img { display: block; width: 100%; max-height: 79vh; object-fit: contain; }
     .st-key-yc1_review code { white-space: pre-wrap; overflow-wrap: anywhere; }
-    button[kind="primary"], button[kind="primaryFormSubmit"] { color: light-dark(#fff, #12231a); }
+    button[kind="primary"], button[kind="primaryFormSubmit"] { color: light-dark(#fff, #27140f); }
     .yc1-theme-switch {
         display: inline-flex;
         align-items: center;
         gap: .55rem;
         padding: .42rem .6rem;
-        border: 1px solid light-dark(#a6bdad, #648171);
-        border-radius: .65rem;
-        background: light-dark(#f8fbf8, #192620);
-        color: light-dark(#274536, #e4f0e8);
+        border: 1px solid var(--yc1-line);
+        border-radius: 2rem;
+        background: var(--yc1-paper);
+        color: var(--yc1-ink);
         font-size: .82rem;
         font-weight: 600;
         cursor: pointer;
@@ -133,14 +175,14 @@ APP_CSS = """
         width: 1.85rem;
         padding: .17rem;
         border-radius: 1rem;
-        background: light-dark(#c3d6c8, #567363);
+        background: light-dark(#e2d6c9, #6e473b);
     }
     .yc1-theme-track::after {
         content: "";
         width: .7rem;
         height: .7rem;
         border-radius: 50%;
-        background: light-dark(#2c6548, #ecf6ee);
+        background: var(--yc1-accent);
     }
     .yc1-theme-switch[aria-checked="true"] .yc1-theme-track { justify-content: flex-end; }
     [data-testid="stAppDeployButton"], footer { display: none; }
@@ -160,6 +202,11 @@ APP_CSS = """
         .st-key-yc1_intro [data-testid="stHorizontalBlock"] { flex-wrap: wrap; gap: .7rem; }
         .st-key-yc1_intro [data-testid="stColumn"] { flex: 1 1 100%; min-width: 0; }
         .st-key-yc1_theme_control { text-align: left; }
+    }
+    @media (max-width: 355px) {
+        .st-key-yc1_sources [data-testid="stRadio"] [role="radiogroup"] {
+            grid-template-columns: 1fr;
+        }
     }
 </style>
 """
@@ -597,17 +644,19 @@ def main():
     with st.container(key="yc1_intro"):
         heading, theme = st.columns([3, 1], gap="small")
         with heading:
-            st.html('<p class="yc1-kicker">YC1 / HÁN–NÔM</p>')
+            st.html('<p class="yc1-kicker"><span>YC1</span> OCR HÁN–NÔM</p>')
             st.title("Duyệt nhãn ảnh", anchor=False)
             st.caption("Đối chiếu chữ trên ảnh với caption và xuất nhãn JSONL.")
         with theme.container(key="yc1_theme_control"):
             st.html(THEME_SWITCH, unsafe_allow_javascript=True)
     input_tab, review_tab = st.tabs(["Nguồn dữ liệu", "Duyệt kết quả"])
     empty_review = review_tab.empty()
-    empty_review.info("Chọn nguồn và mở ảnh trong tab Nguồn dữ liệu để bắt đầu duyệt.")
+    with empty_review.container(border=True):
+        st.subheader("Chưa có ảnh để duyệt", anchor=False)
+        st.caption("Mở ảnh trong Nguồn dữ liệu hoặc chọn Mẫu minh họa để thử duyệt.")
 
     with input_tab.container(key="yc1_sources_layout"):
-        source_col, settings_col = st.columns([1.55, 1], gap="medium")
+        source_col, settings_col = st.columns([1.65, 1], gap="medium")
     source_panel = source_col.container(key="yc1_sources", border=True)
     with source_panel:
         st.subheader("Chọn ảnh", anchor=False)
@@ -722,7 +771,7 @@ def main():
     source_key = hashlib.sha256(f"{url}\n{image_id}".encode()).hexdigest()
     fallbacks = st.session_state.setdefault("batch_ocr_fallbacks" if batch_mode else "ocr_fallbacks", {})
     with review_tab.container(key="yc1_review_layout"):
-        left, right = st.columns([1.18, 1], gap="medium")
+        left, right = st.columns([1.25, 1], gap="medium")
     with left.container(key="yc1_image", border=True):
         st.subheader("Ảnh và khung chữ", anchor=False)
         boxes = DEMO_BOXES if demo else None
@@ -798,8 +847,6 @@ def main():
         result = make_record(
             url, name, caption, relevance, boxes, image.size, demo, excerpt, box_model=box_model,
         )
-        with st.expander("Caption chuẩn hóa"):
-            st.text(result["caption_clean"] or "∅")
         if result["label"]:
             st.success(f"Nhãn từ caption: {result['label']}")
         elif result["status"] == "caption_review_required":
@@ -810,14 +857,17 @@ def main():
             st.warning("Cần nhãn thay thế. Hãy kiểm tra ảnh trước khi bổ sung nhãn.")
         if result["status"] in {"caption_accepted", "caption_review_required"} and fallback:
             fallback["accepted"] = False
-        if result["percentage"] is not None:
-            st.metric("Tỷ lệ ký tự nhãn khớp OCR", f"{result['percentage']:.2f}%")
-        with st.expander("Xem bản ghi JSONL"):
-            st.json(result, expanded=False)
         st.download_button(
             "Tải bản ghi JSONL", json.dumps(result, ensure_ascii=False) + "\n",
             file_name=f"yc1-{result['post_id'] or 'review'}.jsonl", mime="application/x-ndjson",
+            width="stretch", icon=":material/download:",
         )
+        if result["percentage"] is not None:
+            st.caption(f"Tỷ lệ ký tự nhãn khớp OCR · {result['percentage']:.2f}%")
+        with st.expander("Caption chuẩn hóa"):
+            st.text(result["caption_clean"] or "∅")
+        with st.expander("Xem bản ghi JSONL"):
+            st.json(result, expanded=False)
 
     source_panel.caption("Mở tab **Duyệt kết quả** để đối chiếu ảnh và xuất JSONL.")
     if batch_mode:
