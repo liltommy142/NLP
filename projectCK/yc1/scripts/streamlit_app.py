@@ -11,6 +11,7 @@ from html.parser import HTMLParser
 from urllib.parse import urlsplit
 from urllib.request import build_opener
 from pathlib import Path
+from time import perf_counter
 
 import streamlit as st
 from PIL import Image, ImageDraw, UnidentifiedImageError
@@ -26,6 +27,7 @@ TEACHER_LIST = Path(__file__).resolve().parents[2] / "reference" / "詩情畫意
 POST_URL = re.compile(r"https://www\.facebook\.com/groups/[0-9]+/posts/([0-9]+)/?")
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_PIXELS = 24_000_000
+OCR_MAX_IMAGE_EDGE = 1800
 DEMO_BOXES = [("天", [29, 74, 116, 157])]
 DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
 
@@ -349,8 +351,11 @@ def public_ocr_error(error):
 
 
 def encode_image(image):
+    if max(image.size) > OCR_MAX_IMAGE_EDGE:
+        image = image.copy()
+        image.thumbnail((OCR_MAX_IMAGE_EDGE, OCR_MAX_IMAGE_EDGE), Image.Resampling.LANCZOS)
     buffer = io.BytesIO()
-    image.save(buffer, "JPEG", quality=95)
+    image.save(buffer, "JPEG", quality=92)
     return base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
@@ -529,8 +534,9 @@ def load_batch(links, model, key):
         status = "Đã lấy ảnh và caption"
         if key:
             try:
+                started = perf_counter()
                 boxes = detect(image, model, key)
-                status = f"Qwen phát hiện {len(boxes)} vùng"
+                status = f"Qwen phát hiện {len(boxes)} vùng · {perf_counter() - started:.1f} giây"
             except RuntimeError as error:
                 status = f"Đã lấy ảnh · {public_ocr_error(error)}"
             except (ValueError, TypeError, KeyError, IndexError, OverflowError):
@@ -743,7 +749,9 @@ def main():
                 fallbacks.pop(source_key, None)
                 with source_panel, st.spinner("Đang phát hiện vùng chữ…"):
                     try:
-                        st.session_state["detection"] = (source_key, detect(image, model, key), model)
+                        started = perf_counter()
+                        detected = detect(image, model, key)
+                        st.session_state["detection"] = (source_key, detected, model, perf_counter() - started)
                     except RuntimeError as error:
                         st.error(public_ocr_error(error))
                     except (ValueError, TypeError, KeyError, IndexError, OverflowError):
@@ -752,7 +760,8 @@ def main():
             if detection and detection[0] == source_key:
                 boxes = detection[1]
                 box_model = detection[2] if len(detection) > 2 else TOKEN_PLAN_QWEN
-                st.caption(f"Qwen phát hiện {len(boxes)} vùng chữ.")
+                elapsed = f" · {detection[3]:.1f} giây" if len(detection) > 3 else ""
+                st.caption(f"Qwen phát hiện {len(boxes)} vùng chữ{elapsed}.")
         fallback = fallbacks.get(source_key)
         if boxes is None and fallback:
             boxes, box_model = fallback["primary_boxes"], fallback["box_model"]

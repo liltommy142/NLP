@@ -158,7 +158,8 @@ def vision_boxes(raw, width, height):
     ]
 
 
-def compatible_vision(base_url, model, image64, mime, width, height, *, api_key, fit_format=False):
+def compatible_vision(base_url, model, image64, mime, width, height, *,
+                      api_key, fit_format=False, enable_thinking=None):
     prompt = FIT_VISION_PROMPT if fit_format else VISION_PROMPT
     payload = {"model": model, "messages": [{"role": "user", "content": [
         {"type": "text", "text": prompt},
@@ -166,6 +167,8 @@ def compatible_vision(base_url, model, image64, mime, width, height, *, api_key,
     ]}]}
     if fit_format:
         payload.update(response_format={"type": "json_object"}, temperature=0.1)
+    if enable_thinking is not None:
+        payload["enable_thinking"] = enable_thinking
     response = request_json(
         f"{base_url.rstrip('/')}/chat/completions",
         {"Authorization": "Bearer " + api_key},
@@ -177,10 +180,16 @@ def compatible_vision(base_url, model, image64, mime, width, height, *, api_key,
 
 
 def token_plan_vision(model, image64, mime, width, height, *, api_key=None):
-    return compatible_vision(
-        TOKEN_PLAN_BASE_URL, model, image64, mime, width, height,
-        api_key=api_key or required_env("DASHSCOPE_TOKEN_PLAN_KEY"),
-    )
+    key = api_key or required_env("DASHSCOPE_TOKEN_PLAN_KEY")
+    request = (TOKEN_PLAN_BASE_URL, model, image64, mime, width, height)
+    if model == TOKEN_PLAN_QWEN:
+        try:
+            return compatible_vision(*request, api_key=key, enable_thinking=False)
+        except RuntimeError as error:
+            # Some API versions reject the optional thinking parameter.
+            if not re.match(r"^OCR API returned HTTP 400\b", str(error)):
+                raise
+    return compatible_vision(*request, api_key=key)
 
 
 def gemini(image64, mime, width, height, *, model=None, api_key=None):
