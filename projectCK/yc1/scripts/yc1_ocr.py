@@ -183,17 +183,18 @@ def token_plan_vision(model, image64, mime, width, height, *, api_key=None):
     )
 
 
-def gemini(image64, mime, width, height):
-    model = required_env("GEMINI_MODEL").removeprefix("models/")
+def gemini(image64, mime, width, height, *, model=None, api_key=None):
+    model = (model or required_env("GEMINI_MODEL")).removeprefix("models/")
     if not model or not all(char.isascii() and (char.isalnum() or char in "-_.") for char in model):
         raise RuntimeError("GEMINI_MODEL must be a model ID, for example gemini-3.6-flash")
     response = request_json(
         f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-        {"x-goog-api-key": required_env("GEMINI_API_KEY")},
+        {"x-goog-api-key": api_key or required_env("GEMINI_API_KEY")},
         {"contents": [{"parts": [
             {"inlineData": {"mimeType": mime, "data": image64}},
             {"text": VISION_PROMPT},
         ]}], "generationConfig": {"responseMimeType": "application/json"}},
+        open_response=build_opener(NoRedirect).open,
     )
     parts = response["candidates"][0]["content"]["parts"]
     raw = "".join(part.get("text", "") for part in parts if not part.get("thought"))

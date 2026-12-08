@@ -32,6 +32,14 @@ Mở [Streamlit trên máy](http://localhost:8501). Chọn **Mẫu minh họa** 
 
 JSONL lưu một dòng cho mỗi ảnh được duyệt. `detected_boxes` chứa các box Qwen phát hiện theo thứ tự tọa độ pixel `[ymin, xmin, ymax, xmax]`. `ground_truth` chứa vùng chữ khớp trọn với một phần nhãn. `percentage` chỉ được tính khi đã chọn nhãn và có kết quả box.
 
+## Tạo nhãn thay thế bằng Qwen và Gemini
+
+Trong **Nguồn dữ liệu**, nhập khóa ở mục **Gemini cho nhãn thay thế**. Model mặc định là `gemini-flash-latest`. Có thể đổi Model ID trên giao diện hoặc cấu hình `GEMINI_API_KEY` và `GEMINI_MODEL` khi tự triển khai.
+
+Trong **Duyệt kết quả**, nút **Đối chiếu hai kết quả OCR** xuất hiện khi caption rỗng hoặc đã chọn **Không liên quan**. App dùng kết quả Qwen đã có cho ảnh đang duyệt và gọi Gemini. Nếu ảnh chưa chạy Qwen, nút này gọi cả hai API. Mỗi đề xuất chỉ gồm vùng có cùng chữ sau chuẩn hóa và có độ chồng lấp box (IoU) từ 0,5.
+
+Hãy kiểm tra ảnh rồi chọn **Xác nhận nhãn thay thế**. Trước khi xác nhận, JSONL chứa `label_candidate` nếu có đề xuất và để trống `label`. Sau khi xác nhận, JSONL ghi `label_source: "ocr_consensus"` và các vùng được đồng thuận vào `ground_truth`. Nếu hai API chưa thống nhất, `label` vẫn trống. Có thể tạo nhãn thay thế cho từng ảnh trong cả chế độ một ảnh và chế độ danh sách.
+
 ## Xử lý danh sách bài viết
 
 Chọn **Nhập nhiều link**. Dán link bài nhóm Facebook, tải tệp TXT mã hóa UTF-8, hoặc chọn **Thêm 11 bài của thầy**. Mỗi lượt nhận tối đa 25 bài. Link dạng `/groups/<id>/posts/<id>` hoặc `/groups/<id>/permalink/<id>` được chuẩn hóa và loại trùng trước khi chạy.

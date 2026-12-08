@@ -16,10 +16,10 @@ from pathlib import Path
 import streamlit as st
 from PIL import Image, ImageDraw, UnidentifiedImageError
 
-from yc1_clean_labels import clean_caption, stage
+from yc1_clean_labels import clean_caption, consensus, stage
 from yc1_ocr import (
     REVIEW_THRESHOLD, TOKEN_PLAN_BASE_URL, TOKEN_PLAN_QWEN, NoRedirect,
-    analyze, compatible_vision, han,
+    analyze, compatible_vision, gemini, han,
 )
 
 TEACHER_LIST = Path(__file__).resolve().parents[2] / "reference" / "詩情畫意筆墨結緣.txt"
@@ -27,6 +27,7 @@ POST_URL = re.compile(r"https://www\.facebook\.com/groups/[0-9]+/posts/([0-9]+)/
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_PIXELS = 24_000_000
 DEMO_BOXES = [("天", [29, 74, 116, 157])]
+DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
 
 
 @dataclass(frozen=True)
@@ -160,21 +161,46 @@ def qwen_inputs():
     return provider, model, key or os.environ.get(provider.key_env, "").strip()
 
 
-def detect(image, provider, model, key):
+def gemini_inputs():
+    with st.expander("Gemini cho nhãn thay thế"):
+        key = st.text_input(
+            "API key Gemini", type="password",
+            help="Dùng khi caption rỗng hoặc đã được đánh dấu không liên quan.",
+        ).strip()
+        model = st.text_input(
+            "Model ID Gemini",
+            value=os.environ.get("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL,
+        ).strip()
+    return model.removeprefix("models/"), key or os.environ.get("GEMINI_API_KEY", "").strip()
+
+
+def encode_image(image):
     buffer = io.BytesIO()
     image.save(buffer, "JPEG", quality=95)
-    image64 = base64.b64encode(buffer.getvalue()).decode("ascii")
+    return base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def detect(image, provider, model, key):
     boxes = compatible_vision(
-        provider.base_url, model, image64, "image/jpeg", *image.size,
+        provider.base_url, model, encode_image(image), "image/jpeg", *image.size,
         api_key=key, fit_format=provider.fit_format,
     )
+    return pixel_boxes(boxes, image.size)
+
+
+def pixel_boxes(boxes, size):
+    width, height = size
     regions = []
     for text, (y1, x1, y2, x2) in boxes:
         box = [max(0, math.floor(y1)), max(0, math.floor(x1)),
-               min(image.height, math.ceil(y2)), min(image.width, math.ceil(x2))]
+               min(height, math.ceil(y2)), min(width, math.ceil(x2))]
         if isinstance(text, str) and box[0] < box[2] and box[1] < box[3]:
             regions.append((text, box))
     return regions
+
+
+def region_records(boxes):
+    return [{"text": text, "bounding_box": box} for text, box in boxes]
 
 
 def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *, box_model=None):
@@ -193,7 +219,7 @@ def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *,
     result.update(
         image_size=[width, height],
         box_model="demo_fixture" if demo else box_model,
-        detected_boxes=[{"text": text, "bounding_box": box} for text, box in boxes or []],
+        detected_boxes=region_records(boxes or []),
         percentage=None,
         verify=False,
     )
@@ -207,6 +233,68 @@ def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *,
             ground_truth=[aligned[span] for span in sorted(aligned)],
         )
     return result
+
+
+def review_ocr_fallback(result, source_key, fallbacks, image, boxes, qwen_config, gemini_config):
+    provider, model, key = qwen_config
+    gemini_model, gemini_key = gemini_config
+    with st.expander("Tạo nhãn thay thế bằng Qwen và Gemini", expanded=True):
+        if st.button("Đối chiếu hai kết quả OCR", key=f"compare_ocr:{source_key}"):
+            if not all((gemini_key, gemini_model)):
+                st.warning("Nhập API key và Model ID Gemini trong tab Nguồn dữ liệu.")
+            elif boxes is None and not all((key, model)):
+                st.warning("Chọn nhà cung cấp và nhập API key Qwen trong tab Nguồn dữ liệu.")
+            else:
+                with st.spinner("Đang đối chiếu Qwen và Gemini…"):
+                    try:
+                        qwen_boxes = detect(image, provider, model, key) if boxes is None else boxes
+                        gemini_boxes = pixel_boxes(gemini(
+                            encode_image(image), "image/jpeg", *image.size,
+                            api_key=gemini_key, model=gemini_model,
+                        ), image.size)
+                        evidence = {
+                            f"qwen:{result['box_model'] or model}": region_records(qwen_boxes),
+                            f"gemini:{gemini_model}": region_records(gemini_boxes),
+                        }
+                        agreed = sorted(consensus(evidence), key=lambda region: (
+                            -(region["bounding_box"][1] + region["bounding_box"][3]),
+                            region["bounding_box"][0],
+                        ))
+                        fallbacks[source_key] = {
+                            "primary_boxes": qwen_boxes, "box_model": result["box_model"] or model,
+                            "evidence": evidence, "agreed": agreed, "accepted": False,
+                        }
+                        st.rerun()
+                    except RuntimeError as error:
+                        st.error(str(error))
+                    except (ValueError, TypeError, KeyError, IndexError, OverflowError):
+                        st.error("API OCR trả dữ liệu vùng chữ không hợp lệ.")
+        saved = fallbacks.get(source_key)
+        if not saved:
+            return
+        result["ocr_evidence"] = saved["evidence"]
+        if not saved["agreed"]:
+            result["status"] = "ocr_disagreement"
+            st.warning("Qwen và Gemini chưa thống nhất được vùng chữ nào.")
+            return
+        candidate = "\n".join(region["text"] for region in saved["agreed"])
+        totals = " và ".join(str(len(regions)) for regions in saved["evidence"].values())
+        st.caption(f"Hai API đồng thuận {len(saved['agreed'])} vùng. Qwen và Gemini lần lượt đọc được "
+                   f"{totals} vùng. Hãy đối chiếu với ảnh để kiểm tra nhãn đã đủ chữ.")
+        st.text(candidate)
+        if saved["accepted"]:
+            if st.button("Bỏ xác nhận nhãn thay thế", key=f"undo_ocr:{source_key}"):
+                saved["accepted"] = False
+                st.rerun()
+        elif st.button("Xác nhận nhãn thay thế", key=f"accept_ocr:{source_key}", type="primary"):
+            saved["accepted"] = True
+            st.rerun()
+        if saved["accepted"]:
+            result.update(label=candidate, label_source="ocr_consensus",
+                          status="ocr_accepted", ground_truth=saved["agreed"])
+            st.success("Đã ghi nhãn thay thế vào bản ghi.")
+        else:
+            result.update(label_candidate=candidate, status="ocr_review_required")
 
 
 def show_image(image, boxes):
@@ -312,6 +400,7 @@ def batch_inputs(provider, model, key):
         else:
             st.session_state["batch_results"] = load_batch(links, provider, model, key)
             st.session_state["batch_reviews"] = {}
+            st.session_state["batch_ocr_fallbacks"] = {}
     return st.session_state.get("batch_results", {})
 
 
@@ -371,7 +460,9 @@ def main():
                 st.error("Nhập URL bài viết dạng https://www.facebook.com/groups/<id>/posts/<id>.")
                 return
         if not demo:
-            provider, model, key = qwen_inputs()
+            qwen_config = qwen_inputs()
+            provider, model, key = qwen_config
+            gemini_config = gemini_inputs()
 
     run_qwen = False
     box_model = None
@@ -450,6 +541,7 @@ def main():
 
     empty_review.empty()
     source_key = hashlib.sha256(f"{url}\n{image_id}".encode()).hexdigest()
+    fallbacks = st.session_state.setdefault("batch_ocr_fallbacks" if batch_mode else "ocr_fallbacks", {})
     with review_tab:
         left, right = st.columns([1.05, 1], gap="large")
     with left, st.container(border=True):
@@ -461,6 +553,7 @@ def main():
         elif not demo:
             if run_qwen:
                 st.session_state.pop("detection", None)
+                fallbacks.pop(source_key, None)
                 with source_panel, st.spinner("Đang phát hiện vùng chữ…"):
                     try:
                         st.session_state["detection"] = (source_key, detect(image, provider, model, key), model)
@@ -473,6 +566,9 @@ def main():
                 boxes = detection[1]
                 box_model = detection[2] if len(detection) > 2 else TOKEN_PLAN_QWEN
                 st.caption(f"Qwen phát hiện {len(boxes)} vùng chữ.")
+        fallback = fallbacks.get(source_key)
+        if boxes is None and fallback:
+            boxes, box_model = fallback["primary_boxes"], fallback["box_model"]
         show_boxes = st.toggle("Hiện khung chữ", value=True) if boxes else False
         show_image(image, boxes if show_boxes else None)
         if not demo:
@@ -529,8 +625,12 @@ def main():
             st.success(f"Nhãn từ caption: {result['label']}")
         elif result["status"] == "caption_review_required":
             st.warning("Cần duyệt caption có chữ Hán–Nôm khớp ảnh.")
+        elif not demo:
+            review_ocr_fallback(result, source_key, fallbacks, image, boxes, qwen_config, gemini_config)
         else:
             st.warning("Cần nhãn thay thế. Hãy kiểm tra ảnh trước khi bổ sung nhãn.")
+        if result["status"] in {"caption_accepted", "caption_review_required"} and fallback:
+            fallback["accepted"] = False
         if result["percentage"] is not None:
             st.metric("Tỷ lệ ký tự nhãn khớp OCR", f"{result['percentage']:.2f}%")
         with st.expander("Xem bản ghi JSONL"):
