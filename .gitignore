@@ -15,6 +15,7 @@ __pycache__/
 .env
 .env.*
 !.env.example
+**/.streamlit/secrets.toml
 cookies.json
 .runs/
 

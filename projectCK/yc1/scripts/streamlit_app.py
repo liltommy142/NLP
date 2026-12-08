@@ -15,6 +15,7 @@ from pathlib import Path
 
 import streamlit as st
 from PIL import Image, ImageDraw, UnidentifiedImageError
+from streamlit.errors import StreamlitSecretNotFoundError
 
 from yc1_clean_labels import clean_caption, consensus, stage
 from yc1_ocr import (
@@ -39,18 +40,18 @@ class QwenProvider:
 
 
 QWEN_PROVIDERS = {
-    "Alibaba Cloud · Token Plan": QwenProvider(
+    "token_plan": QwenProvider(
         TOKEN_PLAN_BASE_URL, TOKEN_PLAN_QWEN, "DASHSCOPE_TOKEN_PLAN_KEY",
     ),
-    "Alibaba Cloud · DashScope quốc tế (Singapore)": QwenProvider(
+    "dashscope_intl": QwenProvider(
         "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
         "qwen3-vl-plus", "DASHSCOPE_INTL_API_KEY",
     ),
-    "Alibaba Cloud · DashScope Trung Quốc (Bắc Kinh)": QwenProvider(
+    "dashscope_cn": QwenProvider(
         "https://dashscope.aliyuncs.com/compatible-mode/v1",
         "qwen3-vl-plus", "DASHSCOPE_API_KEY",
     ),
-    "FIT HCMUS": QwenProvider(
+    "fit": QwenProvider(
         "https://api-fit.hcmus.edu.vn/v1", "Qwen3.6-27B-CTX-256K", "FIT_API_KEY",
         fit_format=True,
     ),
@@ -351,44 +352,42 @@ def facebook_preview(url):
     return normalized.getvalue(), metadata.values.get("og:description", "")
 
 
-def qwen_inputs():
-    providers = dict(QWEN_PROVIDERS)
-    custom_base = os.environ.get("QWEN_CUSTOM_BASE_URL", "").strip().rstrip("/")
+def server_setting(name):
     try:
-        custom = urlsplit(custom_base)
-        if (custom.scheme == "https" and custom.hostname and custom.username is None
-                and custom.port in (None, 443) and not custom.query and not custom.fragment):
-            providers["Qwen · Endpoint do quản trị viên cấu hình"] = QwenProvider(
-                custom_base, os.environ.get("QWEN_CUSTOM_MODEL", "").strip(), "QWEN_CUSTOM_API_KEY",
-            )
-    except ValueError:
-        pass
-
-    provider_name = st.selectbox("Nhà cung cấp Qwen", providers, key="qwen_provider")
-    provider = providers[provider_name]
-    key = st.text_input(
-        "API key Qwen của bạn", type="password", key=f"qwen_key:{provider_name}",
-        help="Dùng khóa do nhà cung cấp đã chọn cấp. Để trống nếu chỉ lấy ảnh và caption.",
-    ).strip()
-    with st.expander("Đổi model Qwen"):
-        model = st.text_input(
-            "Model ID", placeholder=provider.model, key=f"qwen_model:{provider_name}",
-            help="Dùng tên model hỗ trợ ảnh mà khóa của bạn có quyền gọi.",
-        ).strip() or provider.model
-    return provider, model, key or os.environ.get(provider.key_env, "").strip()
+        value = st.secrets.get(name)
+    except StreamlitSecretNotFoundError:
+        value = None
+    return (value if isinstance(value, str) else os.environ.get(name, "")).strip()
 
 
-def gemini_inputs():
-    with st.expander("Gemini cho nhãn thay thế"):
-        key = st.text_input(
-            "API key Gemini", type="password",
-            help="Dùng khi caption rỗng hoặc đã được đánh dấu không liên quan.",
-        ).strip()
-        model = st.text_input(
-            "Model ID Gemini",
-            value=os.environ.get("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL,
-        ).strip()
-    return model.removeprefix("models/"), key or os.environ.get("GEMINI_API_KEY", "").strip()
+def qwen_settings():
+    provider_name = server_setting("YC1_QWEN_PROVIDER") or "token_plan"
+    provider = QWEN_PROVIDERS.get(provider_name)
+    if provider_name == "custom":
+        base_url = server_setting("QWEN_CUSTOM_BASE_URL").rstrip("/")
+        try:
+            target = urlsplit(base_url)
+            if (target.scheme == "https" and target.hostname and target.username is None
+                    and target.port in (None, 443) and not target.query and not target.fragment):
+                provider = QwenProvider(
+                    base_url, server_setting("QWEN_CUSTOM_MODEL"), "QWEN_CUSTOM_API_KEY",
+                )
+        except ValueError:
+            pass
+    if provider is None:
+        return None, "", ""
+    return provider, server_setting("YC1_QWEN_MODEL") or provider.model, server_setting(provider.key_env)
+
+
+def gemini_settings():
+    model = server_setting("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
+    return model.removeprefix("models/"), server_setting("GEMINI_API_KEY")
+
+
+def public_ocr_error(error):
+    # Provider diagnostics can include request details. Expose only a known HTTP status.
+    status = re.match(r"^OCR API returned HTTP ([1-5][0-9]{2})\b", str(error))
+    return f"Dịch vụ OCR báo lỗi HTTP {status[1]}." if status else "Không kết nối được với dịch vụ OCR."
 
 
 def encode_image(image):
@@ -458,9 +457,9 @@ def review_ocr_fallback(result, source_key, fallbacks, image, boxes, qwen_config
     with st.expander("Tạo nhãn thay thế bằng Qwen và Gemini", expanded=True):
         if st.button("Đối chiếu hai kết quả OCR", key=f"compare_ocr:{source_key}"):
             if not all((gemini_key, gemini_model)):
-                st.warning("Nhập API key và Model ID Gemini trong tab Nguồn dữ liệu.")
+                st.warning("Gemini chưa được cấu hình trên máy chủ.")
             elif boxes is None and not all((key, model)):
-                st.warning("Chọn nhà cung cấp và nhập API key Qwen trong tab Nguồn dữ liệu.")
+                st.warning("Qwen chưa được cấu hình trên máy chủ.")
             else:
                 with st.spinner("Đang đối chiếu Qwen và Gemini…"):
                     try:
@@ -483,7 +482,7 @@ def review_ocr_fallback(result, source_key, fallbacks, image, boxes, qwen_config
                         }
                         st.rerun()
                     except RuntimeError as error:
-                        st.error(str(error))
+                        st.error(public_ocr_error(error))
                     except (ValueError, TypeError, KeyError, IndexError, OverflowError):
                         st.error("API OCR trả dữ liệu vùng chữ không hợp lệ.")
         saved = fallbacks.get(source_key)
@@ -578,7 +577,7 @@ def load_batch(links, provider, model, key):
                 boxes = detect(image, provider, model, key)
                 status = f"Qwen phát hiện {len(boxes)} vùng"
             except RuntimeError as error:
-                status = f"Đã lấy ảnh · {error}"
+                status = f"Đã lấy ảnh · {public_ocr_error(error)}"
             except (ValueError, TypeError, KeyError, IndexError, OverflowError):
                 status = "Đã lấy ảnh · Qwen trả dữ liệu box không hợp lệ."
         name = f"{POST_URL.fullmatch(url)[1]}-preview.jpg"
@@ -687,13 +686,17 @@ def main():
                 st.error("Nhập URL bài viết dạng https://www.facebook.com/groups/<id>/posts/<id>.")
                 return
     with settings_col.container(key="yc1_settings", border=True):
-        st.subheader("Cấu hình nhận dạng", anchor=False)
+        st.subheader("Nhận dạng chữ", anchor=False)
         if demo:
             st.caption("Mẫu minh họa có sẵn ảnh và khung chữ. Mở tab Duyệt kết quả để thử gán nhãn.")
         else:
-            qwen_config = qwen_inputs()
+            qwen_config = qwen_settings()
             provider, model, key = qwen_config
-            gemini_config = gemini_inputs()
+            gemini_config = gemini_settings()
+            if key and model:
+                st.caption("Qwen phát hiện khung chữ khi bấm Bắt đầu.")
+            else:
+                st.info("Nhận dạng Qwen chưa được cấu hình. Bạn vẫn có thể lấy ảnh và duyệt caption.")
 
     run_qwen = False
     box_model = None
@@ -735,19 +738,12 @@ def main():
                 start, preview_only = st.columns(2)
                 with start:
                     run_qwen = st.form_submit_button(
-                        "Bắt đầu", type="primary", width="stretch", disabled=not (url or uploaded),
+                        "Bắt đầu", type="primary", width="stretch", disabled=not (key and model and (url or uploaded)),
                     )
                 with preview_only:
                     fetch_only = st.form_submit_button(
                         "Chỉ lấy ảnh và caption", width="stretch", disabled=not url or uploaded is not None,
                     )
-            if run_qwen and not key:
-                st.warning("Nhập khóa Qwen để phát hiện box hoặc chọn Chỉ lấy ảnh và caption.")
-                return
-            if run_qwen and not model:
-                st.warning("Nhập Model ID hỗ trợ ảnh trước khi gọi Qwen.")
-                return
-
             preview = st.session_state.get("facebook_preview")
             if uploaded is None and url and (fetch_only or (run_qwen and (not preview or preview[0] != url))):
                 with st.spinner("Đang lấy ảnh và caption từ Facebook…"):
@@ -794,7 +790,7 @@ def main():
                     try:
                         st.session_state["detection"] = (source_key, detect(image, provider, model, key), model)
                     except RuntimeError as error:
-                        st.error(str(error))
+                        st.error(public_ocr_error(error))
                     except (ValueError, TypeError, KeyError, IndexError, OverflowError):
                         st.error("Qwen trả dữ liệu box không hợp lệ hoặc chưa hoàn chỉnh.")
             detection = st.session_state.get("detection")
