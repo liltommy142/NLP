@@ -15,6 +15,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 REVIEW_THRESHOLD = 90
 TOKEN_PLAN_QWEN = "qwen3.8-flash"
+TOKEN_PLAN_QWEN_MAX = "qwen3.8-max"
 TOKEN_PLAN_DEEPSEEK = "deepseek-v4.1-flash"
 TOKEN_PLAN_BASE_URL = "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
 
@@ -182,7 +183,7 @@ def compatible_vision(base_url, model, image64, mime, width, height, *,
 def token_plan_vision(model, image64, mime, width, height, *, api_key=None):
     key = api_key or required_env("DASHSCOPE_TOKEN_PLAN_KEY")
     request = (TOKEN_PLAN_BASE_URL, model, image64, mime, width, height)
-    if model == TOKEN_PLAN_QWEN:
+    if model in {TOKEN_PLAN_QWEN, TOKEN_PLAN_QWEN_MAX}:
         try:
             return compatible_vision(*request, api_key=key, enable_thinking=False)
         except RuntimeError as error:

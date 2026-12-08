@@ -19,7 +19,7 @@ from streamlit.errors import StreamlitSecretNotFoundError
 
 from yc1_clean_labels import clean_caption, consensus, stage
 from yc1_ocr import (
-    REVIEW_THRESHOLD, TOKEN_PLAN_QWEN, NoRedirect,
+    REVIEW_THRESHOLD, TOKEN_PLAN_QWEN, TOKEN_PLAN_QWEN_MAX, NoRedirect,
     analyze, gemini, han, token_plan_vision,
 )
 
@@ -335,7 +335,7 @@ def server_setting(name):
 
 
 def qwen_settings():
-    model = server_setting("YC1_TOKEN_PLAN_MODEL") or TOKEN_PLAN_QWEN
+    model = server_setting("YC1_TOKEN_PLAN_MODEL") or TOKEN_PLAN_QWEN_MAX
     return model, server_setting("DASHSCOPE_TOKEN_PLAN_KEY")
 
 

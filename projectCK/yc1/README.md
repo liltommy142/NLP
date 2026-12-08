@@ -4,7 +4,7 @@ App dùng Qwen để phát hiện các vùng chữ Hán–Nôm. Caption đã chu
 
 ## Cấu hình khóa dùng chung
 
-Quản trị viên lưu khóa Alibaba Token Plan trong **Settings → Secrets** của app trên Streamlit Community Cloud. App dùng endpoint Token Plan và mặc định gọi model `qwen3.8-flash`.
+Quản trị viên lưu khóa Alibaba Token Plan trong **Settings → Secrets** của app trên Streamlit Community Cloud. App dùng endpoint Token Plan và mặc định gọi model `qwen3.8-max`.
 
 ```toml
 DASHSCOPE_TOKEN_PLAN_KEY = "khóa Alibaba Token Plan"
