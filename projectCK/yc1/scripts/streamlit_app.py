@@ -7,7 +7,6 @@ import json
 import math
 import os
 import re
-from dataclasses import dataclass
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 from urllib.request import build_opener
@@ -19,8 +18,8 @@ from streamlit.errors import StreamlitSecretNotFoundError
 
 from yc1_clean_labels import clean_caption, consensus, stage
 from yc1_ocr import (
-    REVIEW_THRESHOLD, TOKEN_PLAN_BASE_URL, TOKEN_PLAN_QWEN, NoRedirect,
-    analyze, compatible_vision, gemini, han,
+    REVIEW_THRESHOLD, TOKEN_PLAN_QWEN, NoRedirect,
+    analyze, gemini, han, token_plan_vision,
 )
 
 TEACHER_LIST = Path(__file__).resolve().parents[2] / "reference" / "詩情畫意筆墨結緣.txt"
@@ -29,33 +28,6 @@ MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_PIXELS = 24_000_000
 DEMO_BOXES = [("天", [29, 74, 116, 157])]
 DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
-
-
-@dataclass(frozen=True)
-class QwenProvider:
-    base_url: str
-    model: str
-    key_env: str
-    fit_format: bool = False
-
-
-QWEN_PROVIDERS = {
-    "token_plan": QwenProvider(
-        TOKEN_PLAN_BASE_URL, TOKEN_PLAN_QWEN, "DASHSCOPE_TOKEN_PLAN_KEY",
-    ),
-    "dashscope_intl": QwenProvider(
-        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-        "qwen3-vl-plus", "DASHSCOPE_INTL_API_KEY",
-    ),
-    "dashscope_cn": QwenProvider(
-        "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        "qwen3-vl-plus", "DASHSCOPE_API_KEY",
-    ),
-    "fit": QwenProvider(
-        "https://api-fit.hcmus.edu.vn/v1", "Qwen3.6-27B-CTX-256K", "FIT_API_KEY",
-        fit_format=True,
-    ),
-}
 
 
 APP_CSS = """
@@ -361,22 +333,8 @@ def server_setting(name):
 
 
 def qwen_settings():
-    provider_name = server_setting("YC1_QWEN_PROVIDER") or "dashscope_intl"
-    provider = QWEN_PROVIDERS.get(provider_name)
-    if provider_name == "custom":
-        base_url = server_setting("QWEN_CUSTOM_BASE_URL").rstrip("/")
-        try:
-            target = urlsplit(base_url)
-            if (target.scheme == "https" and target.hostname and target.username is None
-                    and target.port in (None, 443) and not target.query and not target.fragment):
-                provider = QwenProvider(
-                    base_url, server_setting("QWEN_CUSTOM_MODEL"), "QWEN_CUSTOM_API_KEY",
-                )
-        except ValueError:
-            pass
-    if provider is None:
-        return None, "", ""
-    return provider, server_setting("YC1_QWEN_MODEL") or provider.model, server_setting(provider.key_env)
+    model = server_setting("YC1_TOKEN_PLAN_MODEL") or TOKEN_PLAN_QWEN
+    return model, server_setting("DASHSCOPE_TOKEN_PLAN_KEY")
 
 
 def gemini_settings():
@@ -396,11 +354,8 @@ def encode_image(image):
     return base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
-def detect(image, provider, model, key):
-    boxes = compatible_vision(
-        provider.base_url, model, encode_image(image), "image/jpeg", *image.size,
-        api_key=key, fit_format=provider.fit_format,
-    )
+def detect(image, model, key):
+    boxes = token_plan_vision(model, encode_image(image), "image/jpeg", *image.size, api_key=key)
     return pixel_boxes(boxes, image.size)
 
 
@@ -452,7 +407,7 @@ def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *,
 
 
 def review_ocr_fallback(result, source_key, fallbacks, image, boxes, qwen_config, gemini_config):
-    provider, model, key = qwen_config
+    model, key = qwen_config
     gemini_model, gemini_key = gemini_config
     with st.expander("Tạo nhãn thay thế bằng Qwen và Gemini", expanded=True):
         if st.button("Đối chiếu hai kết quả OCR", key=f"compare_ocr:{source_key}"):
@@ -463,7 +418,7 @@ def review_ocr_fallback(result, source_key, fallbacks, image, boxes, qwen_config
             else:
                 with st.spinner("Đang đối chiếu Qwen và Gemini…"):
                     try:
-                        qwen_boxes = detect(image, provider, model, key) if boxes is None else boxes
+                        qwen_boxes = detect(image, model, key) if boxes is None else boxes
                         gemini_boxes = pixel_boxes(gemini(
                             encode_image(image), "image/jpeg", *image.size,
                             api_key=gemini_key, model=gemini_model,
@@ -558,7 +513,7 @@ def parse_batch_links(text):
     return valid, rejected
 
 
-def load_batch(links, provider, model, key):
+def load_batch(links, model, key):
     progress = st.progress(0, text="Đang lấy bài viết…")
     results = {}
     for index, url in enumerate(links, 1):
@@ -574,7 +529,7 @@ def load_batch(links, provider, model, key):
         status = "Đã lấy ảnh và caption"
         if key:
             try:
-                boxes = detect(image, provider, model, key)
+                boxes = detect(image, model, key)
                 status = f"Qwen phát hiện {len(boxes)} vùng"
             except RuntimeError as error:
                 status = f"Đã lấy ảnh · {public_ocr_error(error)}"
@@ -588,7 +543,7 @@ def load_batch(links, provider, model, key):
     return results
 
 
-def batch_inputs(provider, model, key):
+def batch_inputs(model, key):
     with st.form("review_many", enter_to_submit=False, border=False):
         pasted = st.text_area(
             "Link bài viết Facebook", placeholder="Dán một hoặc nhiều link, mỗi link một dòng."
@@ -613,7 +568,7 @@ def batch_inputs(provider, model, key):
         elif key and not model:
             st.error("Nhập Model ID hỗ trợ ảnh trước khi gọi Qwen.")
         else:
-            st.session_state["batch_results"] = load_batch(links, provider, model, key)
+            st.session_state["batch_results"] = load_batch(links, model, key)
             st.session_state["batch_reviews"] = {}
             st.session_state["batch_ocr_fallbacks"] = {}
     return st.session_state.get("batch_results", {})
@@ -691,18 +646,18 @@ def main():
             st.caption("Mẫu minh họa có sẵn ảnh và khung chữ. Mở tab Duyệt kết quả để thử gán nhãn.")
         else:
             qwen_config = qwen_settings()
-            provider, model, key = qwen_config
+            model, key = qwen_config
             gemini_config = gemini_settings()
             if key and model:
-                st.caption(f"{model} phát hiện khung chữ khi bấm Bắt đầu.")
+                st.caption(f"Alibaba Token Plan · {model}")
             else:
-                st.info(f"{model or 'Qwen'} chưa được cấu hình. Bạn vẫn có thể lấy ảnh và duyệt caption.")
+                st.info("Alibaba Token Plan chưa có khóa trên máy chủ. Bạn vẫn có thể lấy ảnh và duyệt caption.")
 
     run_qwen = False
     box_model = None
     if batch_mode:
         with source_panel:
-            results = batch_inputs(provider, model, key)
+            results = batch_inputs(model, key)
         if not results:
             return
         empty_review.empty()
@@ -788,7 +743,7 @@ def main():
                 fallbacks.pop(source_key, None)
                 with source_panel, st.spinner("Đang phát hiện vùng chữ…"):
                     try:
-                        st.session_state["detection"] = (source_key, detect(image, provider, model, key), model)
+                        st.session_state["detection"] = (source_key, detect(image, model, key), model)
                     except RuntimeError as error:
                         st.error(public_ocr_error(error))
                     except (ValueError, TypeError, KeyError, IndexError, OverflowError):

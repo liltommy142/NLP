@@ -4,22 +4,13 @@ App dùng Qwen để phát hiện các vùng chữ Hán–Nôm. Caption đã chu
 
 ## Cấu hình khóa dùng chung
 
-Quản trị viên lưu khóa trong **Settings → Secrets** của app trên Streamlit Community Cloud. Mặc định app dùng model `qwen3-vl-plus` qua DashScope quốc tế (Singapore):
+Quản trị viên lưu khóa Alibaba Token Plan trong **Settings → Secrets** của app trên Streamlit Community Cloud. App dùng endpoint Token Plan và mặc định gọi model `qwen3.8-flash`.
 
 ```toml
-DASHSCOPE_INTL_API_KEY = "khóa DashScope quốc tế"
+DASHSCOPE_TOKEN_PLAN_KEY = "khóa Alibaba Token Plan"
 ```
 
-Khách mở app và bấm **Bắt đầu** để dùng khóa chung. App gửi ảnh đến API đã cấu hình, xử lý caption tại máy chủ và lưu tên model thực tế trong `box_model`.
-
-| `YC1_QWEN_PROVIDER` | Model mặc định | Tên khóa trong Secrets |
-|---|---|---|
-| `dashscope_intl` (mặc định) | `qwen3-vl-plus` | `DASHSCOPE_INTL_API_KEY` |
-| `token_plan` | `qwen3.8-flash` | `DASHSCOPE_TOKEN_PLAN_KEY` |
-| `dashscope_cn` | `qwen3-vl-plus` | `DASHSCOPE_API_KEY` |
-| `fit` | `Qwen3.6-27B-CTX-256K` | `FIT_API_KEY` |
-
-Có thể đặt `YC1_QWEN_MODEL` để chọn model khác. Với `YC1_QWEN_PROVIDER = "custom"`, đặt `QWEN_CUSTOM_BASE_URL`, `QWEN_CUSTOM_MODEL` và `QWEN_CUSTOM_API_KEY`. Endpoint phải hỗ trợ ảnh qua HTTPS tại `/chat/completions`. Khi tự chạy, dùng các biến môi trường tương ứng hoặc tệp `.streamlit/secrets.toml` cục bộ đã được bỏ qua khi commit.
+Khách mở app và bấm **Bắt đầu** để dùng khóa chung. App xử lý caption tại máy chủ và lưu tên model thực tế trong `box_model`. Nếu tài khoản Token Plan hỗ trợ một model nhận ảnh khác, quản trị viên có thể đặt `YC1_TOKEN_PLAN_MODEL`. Khi tự chạy, có thể dùng biến môi trường tương ứng hoặc tệp `.streamlit/secrets.toml` cục bộ đã được bỏ qua khi commit.
 
 ## Chạy trên máy
 
