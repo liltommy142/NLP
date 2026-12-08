@@ -585,12 +585,15 @@ def show_batch_results(results):
     rows = []
     for url, item in results.items():
         record = item.get("record")
+        percentage = record["percentage"] if record else None
         rows.append({
             "Bài Facebook": url,
             "Tiến độ": item["status"],
             "Caption": record["caption"] if record else "",
             "Nhãn đã duyệt": (record["label"] or "") if record else "",
             "Box": len(record["detected_boxes"]) if record else 0,
+            "percentage": f"{percentage:.2f}%" if percentage is not None else "Chưa tính",
+            "verify": json.dumps(record["verify"]) if record else "—",
         })
         if record:
             records.append(record)
@@ -825,13 +828,21 @@ def main():
             st.warning("Cần nhãn thay thế. Hãy kiểm tra ảnh trước khi bổ sung nhãn.")
         if result["status"] in {"caption_accepted", "caption_review_required"} and fallback:
             fallback["accepted"] = False
+        percentage = result["percentage"]
+        match_score, verified = st.columns(2)
+        match_score.metric("Tỷ lệ khớp (percentage)", f"{percentage:.2f}%" if percentage is not None else "Chưa tính")
+        verified.metric("Xác minh (verify)", json.dumps(result["verify"]))
+        if percentage is None and result["status"] == "caption_review_required":
+            st.caption("Chọn Khớp ảnh để tính tỷ lệ từ caption đã duyệt khi có kết quả OCR.")
+        elif percentage is None and result["status"] == "caption_accepted":
+            st.caption("Cần chạy Qwen để tính tỷ lệ khớp.")
+        elif percentage is not None:
+            st.caption("Mẫu minh họa luôn có verify = false." if demo else "Ngưỡng xác minh là trên 90%.")
         st.download_button(
             "Tải bản ghi JSONL", json.dumps(result, ensure_ascii=False) + "\n",
             file_name=f"yc1-{result['post_id'] or 'review'}.jsonl", mime="application/x-ndjson",
             width="stretch", icon=":material/download:",
         )
-        if result["percentage"] is not None:
-            st.caption(f"Tỷ lệ ký tự nhãn khớp OCR · {result['percentage']:.2f}%")
         with st.expander("Caption chuẩn hóa"):
             st.text(result["caption_clean"] or "∅")
         with st.expander("Xem bản ghi JSONL"):

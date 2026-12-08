@@ -25,7 +25,7 @@ Mở [Streamlit trên máy](http://localhost:8501). Chọn **Mẫu minh họa** 
 
 Để kiểm tra mẫu thật, chọn một trong 11 URL trong **Danh sách của thầy** rồi bấm **Bắt đầu**. Chọn **Chỉ lấy ảnh và caption** nếu chưa cần phát hiện box. Nếu Facebook không trả ảnh hoặc bài có nhiều ảnh, mở bài bằng tài khoản có quyền xem và tải đúng ảnh lên từ máy. Chọn **Ảnh khác** để nhập URL của bài công khai ngoài danh sách hoặc tải ảnh từ máy. Để đối chiếu ảnh gốc và ảnh có box, dùng **Hiện khung chữ**. Mục **Chữ và tọa độ từng vùng** hiển thị kết quả nhận dạng tách riêng với caption. Nút **Tải ảnh đang duyệt** lưu đúng ảnh ứng với tọa độ trong JSONL. Nếu caption có lời dẫn hoặc bình giải ngoài ảnh, chép phần chữ khớp ảnh vào ô **Đoạn caption khớp ảnh**. Sau khi nhập hoặc sửa caption, chọn một trong ba nút duyệt để cập nhật bản ghi xuất.
 
-JSONL lưu một dòng cho mỗi ảnh được duyệt. `detected_boxes` chứa các box Qwen phát hiện theo thứ tự tọa độ pixel `[ymin, xmin, ymax, xmax]`. `ground_truth` chứa vùng chữ khớp trọn với một phần nhãn. `percentage` chỉ được tính khi đã chọn nhãn và có kết quả box.
+JSONL lưu một dòng cho mỗi ảnh được duyệt. `detected_boxes` chứa các box Qwen phát hiện theo thứ tự tọa độ pixel `[ymin, xmin, ymax, xmax]`. `ground_truth` chứa vùng chữ khớp trọn với một phần nhãn. Trong **Duyệt kết quả**, hai ô `percentage` và `verify` hiển thị ngay trên nút tải JSONL. Chọn **Khớp ảnh** khi đã đối chiếu caption với ảnh. Với nhãn từ caption và kết quả OCR, app tính `percentage` và đặt `verify: true` khi điểm trên 90%. Khi chưa tính được, JSONL ghi `percentage: null` và `verify: false`.
 
 ## Tạo nhãn thay thế bằng Qwen và Gemini
 
