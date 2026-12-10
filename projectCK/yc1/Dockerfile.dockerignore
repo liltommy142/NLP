@@ -5,5 +5,6 @@
 !yc1/scripts/streamlit_app.py
 !yc1/scripts/yc1_clean_labels.py
 !yc1/scripts/yc1_ocr.py
+!yc1/scripts/yc1_verify_jsonl.py
 !reference/
 !reference/詩情畫意筆墨結緣.txt

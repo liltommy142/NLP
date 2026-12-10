@@ -1,6 +1,16 @@
 # YC1 · Duyệt nhãn ảnh
 
-App dùng Qwen Token Plan (`qwen3.8-flash`) để phát hiện các vùng chữ Hán–Nôm. Caption đã chuẩn hóa được ghi vào `label` sau khi người duyệt chọn **Khớp ảnh**. Khi caption rỗng hoặc không liên quan, bản ghi để trống `label` và giữ trạng thái cần nhãn thay thế.
+App dùng Qwen để tìm vùng chữ ở lượt đầu và đối chiếu caption Facebook. Sau khi duyệt, chữ trong các vùng chính được cắt trực tiếp từ caption. Người duyệt có thể chọn các khung lạc khoản được phép dùng chữ OCR.
+
+## Cấu hình khóa dùng chung
+
+Quản trị viên lưu khóa Alibaba Token Plan trong **Settings → Secrets** của app trên Streamlit Community Cloud. App dùng endpoint Token Plan và mặc định gọi model `qwen3.8-max`.
+
+```toml
+DASHSCOPE_TOKEN_PLAN_KEY = "khóa Alibaba Token Plan"
+```
+
+Khách mở app và bấm **Bắt đầu** để dùng khóa chung. App xử lý caption tại máy chủ và lưu tên model thực tế trong `box_model`. Nếu tài khoản Token Plan hỗ trợ một model nhận ảnh khác, quản trị viên có thể đặt `YC1_TOKEN_PLAN_MODEL`. Khi tự chạy, có thể dùng biến môi trường tương ứng hoặc tệp `.streamlit/secrets.toml` cục bộ đã được bỏ qua khi commit.
 
 ## Chạy trên máy
 
@@ -11,17 +21,65 @@ python -m pip install -r projectCK/yc1/requirements.txt
 python -m streamlit run projectCK/yc1/scripts/streamlit_app.py --server.port=8501
 ```
 
-Mở [Streamlit trên máy](http://localhost:8501). Chọn **Mẫu minh họa** để kiểm tra luồng duyệt và tải JSONL ngay. Mẫu này dùng box chuẩn bị sẵn và xuất `verify: false`.
+Mở [Streamlit trên máy](http://localhost:8501). Chọn **Mẫu minh họa** rồi bấm **Bắt đầu** để thử duyệt và tải JSONL. Mẫu này dùng các khung chữ có sẵn và xuất `verify: false`.
 
-Để kiểm tra mẫu thật, chọn một trong 11 URL trong **Danh sách của thầy**. Nhập Qwen (Token Plan) API Key và bấm **Bắt đầu** để lấy ảnh, điền caption và phát hiện box trong một lượt. Chọn **Chỉ lấy ảnh và caption** nếu chưa cần phát hiện box. Nếu Facebook không trả ảnh hoặc bài có nhiều ảnh, mở bài bằng tài khoản có quyền xem và tải đúng ảnh lên từ máy. Chọn **Ảnh khác** để nhập URL của bài công khai ngoài danh sách hoặc tải ảnh từ máy. Để đối chiếu ảnh gốc và ảnh có box, dùng **Hiện khung chữ**. Mục **Chữ và tọa độ từng vùng** hiển thị kết quả nhận dạng tách riêng với caption. Nút **Tải ảnh đang duyệt** lưu đúng ảnh ứng với tọa độ trong JSONL. Nhập Qwen (Token Plan) API Key vào ô mật khẩu của phiên hoặc cấu hình biến môi trường `DASHSCOPE_TOKEN_PLAN_KEY` trước khi chạy app. Khi bấm **Bắt đầu**, app gửi ảnh đến Qwen. Caption được xử lý trong app. Nếu caption có lời dẫn hoặc bình giải ngoài ảnh, chép phần chữ khớp ảnh vào ô **Đoạn caption khớp ảnh**. Sau khi nhập hoặc sửa caption, chọn một trong ba nút duyệt để cập nhật bản ghi xuất.
+Để thử ảnh thật, dán link bài công khai trong **Link Facebook** hoặc bật **Thêm 11 bài của thầy**. Chọn **Ảnh trên máy** nếu đã tải ảnh và muốn nhập caption trực tiếp. Tắt **Chạy Qwen** nếu chỉ muốn nạp ảnh và caption. Mỗi bài hiện ngay khi xử lý xong. Khi cả lượt hoàn tất, tất cả bài có thể duyệt trực tiếp trên cùng trang.
 
-JSONL lưu một dòng cho mỗi ảnh được duyệt. `detected_boxes` chứa các box Qwen phát hiện theo thứ tự tọa độ pixel `[ymin, xmin, ymax, xmax]`. `ground_truth` chứa vùng chữ khớp trọn với một phần nhãn. `percentage` chỉ được tính khi đã chọn nhãn và có kết quả box.
+Trong từng bài, chọn **Khớp ảnh** sau khi đối chiếu caption với ảnh. Nếu cần, nhập đoạn khớp vào ô **Đoạn caption khớp ảnh**. Khung chính chỉ có nhãn khi căn khớp được với chữ trong caption. Dùng số trên ảnh để chọn **Khung lạc khoản** nếu cần giữ chữ Qwen nhận ra ở những vùng đó.
+
+Nếu các chữ khớp của một khung xác định được một dòng caption đủ rõ, app đề xuất nguyên văn dòng caption cho khung, kể cả các chữ Qwen đọc khác. Các dòng như vậy có ghi **Caption đề xuất** để người duyệt kiểm tra. Similarity vẫn đo số chữ thật sự khớp khi đối chiếu. Chữ Qwen đọc nằm riêng trong mục **OCR gốc và tọa độ từng khung**.
+
+Trong **Bản người duyệt**, sửa cột **Chữ đã duyệt** theo số khung, chọn đánh giá, rồi bấm **Lưu đánh giá** hoặc **Lưu & sang bài sau**. Để trống một ô để bỏ nhãn của khung. Các sửa đổi và ghi chú được giữ trong phiên, xuất cùng JSONL và ghi nguồn `human_review` cho phần chữ sửa tay. Bản xem trước tự động giữ nguyên để đối chiếu.
+
+`label` ghép chữ của các vùng đã chốt trong `ground_truth`. Mỗi vùng chứa `text_source` bằng `caption` hoặc `ocr_colophon` và tọa độ pixel theo thứ tự `[ymin, xmin, ymax, xmax]` trên ảnh gốc. Xem `detected_boxes` để đối chiếu OCR thô.
+
+`percentage` (Similarity) bằng số chữ Hán–Nôm khớp với caption chia cho tổng số chữ Hán–Nôm của các khung OCR, kể cả khung chưa khớp hoặc lạc khoản. Phần chữ khớp trong khung cam vẫn được tô xanh và tính điểm. JSONL ghi riêng `caption_characters_matched` cho số chữ khớp và `caption_characters_used` cho số chữ lấy từ caption đã gắn vào khung hoàn chỉnh trong `ground_truth`. Trên ảnh thật, `verify` là `true` khi tỷ lệ đã chốt trên 90%. Khi đối chiếu giản thể và phồn thể, app vẫn giữ chữ gốc của caption trong nhãn.
+
+## Xác minh nhãn trong tệp JSONL
+
+Trên Streamlit, mở tab **Xác minh JSONL**, tải tệp `.jsonl` và các ảnh tương ứng, rồi chọn **Xác minh và tạo ground_truth**. Mỗi lượt nhận tối đa 25 bản ghi. Nếu trường `image` là `/images/mau.jpg`, tải ảnh có tên `mau.jpg`. Tên tệp tải lên cần phân biệt được giữa các ảnh trong lượt. Có thể xem kết quả và tải JSONL trực tiếp từ tab này.
+
+Để Gemini đối chiếu bổ sung trên Streamlit Community Cloud, thêm `GEMINI_API_KEY` trong **Settings → Secrets** của app. Tab xác minh dùng `gemini-2.5-flash` mặc định, hoặc model chỉ định bằng `GEMINI_MODEL`. `DASHSCOPE_TOKEN_PLAN_KEY` dùng cho Qwen ở lượt OCR đầu.
+
+Chọn **Tạo nhãn ưu tiên caption** để giữ caption đã lọc chữ Hán–Nôm làm `label`. Nếu dữ liệu gốc lưu caption trong `label`, app dùng trường đó khi `caption` vắng mặt. Qwen dùng để đối chiếu và ghi khung vào `ground_truth`. Gemini có thể đối chiếu nếu lượt Qwen gặp lỗi. Điểm thấp đưa bản ghi vào diện cần duyệt, vẫn giữ nhãn caption. Khi caption rỗng, không có chữ Hán–Nôm hoặc đã được xác nhận `caption_relevance: "irrelevant"`, hệ thống dùng OCR thay thế dựa trên vùng có Qwen và Gemini đồng thuận về chữ và vị trí. Ảnh hoặc bằng chứng thiếu sẽ giữ bản ghi trong hàng chờ.
+
+Với dữ liệu lớn, dùng `--caption-first --caption-only` ở lượt đầu để chuẩn hóa caption và đánh dấu `ocr_required` cho các bản ghi cần OCR. Lượt này không gọi API và chạy được khi chưa có ảnh. Để thử OCR trên một lô có đủ ảnh, dùng `--caption-first` cùng phạm vi `--start` và `--end`. Có thể đưa các dòng `ocr_required` vào một tệp riêng rồi chạy `--caption-first` để bổ sung nhãn OCR.
+
+Ví dụ chạy lại phần chuẩn hóa từ dòng 92646 đến 185291, tính từ 1 và gồm cả hai đầu:
+
+```sh
+python projectCK/yc1/scripts/yc1_verify_jsonl.py projectCK/yc1/input/valid.jsonl --caption-first --caption-only --start 92646 --end 185291 --output projectCK/yc1/output/caption_92646_185291.jsonl
+```
+
+Mỗi dòng đầu vào cần có `label` và `image`. Đặt ảnh cạnh tệp JSONL theo đường dẫn tương đối trong `image`, ví dụ `/images/mau.jpg`. Dùng `--image-root` nếu ảnh nằm dưới thư mục khác.
+
+Để thử local, tạo `.streamlit/secrets.toml` ở thư mục đang đứng khi chạy lệnh. Ví dụ dưới đây chạy từ gốc repo, nên tệp cấu hình nằm ở `.streamlit/secrets.toml` tại gốc repo. Nếu cùng biến đã được đặt trong môi trường, script ưu tiên giá trị ở môi trường.
+
+```toml
+DASHSCOPE_TOKEN_PLAN_KEY = "khóa Alibaba Token Plan"
+GEMINI_API_KEY = "khóa Gemini"
+GEMINI_MODEL = "gemini-2.5-flash"
+```
+
+`GEMINI_MODEL` là tùy chọn, mặc định là `gemini-2.5-flash`. Với lệnh xác minh bên dưới, Gemini có thể chạy khi điểm Qwen dưới 90% hoặc khi Qwen xử lý lỗi. Xem `ocr_evidence.gemini` và `ocr_errors.gemini` trong tệp xuất.
+
+```sh
+python projectCK/yc1/scripts/yc1_verify_jsonl.py projectCK/yc1/input/valid.jsonl --start 99999 --end 99999 --output projectCK/yc1/output/99999_verified.jsonl
+```
+
+Nếu dòng 99999 thiếu `image`, lưu ảnh đúng bài Facebook và tạo một JSONL một dòng có `post_id`, `url`, `label` và `image` dạng `/images/ten-anh.jpg`. Đặt ảnh trong thư mục `images/` cạnh JSONL, sau đó chạy với tệp một dòng và bỏ `--start`, `--end`. Có thể tra ID bài bằng [post_url.py](scripts/post_url.py). [Bài Facebook của mẫu 99999](https://www.facebook.com/groups/322453387859386/posts/3084169121687785/)
+
+Bỏ `--start` và `--end` để xử lý toàn bộ tệp. Mỗi lượt dùng một đường dẫn đầu ra mới. Chương trình giữ nguyên `label` gốc và chỉ dùng chữ Hán–Nôm khi đối chiếu. Với lệnh này, `percentage` là số chữ của nhãn khớp theo thứ tự đọc chia cho tổng số chữ Hán–Nôm trong `label`. `verify` chỉ là `true` khi tỷ lệ trên 90%. Điểm đúng 90% giữ `verify: false`.
+
+Lượt đầu dùng `qwen3.8-max` trên Token Plan. Dùng `--qwen-model` để chọn model Qwen khác trong gói. Khi tỷ lệ Qwen dưới 90%, chương trình gọi Gemini để bổ sung `ground_truth`, giữ nguyên tỷ lệ Qwen để đánh dấu bản ghi cần duyệt. Nếu Qwen lỗi, chương trình thử Gemini nếu có cấu hình và ghi nguồn tính điểm trong `ocr_score_source`. Lỗi từng API được ghi trong `ocr_errors`. Nếu không API nào trả kết quả, ảnh thiếu hoặc nhãn thiếu chữ Hán–Nôm, tỷ lệ là `null`.
+
+Mỗi vùng `ground_truth` chứa chữ cắt từ `label`, tọa độ pixel `bounding_box: [ymin, xmin, ymax, xmax]` trên ảnh gốc và `ocr_sources` để đối chiếu. Chương trình ưu tiên vùng được nhiều model xác nhận rồi bổ sung các đoạn nhãn còn thiếu. Nếu chỉ một phần chữ của khung khớp, chương trình để vùng đó cho người duyệt vì kết quả OCR chưa cung cấp tọa độ riêng cho từng chữ.
 
 ## Xử lý danh sách bài viết
 
-Chọn **Nhập nhiều link**. Dán link bài nhóm Facebook, tải tệp TXT mã hóa UTF-8, hoặc chọn **Thêm 11 bài của thầy**. Mỗi lượt nhận tối đa 25 bài. Link dạng `/groups/<id>/posts/<id>` hoặc `/groups/<id>/permalink/<id>` được chuẩn hóa và loại trùng trước khi chạy.
+Chọn **Link Facebook**. Dán link bài nhóm Facebook, tải tệp TXT mã hóa UTF-8, hoặc chọn **Thêm 11 bài của thầy**. Mỗi lượt nhận tối đa 25 bài. Link dạng `/groups/<id>/posts/<id>` hoặc `/groups/<id>/permalink/<id>` được chuẩn hóa và loại trùng trước khi chạy.
 
-Nhập Qwen (Token Plan) API Key nếu muốn phát hiện box, rồi bấm **Bắt đầu xử lý danh sách**. Bảng kết quả hiển thị trạng thái, caption, nhãn và số box của từng bài. Chọn một bài để duyệt trực tiếp trên ảnh. **Tải JSONL cả lượt** xuất các bài có ảnh và trạng thái duyệt hiện tại.
+Bấm **Bắt đầu**. Kết quả từng bài xuất hiện ngay khi xử lý xong. Bảng tổng hợp bên dưới các thẻ duyệt hiện trạng thái, caption, nhãn, số box, `percentage` và `verify`. **Tải JSONL cả lượt** xuất các bài có ảnh và trạng thái duyệt hiện tại.
 
 ## Chạy bằng Docker
 
@@ -32,7 +90,7 @@ docker build -f projectCK/yc1/Dockerfile -t projectck-yc1 projectCK
 docker run --rm -p 127.0.0.1:8501:8501 projectck-yc1
 ```
 
-Để nộp, mở tunnel từ máy chạy app bằng `cloudflared tunnel --url http://localhost:8501` hoặc `ngrok http 8501`. Giữ app và tunnel chạy trong thời gian thầy test. Với app public, có thể để người kiểm thử tự nhập khóa Qwen theo phiên. Giữ khóa API và cookie Facebook ngoài repo.
+Để nộp, mở tunnel từ máy chạy app bằng `cloudflared tunnel --url http://localhost:8501` hoặc `ngrok http 8501`. Giữ app và tunnel chạy trong thời gian thầy test. Khi chạy container, có thể truyền cấu hình bằng `docker run --env-file <tệp-cục-bộ> …`. Giữ khóa API và cookie Facebook ngoài repo.
 
 - [Danh sách URL của thầy](../reference/詩情畫意筆墨結緣.txt)
 - [Repo Streamlit tham khảo](https://github.com/DucMinhNgo/claude-fb-streamlit)
@@ -48,4 +106,4 @@ Trong [Streamlit Community Cloud](https://share.streamlit.io/), tạo app từ G
 | Main file path | `projectCK/yc1/scripts/streamlit_app.py` |
 | Python | `3.12` |
 
-Đặt quyền truy cập app là public để thầy mở URL `.streamlit.app`. **Mẫu minh họa** chạy ngay sau khi mở app. Muốn phát hiện box trên ảnh thật thì nhập Qwen (Token Plan) API Key vào ô mật khẩu của phiên.
+Đặt quyền truy cập app là public để thầy mở URL `.streamlit.app`. **Mẫu minh họa** chạy ngay sau khi mở app. Lưu khóa dùng chung trong **Settings → Secrets** trước khi chuyển người dùng sang bản này.
