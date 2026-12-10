@@ -1,6 +1,3 @@
 playwright==1.48.0
 aiohttp==3.10.10
-dotenv
-requests
-asyncio
-pathlib
+python-dotenv==1.2.2

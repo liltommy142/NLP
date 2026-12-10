@@ -20,11 +20,11 @@ if (-not (Select-String -LiteralPath '.\run_yc2_trial.ps1' -SimpleMatch 'Target 
 
 ## 2. Chuẩn bị Python và đăng nhập
 
-Chạy từ thư mục `yc2`. Nếu môi trường `.venv-yc2` đã hoạt động, chuyển thẳng sang phần đăng nhập khi cần.
+Chạy từ thư mục `yc2`. Tạo môi trường Python 3.12 một lần. Khi đã có `.venv-yc2`, bỏ dòng tạo môi trường và chạy lại lệnh cài thư viện sau khi `requirements.txt` thay đổi. Lệnh cài Chromium dùng phiên bản trình duyệt tương ứng với Playwright đã ghim trong dự án.
 
 ```powershell
 py -3.12 -m venv .venv-yc2
-& .\.venv-yc2\Scripts\python.exe -m pip install 'playwright==1.48.0' 'aiohttp==3.10.10' python-dotenv requests
+& .\.venv-yc2\Scripts\python.exe -m pip install -r .\requirements.txt
 & .\.venv-yc2\Scripts\python.exe -m playwright install chromium
 ```
 
