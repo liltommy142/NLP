@@ -11,15 +11,16 @@ from urllib.parse import urlsplit
 from urllib.request import build_opener
 from pathlib import Path
 from time import perf_counter
+from unicodedata import normalize
 
 import streamlit as st
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 from streamlit.errors import StreamlitSecretNotFoundError
 
-from yc1_clean_labels import clean_caption, consensus, stage
+from yc1_clean_labels import clean_caption, stage
 from yc1_ocr import (
     REVIEW_THRESHOLD, TOKEN_PLAN_QWEN_MAX, NoRedirect,
-    analyze, gemini, han, token_plan_vision,
+    analyze, han, token_plan_vision,
 )
 
 TEACHER_LIST = Path(__file__).resolve().parents[2] / "reference" / "詩情畫意筆墨結緣.txt"
@@ -28,7 +29,6 @@ MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_PIXELS = 24_000_000
 OCR_MAX_IMAGE_EDGE = 1800
 DEMO_BOXES = [("天", [29, 74, 116, 157])]
-DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
 
 
 APP_CSS = """
@@ -234,11 +234,6 @@ def qwen_settings():
     return model, server_setting("DASHSCOPE_TOKEN_PLAN_KEY")
 
 
-def gemini_settings():
-    model = server_setting("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
-    return model.removeprefix("models/"), server_setting("GEMINI_API_KEY")
-
-
 def public_ocr_error(error):
     # Provider diagnostics can include request details. Expose only a known HTTP status.
     status = re.match(r"^OCR API returned HTTP ([1-5][0-9]{2})\b", str(error))
@@ -274,7 +269,28 @@ def region_records(boxes):
     return [{"text": text, "bounding_box": box} for text, box in boxes]
 
 
-def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *, box_model=None):
+def box_reading_order(region):
+    ymin, xmin, _, xmax = region["bounding_box"]
+    return -(xmin + xmax), ymin
+
+
+def align_caption(boxes, caption, size, colophon=()):
+    caption_text = han(caption)
+    main_boxes = [
+        (normalize("NFKC", han(text)), box)
+        for index, (text, box) in enumerate(boxes)
+        if index not in colophon
+    ]
+    _, aligned, _ = analyze(main_boxes, normalize("NFKC", caption_text), *size)
+    return [
+        {"text": caption_text[start:end], "bounding_box": aligned[start, end]["bounding_box"],
+         "text_source": "caption"}
+        for start, end in sorted(aligned)
+    ]
+
+
+def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *, box_model=None,
+                colophon=()):
     match = POST_URL.fullmatch(url)
     result = stage({
         "post_id": match[1] if match else None,
@@ -283,102 +299,59 @@ def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *,
         "caption": caption,
         "caption_relevance": relevance,
     }, None)
-    if result["label"] and excerpt:
+    caption_to_align = result["label"]
+    if caption_to_align and excerpt:
         result["caption_excerpt"] = excerpt
-        result["label"] = clean_caption(excerpt)
-    width, height = size
+        caption_to_align = clean_caption(excerpt)
+
+    caption_regions = align_caption(boxes, caption_to_align, size, colophon) if boxes is not None and caption_to_align else []
+    colophon_regions = [
+        {"text": cleaned, "bounding_box": box, "text_source": "ocr_colophon"}
+        for index, (text, box) in enumerate(boxes or [])
+        if index in colophon and (cleaned := han(text))
+    ]
+    ground_truth = sorted(caption_regions + colophon_regions, key=box_reading_order)
+    caption_count = sum(len(region["text"]) for region in caption_regions)
+    caption_total = len(han(result["caption_clean"]))
+    has_score = boxes is not None and caption_total > 0 and (
+        caption_to_align is not None or relevance == "irrelevant"
+    )
+    percentage = 100 * caption_count / caption_total if has_score else None
+    label_source = None
+    if caption_regions:
+        label_source = "caption_and_ocr_colophon" if colophon_regions else "caption"
+    elif colophon_regions:
+        label_source = "ocr_colophon"
+
     result.update(
-        image_size=[width, height],
+        image_size=list(size),
         box_model="demo_fixture" if demo else box_model,
         detected_boxes=region_records(boxes or []),
-        percentage=None,
-        verify=False,
+        label="\n".join(region["text"] for region in ground_truth) or None,
+        label_source=label_source,
+        ground_truth=ground_truth,
+        caption_characters_used=caption_count,
+        caption_characters_total=caption_total,
+        percentage=round(percentage, 4) if percentage is not None else None,
+        verify=not demo and percentage is not None and percentage > REVIEW_THRESHOLD,
     )
-    if result["label"] and boxes is not None:
-        ground_truth = align_caption(boxes, result["label"], size)
-        percentage = 100 * sum(len(region["text"]) for region in ground_truth) / len(han(result["caption_clean"]))
-        result.update(
-            percentage=round(percentage, 4),
-            verify=not demo and percentage > REVIEW_THRESHOLD,
-            ground_truth=ground_truth,
-        )
+    if result["status"] == "caption_accepted" and not caption_regions:
+        result["status"] = "caption_alignment_required"
+    elif result["status"] == "ocr_required":
+        result["status"] = "colophon_only" if colophon_regions else "caption_unavailable"
     return result
 
 
-def align_caption(boxes, caption, size):
-    _, aligned, _ = analyze(boxes, han(caption), *size)
-    return [aligned[span] for span in sorted(aligned)]
-
-
-def review_ocr_fallback(result, source_key, fallbacks, image, boxes, qwen_config, gemini_config):
-    model, key = qwen_config
-    gemini_model, gemini_key = gemini_config
-    with st.expander("Tạo nhãn thay thế bằng Qwen và Gemini", expanded=True):
-        if st.button("Đối chiếu hai kết quả OCR", key=f"compare_ocr:{source_key}"):
-            if not all((gemini_key, gemini_model)):
-                st.warning("Gemini chưa được cấu hình trên máy chủ.")
-            elif boxes is None and not all((key, model)):
-                st.warning("Qwen chưa được cấu hình trên máy chủ.")
-            else:
-                with st.spinner("Đang đối chiếu Qwen và Gemini…"):
-                    try:
-                        qwen_boxes = detect(image, model, key) if boxes is None else boxes
-                        gemini_boxes = pixel_boxes(gemini(
-                            encode_image(image), "image/jpeg", *image.size,
-                            api_key=gemini_key, model=gemini_model,
-                        ), image.size)
-                        evidence = {
-                            f"qwen:{result['box_model'] or model}": region_records(qwen_boxes),
-                            f"gemini:{gemini_model}": region_records(gemini_boxes),
-                        }
-                        agreed = sorted(consensus(evidence), key=lambda region: (
-                            -(region["bounding_box"][1] + region["bounding_box"][3]),
-                            region["bounding_box"][0],
-                        ))
-                        fallbacks[source_key] = {
-                            "primary_boxes": qwen_boxes, "box_model": result["box_model"] or model,
-                            "evidence": evidence, "agreed": agreed, "accepted": False,
-                        }
-                        st.rerun()
-                    except RuntimeError as error:
-                        st.error(public_ocr_error(error))
-                    except (ValueError, TypeError, KeyError, IndexError, OverflowError):
-                        st.error("API OCR trả dữ liệu vùng chữ không hợp lệ.")
-        saved = fallbacks.get(source_key)
-        if not saved:
-            return
-        result["ocr_evidence"] = saved["evidence"]
-        if not saved["agreed"]:
-            result["status"] = "ocr_disagreement"
-            st.warning("Qwen và Gemini chưa thống nhất được vùng chữ nào.")
-            return
-        candidate = "\n".join(region["text"] for region in saved["agreed"])
-        totals = " và ".join(str(len(regions)) for regions in saved["evidence"].values())
-        st.caption(f"Hai API đồng thuận {len(saved['agreed'])} vùng. Qwen và Gemini lần lượt đọc được "
-                   f"{totals} vùng. Hãy đối chiếu với ảnh để kiểm tra nhãn đã đủ chữ.")
-        st.text(candidate)
-        if saved["accepted"]:
-            if st.button("Bỏ xác nhận nhãn thay thế", key=f"undo_ocr:{source_key}"):
-                saved["accepted"] = False
-                st.rerun()
-        elif st.button("Xác nhận nhãn thay thế", key=f"accept_ocr:{source_key}", type="primary"):
-            saved["accepted"] = True
-            st.rerun()
-        if saved["accepted"]:
-            result.update(label=candidate, label_source="ocr_consensus",
-                          status="ocr_accepted", ground_truth=saved["agreed"],
-                          percentage=0.0 if result["caption_clean"] else None)
-            st.success("Đã ghi nhãn thay thế vào bản ghi.")
-        else:
-            result.update(label_candidate=candidate, status="ocr_review_required")
-
-
-def show_image(image, boxes):
+def show_image(image, boxes, colophon=()):
     preview = image.copy()
     pen = ImageDraw.Draw(preview)
     thickness = max(2, round(max(image.size) / 320))
-    for _, (y1, x1, y2, x2) in boxes or []:
-        pen.rectangle((x1, y1, x2 - 1, y2 - 1), outline="#16a34a", width=thickness)
+    font = ImageFont.load_default(size=max(12, 5 * thickness))
+    for index, (_, (y1, x1, y2, x2)) in enumerate(boxes or []):
+        color = "#2563eb" if index in colophon else "#16a34a"
+        pen.rectangle((x1, y1, x2 - 1, y2 - 1), outline=color, width=thickness)
+        pen.text((x1 + thickness, y1 + thickness), str(index + 1),
+                 font=font, fill="white", stroke_width=max(1, thickness // 2), stroke_fill=color)
     # Embed the rendered preview so it does not depend on a later /media request.
     preview.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
     buffer = io.BytesIO()
@@ -447,19 +420,24 @@ def show_batch_results(results):
         )
 
 
-def show_score(result, boxes, size):
+def show_score(result, boxes, size, colophon=()):
     percentage = result["percentage"]
     score, verify = st.columns(2)
     score.metric("Chữ caption vào nhãn cuối", "Chưa chốt" if percentage is None else f"{percentage:.2f}%")
     verify.metric("verify", json.dumps(result["verify"]))
     caption = result["caption_clean"]
     if percentage is None and caption and boxes is not None and result["status"] == "caption_review_required":
-        proposed = align_caption(boxes, caption, size)
+        proposed = align_caption(boxes, caption, size, colophon)
         count = sum(len(region["text"]) for region in proposed)
         st.caption(f"Ước tính trước khi duyệt: {count}/{len(han(caption))} chữ ({100 * count / len(han(caption)):.2f}%). Chọn Khớp ảnh để chốt.")
     elif percentage is not None:
-        count = sum(len(region["text"]) for region in result["ground_truth"]) if result["label_source"] == "caption" else 0
-        st.caption(f"{count}/{len(han(caption))} chữ Hán–Nôm trong caption gốc được đưa vào ground_truth.")
+        used = result["caption_characters_used"]
+        total = result["caption_characters_total"]
+        st.caption(f"{used}/{total} chữ Hán–Nôm trong caption gốc được đưa vào kết quả.")
+    if result["status"] == "caption_alignment_required":
+        st.warning("Chưa tìm được khung chữ chính khớp trọn với caption.")
+    elif result["status"] == "caption_unavailable":
+        st.caption("Cần caption khớp ảnh để điền chữ vào các khung chính.")
 
 
 def prepare_image(data, name, caption, url, model, key, *, demo=False):
@@ -503,7 +481,8 @@ def source_form(key):
             caption = st.text_area("Caption gốc")
         recognize = source != "Mẫu minh họa" and st.checkbox("Chạy Qwen", value=bool(key), disabled=not key)
         if source != "Mẫu minh họa" and not key:
-            st.caption("Cấu hình DASHSCOPE_TOKEN_PLAN_KEY trên máy chủ để chạy Qwen.")
+            st.caption("Qwen chưa có khóa Token Plan. Khi chạy local, đặt DASHSCOPE_TOKEN_PLAN_KEY trong "
+                       ".streamlit/secrets.toml dưới thư mục chạy lệnh. Trên Streamlit Cloud, thêm khóa ở Settings → Secrets.")
         if not st.form_submit_button("Bắt đầu", type="primary"):
             return None
     if source == "Mẫu minh họa":
@@ -538,29 +517,38 @@ def result_heading(item):
     st.caption(item["status"])
 
 
-def review_result(item, slot, qwen_config, gemini_config):
+def review_result(item, slot):
     result_heading(item)
     if "image" not in item:
         return
 
     image, demo = item["image"], item["demo"]
-    fallbacks = item.setdefault("fallbacks", {})
-    fallback = fallbacks.get(slot, {})
-    boxes = item["boxes"] if item["boxes"] is not None else fallback.get("primary_boxes")
-    box_model = item["box_model"] or fallback.get("box_model")
+    boxes = item["boxes"]
+    colophon = ()
     left, right = st.columns([1.2, 1], gap="medium")
     with left:
         show_boxes = bool(boxes) and st.toggle("Hiện khung chữ", value=True, key=f"boxes:{slot}")
-        show_image(image, boxes if show_boxes else None)
+        preview = st.empty()
+        if boxes and not demo:
+            colophon = st.multiselect(
+                "Khung lạc khoản", options=[index for index, (text, _) in enumerate(boxes) if han(text)],
+                format_func=lambda index: f"{index + 1} · {boxes[index][0]}",
+                help="Chọn số trên ảnh để dùng chữ OCR cho đúng khung lạc khoản.",
+                key=f"colophon:{slot}",
+            )
+        with preview.container():
+            show_image(image, boxes if show_boxes else None, colophon)
         if item["data"]:
             st.download_button("Tải ảnh gốc", item["data"], file_name=item["name"], key=f"image:{slot}")
         if boxes:
             with st.expander("Chữ và tọa độ từng vùng"):
-                st.dataframe(region_records(boxes), hide_index=True)
+                st.dataframe([{"Khung": number, **region}
+                              for number, region in enumerate(region_records(boxes), 1)], hide_index=True)
     with right:
         caption, relevance, excerpt = item.get("review", (item["caption"], None, ""))
         with st.form(f"review:{slot}", border=False, enter_to_submit=False):
-            new_caption = st.text_area("Caption gốc", value=caption)
+            new_caption = st.text_area("Caption gốc", value=caption,
+                                       disabled=bool(item["url"] and item["caption"]))
             new_excerpt = st.text_input("Đoạn caption khớp ảnh (tùy chọn)", value=excerpt).strip()
             accept, reject, pending = st.columns(3)
             accepted = accept.form_submit_button("Khớp ảnh", type="primary")
@@ -575,14 +563,10 @@ def review_result(item, slot, qwen_config, gemini_config):
                 relevance = "relevant" if accepted else "irrelevant" if rejected else None
                 excerpt = new_excerpt if accepted else ""
                 item["review"] = (caption, relevance, excerpt)
-                if relevance != "irrelevant" and clean_caption(caption) and fallback:
-                    fallback["accepted"] = False
 
         result = make_record(item["url"], item["name"], caption, relevance, boxes, image.size, demo,
-                             excerpt, box_model=box_model)
-        if not result["label"] and result["status"] != "caption_review_required" and not demo:
-            review_ocr_fallback(result, slot, fallbacks, image, boxes, qwen_config, gemini_config)
-        show_score(result, boxes, image.size)
+                             excerpt, box_model=item["box_model"], colophon=colophon)
+        show_score(result, boxes, image.size, colophon)
         if result["ground_truth"]:
             st.markdown("**Nhãn cuối có tọa độ**")
             st.text("\n".join(region["text"] for region in result["ground_truth"]))
@@ -601,7 +585,6 @@ def main():
     title.title("Duyệt nhãn ảnh", anchor=False)
     theme.html(THEME_SWITCH, unsafe_allow_javascript=True)
     model, key = qwen_settings()
-    gemini_config = gemini_settings()
     with st.container(border=True):
         st.subheader("Nhập dữ liệu", anchor=False)
         request = source_form(key)
@@ -646,7 +629,7 @@ def main():
     st.subheader("Kết quả", anchor=False)
     for index, item in enumerate(items):
         with st.container(key=f"yc1_result_{index}", border=True):
-            review_result(item, f"{st.session_state['yc1_run']}:{index}", (model, key), gemini_config)
+            review_result(item, f"{st.session_state['yc1_run']}:{index}")
     if len(items) > 1:
         show_batch_results({item["url"]: item for item in items})
 

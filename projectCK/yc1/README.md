@@ -1,6 +1,6 @@
 # YC1 · Duyệt nhãn ảnh
 
-App dùng Qwen để phát hiện các vùng chữ Hán–Nôm. Caption đã chuẩn hóa được ghi vào `label` sau khi người duyệt chọn **Khớp ảnh**. Khi caption rỗng hoặc không liên quan, bản ghi để trống `label` và giữ trạng thái cần nhãn thay thế.
+App dùng Qwen để tìm vùng chữ và đối chiếu caption Facebook. Sau khi duyệt, chữ trong các vùng chính được cắt trực tiếp từ caption. Người duyệt có thể chọn các khung lạc khoản được phép dùng chữ OCR.
 
 ## Cấu hình khóa dùng chung
 
@@ -25,17 +25,11 @@ Mở [Streamlit trên máy](http://localhost:8501). Chọn **Mẫu minh họa** 
 
 Để thử ảnh thật, dán link bài công khai trong **Link Facebook** hoặc bật **Thêm 11 bài của thầy**. Chọn **Ảnh trên máy** nếu đã tải ảnh và muốn nhập caption trực tiếp. Tắt **Chạy Qwen** nếu chỉ muốn nạp ảnh và caption. Mỗi bài hiện ngay khi xử lý xong. Khi cả lượt hoàn tất, tất cả bài có thể duyệt trực tiếp trên cùng trang.
 
-Trong từng bài, dùng **Hiện khung chữ** để so với ảnh gốc. Khi caption có lời dẫn hoặc bình giải, nhập đoạn có trên ảnh vào **Đoạn caption khớp ảnh** rồi chọn **Khớp ảnh**. Các vùng khớp trọn đưa vào **Nhãn cuối có tọa độ** và `ground_truth`. JSONL lưu tọa độ pixel theo thứ tự `[ymin, xmin, ymax, xmax]` trên ảnh gốc.
+Trong từng bài, chọn **Khớp ảnh** sau khi đối chiếu caption với ảnh. Nếu cần, nhập đoạn khớp vào ô **Đoạn caption khớp ảnh**. Khung chính chỉ có nhãn khi căn khớp được với chữ trong caption. Dùng số trên ảnh để chọn **Khung lạc khoản** nếu cần giữ chữ Qwen nhận ra ở những vùng đó.
 
-`percentage` là số chữ Hán–Nôm từ caption thực sự đưa vào `ground_truth`, chia cho tổng số chữ Hán–Nôm của caption gốc. App hiện tỷ lệ ước tính khi đã có OCR nhưng còn chờ duyệt. Sau khi duyệt, ảnh thật có `verify: true` nếu tỷ lệ đã chốt trên 90%. Khi dùng nhãn OCR thay thế, tỷ lệ là 0% nếu caption có chữ Hán–Nôm, hoặc `null` nếu caption thiếu chữ để tính.
+`label` ghép chữ của các vùng đã chốt trong `ground_truth`. Mỗi vùng chứa `text_source` bằng `caption` hoặc `ocr_colophon` và tọa độ pixel theo thứ tự `[ymin, xmin, ymax, xmax]` trên ảnh gốc. Xem `detected_boxes` để đối chiếu OCR thô.
 
-## Tạo nhãn thay thế bằng Qwen và Gemini
-
-Để bật nhãn thay thế, đặt thêm `GEMINI_API_KEY` trên máy chủ. Model mặc định là `gemini-flash-latest` và có thể đổi qua `GEMINI_MODEL`.
-
-Trong thẻ kết quả của ảnh, nút **Đối chiếu hai kết quả OCR** xuất hiện khi caption rỗng hoặc đã chọn **Không liên quan**. App dùng kết quả Qwen đã có cho ảnh đang duyệt và gọi Gemini. Nếu ảnh chưa chạy Qwen, nút này gọi cả hai API. Mỗi đề xuất chỉ gồm vùng có cùng chữ sau chuẩn hóa và có độ chồng lấp box (IoU) từ 0,5.
-
-Hãy kiểm tra ảnh rồi chọn **Xác nhận nhãn thay thế**. Trước khi xác nhận, JSONL chứa `label_candidate` nếu có đề xuất và để trống `label`. Sau khi xác nhận, JSONL ghi `label_source: "ocr_consensus"` và các vùng được đồng thuận vào `ground_truth`. Nếu hai API chưa thống nhất, `label` vẫn trống. Có thể tạo nhãn thay thế cho từng ảnh trong cả chế độ một ảnh và chế độ danh sách.
+`percentage` bằng số chữ Hán–Nôm lấy từ caption và đưa vào khung chính, chia cho tổng số chữ Hán–Nôm trong caption gốc. Lạc khoản lấy từ OCR không làm tăng tử số. JSONL ghi cả hai số đếm trong `caption_characters_used` và `caption_characters_total`. Khi chưa có tỷ lệ xác định, JSONL ghi `percentage: null`. Trên ảnh thật, `verify` là `true` khi tỷ lệ đã chốt trên 90%.
 
 ## Xử lý danh sách bài viết
 
