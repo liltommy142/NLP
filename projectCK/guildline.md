@@ -36,12 +36,12 @@ $env:DASHSCOPE_TOKEN_PLAN_KEY = [System.Net.NetworkCredential]::new('', (Read-Ho
 .\lab01\.venv\Scripts\python.exe projectCK/yc1/scripts/yc1_ocr.py projectCK/yc1/input/99999_01_input_source.jsonl --token-plan --output projectCK/yc1/output/99999_ocr_result.jsonl
 ```
 
-`--token-plan` gọi `qwen3.8-flash` trước. Khi điểm Qwen dưới 90%, script gọi thêm `deepseek-v4.1-flash` và ghi bằng chứng của hai model trong cùng một JSONL. API nhận ảnh và yêu cầu OCR. Việc so với nhãn diễn ra trong script.
+`--token-plan` gọi `qwen3.8-flash` trước. Khi điểm Qwen dưới 90%, script gọi thêm Gemini nếu đã cấu hình `GEMINI_API_KEY` và ghi bằng chứng của hai model trong cùng một JSONL. API nhận ảnh và yêu cầu OCR. Việc so với nhãn diễn ra trong script.
 
-Nếu đã có JSONL chứa kết quả Qwen và chỉ muốn gọi lại DeepSeek, dùng `--deepseek-with-qwen`. Có thể trỏ vào tệp kết quả Qwen riêng hoặc tệp đối chiếu đã có, miễn chứa bằng chứng `qwen3.8-flash` cho đúng record.
+Nếu đã có JSONL chứa kết quả Qwen và chỉ muốn gọi Gemini, dùng `--gemini-with-qwen`. Có thể trỏ vào tệp kết quả Qwen riêng hoặc tệp đối chiếu đã có, miễn chứa bằng chứng `qwen3.8-flash` cho đúng record.
 
 ```powershell
-.\lab01\.venv\Scripts\python.exe projectCK/yc1/scripts/yc1_ocr.py projectCK/yc1/input/99999_01_input_source.jsonl --deepseek-with-qwen projectCK/yc1/output/99999_ocr_result.jsonl --output projectCK/yc1/output/99999_ocr_retry.jsonl
+.\lab01\.venv\Scripts\python.exe projectCK/yc1/scripts/yc1_ocr.py projectCK/yc1/input/99999_01_input_source.jsonl --gemini-with-qwen projectCK/yc1/output/99999_ocr_result.jsonl --output projectCK/yc1/output/99999_ocr_retry.jsonl
 ```
 
 ## 3. Đọc và duyệt kết quả

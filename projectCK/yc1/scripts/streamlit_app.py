@@ -24,7 +24,7 @@ from yc1_clean_labels import clean_caption, stage
 from yc1_verify_jsonl import label_from_caption, ordered_record, serialize_records, verify_image
 from yc1_ocr import (
     REVIEW_THRESHOLD, TOKEN_PLAN_QWEN_MAX, NoRedirect,
-    analyze, han, token_plan_vision,
+    analyze, gemini, han, token_plan_vision,
 )
 
 TEACHER_LIST = Path(__file__).resolve().parents[2] / "reference" / "詩情畫意筆墨結緣.txt"
@@ -258,7 +258,11 @@ def encode_image(image):
 
 
 def detect(image, model, key):
-    boxes = token_plan_vision(model, encode_image(image), "image/jpeg", *image.size, api_key=key)
+    encoded = encode_image(image)
+    if model.startswith("gemini"):
+        boxes = gemini(encoded, "image/jpeg", *image.size, model=model, api_key=key)
+    else:
+        boxes = token_plan_vision(model, encoded, "image/jpeg", *image.size, api_key=key)
     return pixel_boxes(boxes, image.size)
 
 
@@ -526,12 +530,12 @@ def show_annotation_records(item, result, slot):
     machine_col, human_col = st.columns(2)
     with machine_col.container(border=True):
         st.markdown("**Máy tự tạo · Xem trước**")
-        st.caption("Tự căn caption ban đầu vào các khung Qwen. Bản xem trước chưa qua duyệt.")
+        st.caption("Tự căn caption ban đầu vào các khung OCR. Bản xem trước chưa qua duyệt.")
         automatic = align_caption(boxes or [], clean_caption(item["caption"]), item["image"].size)
         if automatic:
             show_regions(automatic)
         elif boxes is None:
-            st.caption("Chạy Qwen để tạo bản xem trước.")
+            st.caption("Chạy OCR để tạo bản xem trước.")
         else:
             st.caption("Máy chưa tìm được đoạn caption khớp trọn với khung.")
 
@@ -542,7 +546,7 @@ def show_annotation_records(item, result, slot):
         if result["ground_truth"]:
             show_regions(result["ground_truth"])
         elif boxes is None:
-            st.caption("Chạy Qwen để có tọa độ trước khi chốt nhãn.")
+            st.caption("Chạy OCR để có tọa độ trước khi chốt nhãn.")
         elif result["status"] != "caption_review_required":
             st.caption("Chưa có vùng chữ đủ điều kiện đưa vào nhãn.")
         with st.expander("Xem bản ghi JSONL"):
@@ -560,11 +564,11 @@ def prepare_image(data, name, caption, url, model, key, *, demo=False):
         try:
             started = perf_counter()
             boxes = detect(image, model, key)
-            status = f"Qwen · {len(boxes)} vùng chữ · {perf_counter() - started:.1f} giây"
+            status = f"{model} · {len(boxes)} vùng chữ · {perf_counter() - started:.1f} giây"
         except RuntimeError as error:
             status = public_ocr_error(error)
         except (ValueError, TypeError, KeyError, IndexError, OverflowError):
-            status = "Qwen trả dữ liệu vùng chữ không hợp lệ."
+            status = "OCR trả dữ liệu vùng chữ không hợp lệ."
     box_model = model if boxes is not None else None
     return {
         "data": data, "image": image, "caption": caption, "name": name, "url": url,
@@ -580,7 +584,7 @@ def prepare_post(url, model, key):
         return {"url": url, "status": "Facebook chưa trả ảnh của bài này. Có thể tải ảnh từ máy."}
 
 
-def source_form(key):
+def source_form(key, provider):
     source = st.radio("Nguồn ảnh", ["Link Facebook", "Ảnh trên máy", "Mẫu minh họa"], horizontal=True)
     with st.form("new_run", border=False, enter_to_submit=False):
         if source == "Link Facebook":
@@ -591,10 +595,10 @@ def source_form(key):
             upload = st.file_uploader("Ảnh JPEG, PNG hoặc WebP", type=["jpeg", "jpg", "png", "webp"],
                                       max_upload_size=MAX_IMAGE_BYTES // (1024 * 1024))
             caption = st.text_area("Caption gốc")
-        recognize = source != "Mẫu minh họa" and st.checkbox("Chạy Qwen", value=bool(key), disabled=not key)
+        recognize = source != "Mẫu minh họa" and st.checkbox(f"Chạy {provider}", value=bool(key), disabled=not key)
         if source != "Mẫu minh họa" and not key:
-            st.caption("Qwen chưa có khóa Token Plan. Khi chạy local, đặt DASHSCOPE_TOKEN_PLAN_KEY trong "
-                       ".streamlit/secrets.toml dưới thư mục chạy lệnh. Trên Streamlit Cloud, thêm khóa ở Settings → Secrets.")
+            st.caption("Thêm DASHSCOPE_TOKEN_PLAN_KEY hoặc GEMINI_API_KEY trong Settings → Secrets. "
+                       "Khi chạy local, đặt khóa trong .streamlit/secrets.toml dưới thư mục chạy lệnh.")
         if not st.form_submit_button("Bắt đầu", type="primary"):
             return None
     if source == "Mẫu minh họa":
@@ -686,12 +690,16 @@ def review_result(item, slot):
     show_annotation_records(item, result, slot)
 
 
-def annotation_workspace(model, key):
+def annotation_workspace(qwen_model, token_key, gemini_model, gemini_key):
     with st.container(border=True):
         st.subheader("Nhập dữ liệu", anchor=False)
-        request = source_form(key)
+        provider = "Qwen" if token_key or not gemini_key else "Gemini"
+        if token_key and gemini_key:
+            provider = st.selectbox("Model tìm khung chữ", ["Qwen", "Gemini"])
+        model, key = (qwen_model, token_key) if provider == "Qwen" else (gemini_model, gemini_key)
+        request = source_form(key, provider)
         if key:
-            st.caption(f"Alibaba Token Plan · {model}")
+            st.caption(model)
 
     if request:
         inputs, recognize, demo = request
@@ -781,21 +789,22 @@ def verify_uploads(manifest, uploads, qwen_model, token_key, gemini_model, gemin
     return results
 
 
-def jsonl_workspace(qwen_model, token_key):
+def jsonl_workspace(qwen_model, token_key, gemini_model, gemini_key):
     st.subheader("Xác minh nhãn JSONL")
     st.caption("Tải tệp JSONL có image và caption hoặc label, cùng các ảnh tương ứng.")
-    gemini_model = server_setting("GEMINI_MODEL") or "gemini-2.5-flash"
-    gemini_key = server_setting("GEMINI_API_KEY")
-    if not token_key:
-        st.warning("Máy chủ chưa cấu hình khóa Alibaba Token Plan.")
+    if not (token_key or gemini_key):
+        st.warning("Máy chủ chưa cấu hình khóa Qwen hoặc Gemini.")
+    elif not token_key:
+        st.info("App dùng Gemini để đối chiếu. Cần thêm khóa Token Plan để tạo nhãn OCR đồng thuận.")
     elif not gemini_key:
-        st.info("Qwen và DeepSeek đã sẵn sàng. Thêm GEMINI_API_KEY trong Secrets để dùng Gemini.")
+        st.info("App dùng Qwen để đối chiếu. Cần thêm GEMINI_API_KEY để tạo nhãn OCR đồng thuận.")
     with st.form("jsonl_verification", enter_to_submit=False):
         mode = st.radio("Cách xử lý", ["Tạo nhãn ưu tiên caption", "Xác minh nhãn có sẵn"], horizontal=True)
         manifest = st.file_uploader("Tệp nhãn JSONL", type=["jsonl"], max_upload_size=1)
         images = st.file_uploader("Ảnh tương ứng", type=["jpg", "jpeg", "png", "webp"],
                                   accept_multiple_files=True, max_upload_size=MAX_IMAGE_BYTES // (1024 * 1024))
-        submitted = st.form_submit_button("Xác minh và tạo ground_truth", type="primary", disabled=not token_key)
+        submitted = st.form_submit_button("Xác minh và tạo ground_truth", type="primary",
+                                          disabled=not (token_key or gemini_key))
     if submitted:
         st.session_state.pop("verified_jsonl", None)
         if manifest is None or not images:
@@ -832,11 +841,13 @@ def main():
     title.title("Duyệt nhãn ảnh", anchor=False)
     theme.html(THEME_SWITCH, unsafe_allow_javascript=True)
     model, key = qwen_settings()
+    gemini_model = server_setting("GEMINI_MODEL").removeprefix("models/") or "gemini-2.5-flash"
+    gemini_key = server_setting("GEMINI_API_KEY")
     annotation, verification = st.tabs(["Duyệt từ ảnh", "Xác minh JSONL"])
     with annotation:
-        annotation_workspace(model, key)
+        annotation_workspace(model, key, gemini_model, gemini_key)
     with verification:
-        jsonl_workspace(model, key)
+        jsonl_workspace(model, key, gemini_model, gemini_key)
 
 
 if __name__ == "__main__":

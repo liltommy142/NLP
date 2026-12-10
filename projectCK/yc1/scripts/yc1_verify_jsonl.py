@@ -16,7 +16,6 @@ from yc1_clean_labels import clean_caption, consensus, overlap
 from yc1_ocr import (
     GeminiResponseError,
     REVIEW_THRESHOLD,
-    TOKEN_PLAN_DEEPSEEK,
     TOKEN_PLAN_QWEN_MAX,
     analyze,
     gemini,
@@ -159,11 +158,12 @@ def scan_ocr(image, label, errors, gemini_model, qwen_model, *, token_plan_key, 
             # Keep the per-model error category without copying the provider payload.
             errors[name] = type(error).__name__
 
-    collect(qwen_model, lambda: token_plan_vision(qwen_model, *image, api_key=token_plan_key))
-    if not label or (check_low_score and (
-        qwen_model not in sources or sources[qwen_model][0] * 100 < REVIEW_THRESHOLD * len(label)
-    )):
-        collect(TOKEN_PLAN_DEEPSEEK, lambda: token_plan_vision(TOKEN_PLAN_DEEPSEEK, *image, api_key=token_plan_key))
+    if token_plan_key != "":
+        collect(qwen_model, lambda: token_plan_vision(qwen_model, *image, api_key=token_plan_key))
+    needs_gemini = not label or qwen_model not in sources or (
+        check_low_score and sources[qwen_model][0] * 100 < REVIEW_THRESHOLD * len(label)
+    )
+    if gemini_key != "" and needs_gemini:
         collect("gemini", lambda: gemini(*image, model=gemini_model, api_key=gemini_key))
     return sources
 
@@ -201,8 +201,7 @@ def label_from_caption(record, load_image, gemini_model, qwen_model=TOKEN_PLAN_Q
         return result
     sources = scan_ocr(image, "", result["ocr_errors"], gemini_model, qwen_model,
                        token_plan_key=token_plan_key, gemini_key=gemini_key, check_low_score=False)
-    evidence = {name: sources[name][2] for name in (qwen_model, "gemini", TOKEN_PLAN_DEEPSEEK)
-                if name in sources}
+    evidence = {name: evidence[2] for name, evidence in sources.items()}
     regions = sorted(consensus(evidence), key=lambda entry: (
         -(entry["bounding_box"][1] + entry["bounding_box"][3]), entry["bounding_box"][0],
     ))
@@ -235,11 +234,11 @@ def main():
 
     secrets = {} if args.caption_only else read_local_secrets(Path(".streamlit/secrets.toml"))
     token_plan_key = None if args.caption_only else setting(secrets, "DASHSCOPE_TOKEN_PLAN_KEY")
-    if not token_plan_key and not args.caption_only:
-        parser.error("Set DASHSCOPE_TOKEN_PLAN_KEY in .streamlit/secrets.toml or the environment")
     gemini_key = None if args.caption_only else setting(secrets, "GEMINI_API_KEY")
+    if not args.caption_only and not (token_plan_key or gemini_key):
+        parser.error("Set DASHSCOPE_TOKEN_PLAN_KEY or GEMINI_API_KEY in .streamlit/secrets.toml or the environment")
     image_root = (args.image_root or args.manifest.parent).resolve()
-    gemini_model = setting(secrets, "GEMINI_MODEL") or "gemini-flash-latest"
+    gemini_model = setting(secrets, "GEMINI_MODEL") or "gemini-2.5-flash"
     counts = Counter()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     partial = args.output.with_name(args.output.name + ".partial")

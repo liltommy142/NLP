@@ -51,7 +51,8 @@ def stage(record, source_line):
         raise ValueError(f"Record {source_line}: caption must be a string")
     clean = clean_caption(caption)
     relevance = record.get("caption_relevance")
-    evidence = record.get("ocr_evidence", {})
+    evidence = {name: regions for name, regions in record.get("ocr_evidence", {}).items()
+                if name.casefold().startswith(("qwen", "gemini"))}
     result = {"source_line": record.get("source_line", source_line),
               "post_id": record.get("post_id"), "caption": caption,
               "caption_clean": clean, "caption_relevance": relevance,

@@ -1,6 +1,6 @@
 # YC1 · Duyệt nhãn ảnh
 
-App dùng Qwen để tìm vùng chữ và đối chiếu caption Facebook. Sau khi duyệt, chữ trong các vùng chính được cắt trực tiếp từ caption. Người duyệt có thể chọn các khung lạc khoản được phép dùng chữ OCR.
+App dùng Qwen hoặc Gemini để tìm vùng chữ và đối chiếu caption Facebook. Sau khi duyệt, chữ trong các vùng chính được cắt trực tiếp từ caption. Người duyệt có thể chọn các khung lạc khoản được phép dùng chữ OCR.
 
 ## Cấu hình khóa dùng chung
 
@@ -35,9 +35,9 @@ Trong từng bài, chọn **Khớp ảnh** sau khi đối chiếu caption với 
 
 Trên Streamlit, mở tab **Xác minh JSONL**, tải tệp `.jsonl` và các ảnh tương ứng, rồi chọn **Xác minh và tạo ground_truth**. Mỗi lượt nhận tối đa 25 bản ghi. Nếu trường `image` là `/images/mau.jpg`, tải ảnh có tên `mau.jpg`. Tên tệp tải lên cần phân biệt được giữa các ảnh trong lượt. Có thể xem kết quả và tải JSONL trực tiếp từ tab này.
 
-Để Gemini hoạt động trên Streamlit Community Cloud, thêm `GEMINI_API_KEY` trong **Settings → Secrets** của app. Tab xác minh dùng `gemini-2.5-flash` mặc định, hoặc model chỉ định bằng `GEMINI_MODEL`. `DASHSCOPE_TOKEN_PLAN_KEY` dùng chung cho Qwen và DeepSeek.
+Để Gemini hoạt động trên Streamlit Community Cloud, thêm `GEMINI_API_KEY` trong **Settings → Secrets** của app. Tab xác minh dùng `gemini-2.5-flash` mặc định, hoặc model chỉ định bằng `GEMINI_MODEL`. `DASHSCOPE_TOKEN_PLAN_KEY` dùng cho Qwen. Nếu cấu hình cả hai khóa, tab **Duyệt từ ảnh** cho chọn model tìm khung.
 
-Chọn **Tạo nhãn ưu tiên caption** để giữ caption đã lọc chữ Hán–Nôm làm `label`. Nếu dữ liệu gốc lưu caption trong `label`, app dùng trường đó khi `caption` vắng mặt. Qwen dùng để đối chiếu và ghi khung vào `ground_truth`. Điểm thấp đưa bản ghi vào diện cần duyệt, vẫn giữ nhãn caption. Khi caption rỗng, không có chữ Hán–Nôm hoặc đã được xác nhận `caption_relevance: "irrelevant"`, hệ thống dùng OCR thay thế dựa trên vùng có ít nhất hai API đồng thuận về chữ và vị trí. Ảnh hoặc bằng chứng thiếu sẽ giữ bản ghi trong hàng chờ.
+Chọn **Tạo nhãn ưu tiên caption** để giữ caption đã lọc chữ Hán–Nôm làm `label`. Nếu dữ liệu gốc lưu caption trong `label`, app dùng trường đó khi `caption` vắng mặt. Qwen dùng để đối chiếu và ghi khung vào `ground_truth`. Gemini có thể đối chiếu khi Qwen thiếu cấu hình hoặc gặp lỗi. Điểm thấp đưa bản ghi vào diện cần duyệt, vẫn giữ nhãn caption. Khi caption rỗng, không có chữ Hán–Nôm hoặc đã được xác nhận `caption_relevance: "irrelevant"`, hệ thống dùng OCR thay thế dựa trên vùng có Qwen và Gemini đồng thuận về chữ và vị trí. Ảnh hoặc bằng chứng thiếu sẽ giữ bản ghi trong hàng chờ.
 
 Với dữ liệu lớn, dùng `--caption-first --caption-only` ở lượt đầu để chuẩn hóa caption và đánh dấu `ocr_required` cho các bản ghi cần OCR. Lượt này không gọi API và chạy được khi chưa có ảnh. Để thử OCR trên một lô có đủ ảnh, dùng `--caption-first` cùng phạm vi `--start` và `--end`. Có thể đưa các dòng `ocr_required` vào một tệp riêng rồi chạy `--caption-first` để bổ sung nhãn OCR.
 
@@ -59,7 +59,7 @@ python projectCK/yc1/scripts/yc1_verify_jsonl.py projectCK/yc1/input/valid.jsonl
 
 Bỏ `--start` và `--end` để xử lý toàn bộ tệp. Mỗi lượt dùng một đường dẫn đầu ra mới. Chương trình giữ nguyên `label` gốc và chỉ dùng chữ Hán–Nôm khi đối chiếu. Với lệnh này, `percentage` là số chữ của nhãn khớp theo thứ tự đọc chia cho tổng số chữ Hán–Nôm trong `label`. `verify` chỉ là `true` khi tỷ lệ trên 90%. Điểm đúng 90% giữ `verify: false`.
 
-Lượt đầu dùng `qwen3.8-max` trên Token Plan. Dùng `--qwen-model` để chọn model Qwen khác trong gói. Khi tỷ lệ Qwen dưới 90%, chương trình gọi DeepSeek Token Plan và Gemini để bổ sung `ground_truth`, giữ nguyên tỷ lệ Qwen để đánh dấu bản ghi cần duyệt. Nếu Qwen lỗi, chương trình vẫn thử hai API còn lại và ghi nguồn tính điểm trong `ocr_score_source`. Lỗi từng API được ghi trong `ocr_errors`. Nếu cả ba API đều lỗi, ảnh thiếu hoặc nhãn thiếu chữ Hán–Nôm, tỷ lệ là `null`.
+Lượt đầu dùng `qwen3.8-max` trên Token Plan. Dùng `--qwen-model` để chọn model Qwen khác trong gói. Khi tỷ lệ Qwen dưới 90%, chương trình gọi Gemini để bổ sung `ground_truth`, giữ nguyên tỷ lệ Qwen để đánh dấu bản ghi cần duyệt. Nếu Qwen lỗi, chương trình thử Gemini nếu có cấu hình và ghi nguồn tính điểm trong `ocr_score_source`. Lỗi từng API được ghi trong `ocr_errors`. Nếu không API nào trả kết quả, ảnh thiếu hoặc nhãn thiếu chữ Hán–Nôm, tỷ lệ là `null`.
 
 Mỗi vùng `ground_truth` chứa chữ cắt từ `label`, tọa độ pixel `bounding_box: [ymin, xmin, ymax, xmax]` trên ảnh gốc và `ocr_sources` để đối chiếu. Chương trình ưu tiên vùng được nhiều model xác nhận rồi bổ sung các đoạn nhãn còn thiếu. Nếu chỉ một phần chữ của khung khớp, chương trình để vùng đó cho người duyệt vì kết quả OCR chưa cung cấp tọa độ riêng cho từng chữ.
 

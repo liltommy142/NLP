@@ -16,7 +16,6 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 REVIEW_THRESHOLD = 90
 TOKEN_PLAN_QWEN = "qwen3.8-flash"
 TOKEN_PLAN_QWEN_MAX = "qwen3.8-max"
-TOKEN_PLAN_DEEPSEEK = "deepseek-v4.1-flash"
 TOKEN_PLAN_BASE_URL = "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
 
 
@@ -209,17 +208,18 @@ def compatible_vision(base_url, model, image64, mime, width, height, *,
 
 
 def token_plan_vision(model, image64, mime, width, height, *, api_key=None):
+    if not model.startswith("qwen"):
+        raise ValueError("YC1 Token Plan OCR requires a Qwen model")
     key = api_key or required_env("DASHSCOPE_TOKEN_PLAN_KEY")
     request = (TOKEN_PLAN_BASE_URL, model, image64, mime, width, height)
-    qwen_coordinates = model.startswith("qwen")
     if model in {TOKEN_PLAN_QWEN, TOKEN_PLAN_QWEN_MAX}:
         try:
-            return compatible_vision(*request, api_key=key, enable_thinking=False, qwen_coordinates=qwen_coordinates)
+            return compatible_vision(*request, api_key=key, enable_thinking=False, qwen_coordinates=True)
         except RuntimeError as error:
             # Some API versions reject the optional thinking parameter.
             if not re.match(r"^OCR API returned HTTP 400\b", str(error)):
                 raise
-    return compatible_vision(*request, api_key=key, qwen_coordinates=qwen_coordinates)
+    return compatible_vision(*request, api_key=key, qwen_coordinates=True)
 
 
 def gemini(image64, mime, width, height, *, model=None, api_key=None):
@@ -326,14 +326,14 @@ def main():
     mode.add_argument("--qwen-only", action="store_true", help="Try Qwen API without Gemini")
     mode.add_argument("--qwen-token-plan", action="store_true", help="Run Qwen only via Token Plan")
     mode.add_argument("--token-plan", action="store_true",
-                      help="Run Qwen and add DeepSeek if the score is below 90%%")
-    mode.add_argument("--deepseek-with-qwen", type=Path, metavar="QWEN_JSONL",
-                      help="Compare DeepSeek Token Plan OCR with saved Qwen evidence")
+                      help="Run Qwen Token Plan and add Gemini if the score is below 90%%")
+    mode.add_argument("--gemini-with-qwen", type=Path, metavar="QWEN_JSONL",
+                      help="Compare Gemini OCR with saved Qwen evidence")
     args = parser.parse_args()
     if args.offline and not args.local_qwen:
         parser.error("--offline requires --local-qwen")
     if (args.qwen_only or args.qwen_token_plan or args.token_plan
-            or args.deepseek_with_qwen) and args.local_qwen:
+            or args.gemini_with_qwen) and args.local_qwen:
         parser.error("The selected Qwen API mode cannot use --local-qwen")
     if args.output.exists():
         parser.error(f"Output already exists: {args.output}. Choose a new output path.")
@@ -350,14 +350,14 @@ def main():
         raise ValueError("Label contains no Han characters")
     image64 = "" if args.offline else base64.b64encode(image_path.read_bytes()).decode("ascii")
     sources = {}
-    if args.deepseek_with_qwen:
-        saved = json.loads(args.deepseek_with_qwen.read_text(encoding="utf-8-sig"))
+    if args.gemini_with_qwen:
+        saved = json.loads(args.gemini_with_qwen.read_text(encoding="utf-8-sig"))
         if any(saved.get(field) != record.get(field) for field in ("post_id", "image", "label")):
             parser.error("Saved Qwen result belongs to a different sample")
-        primary = TOKEN_PLAN_QWEN
         evidence = saved.get("ocr_evidence", {})
-        if primary not in evidence:
-            parser.error(f"Saved result has no OCR evidence for {primary}")
+        primary = next((name for name in evidence if name.startswith("qwen")), None)
+        if primary is None:
+            parser.error("Saved result has no Qwen OCR evidence")
         boxes = [(item["text"], item["bounding_box"]) for item in evidence[primary]]
     elif args.qwen_token_plan or args.token_plan:
         primary = TOKEN_PLAN_QWEN
@@ -371,11 +371,10 @@ def main():
     sources[primary] = analyze(boxes, label, width, height)
 
     score = 100 * sources[primary][0] / len(label)
-    if args.deepseek_with_qwen or (args.token_plan and score < REVIEW_THRESHOLD):
-        deepseek_boxes = token_plan_vision(TOKEN_PLAN_DEEPSEEK, image64, mime, width, height)
-        sources[TOKEN_PLAN_DEEPSEEK] = analyze(deepseek_boxes, label, width, height)
-    elif score < REVIEW_THRESHOLD and not (args.offline or args.qwen_only or args.qwen_token_plan):
-        sources["gemini"] = analyze(gemini(image64, mime, width, height), label, width, height)
+    if args.gemini_with_qwen or (score < REVIEW_THRESHOLD and
+                               not (args.offline or args.qwen_only or args.qwen_token_plan)):
+        model = os.environ.get("GEMINI_MODEL", "").strip() or "gemini-2.5-flash"
+        sources["gemini"] = analyze(gemini(image64, mime, width, height, model=model), label, width, height)
 
     # Augment the stronger transcription with complete non-overlapping
     # label spans from the other source. Keep the OCR evidence for review.
