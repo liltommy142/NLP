@@ -284,6 +284,11 @@ def local_boxes(path, width, height):
 
 
 def analyze(boxes, label, width, height):
+    matched, aligned, columns, _ = analyze_regions(boxes, label, width, height)
+    return matched, aligned, columns
+
+
+def analyze_regions(boxes, label, width, height):
     # Reading order for the vertical calligraphy in sample 99999.
     columns = []
     for text, (y1, x1, y2, x2) in boxes:
@@ -304,16 +309,25 @@ def analyze(boxes, label, width, height):
     # A column-level OCR box is only suitable as ground truth for the
     # complete column. A substring match cannot locate individual characters.
     aligned = {}
+    partial_matches = []
     offset = 0
     for item in columns:
         end = offset + len(item["text"])
+        spans = []
         for block in blocks:
-            if block.b <= offset and end <= block.b + block.size:
-                start = block.a + offset - block.b
-                aligned[(start, start + len(item["text"]))] = item
-                break
+            start, stop = max(offset, block.b), min(end, block.b + block.size)
+            if start >= stop:
+                continue
+            caption_start = block.a + start - block.b
+            caption_end = caption_start + stop - start
+            spans.append({"caption_span": [caption_start, caption_end], "ocr_span": [start - offset, stop - offset]})
+            if (start, stop) == (offset, end):
+                aligned[caption_start, caption_end] = item
+        if spans:
+            partial_matches.append({"bounding_box": item["bounding_box"], "spans": spans,
+                                    "ocr_characters": len(item["text"])})
         offset = end
-    return matched, aligned, columns
+    return matched, aligned, columns, partial_matches
 
 
 def main():

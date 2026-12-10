@@ -24,7 +24,7 @@ from yc1_clean_labels import clean_caption, stage
 from yc1_verify_jsonl import label_from_caption, ordered_record, serialize_records, verify_image
 from yc1_ocr import (
     REVIEW_THRESHOLD, TOKEN_PLAN_QWEN_MAX, NoRedirect,
-    analyze, han, token_plan_vision,
+    analyze_regions, han, token_plan_vision,
 )
 
 TEACHER_LIST = Path(__file__).resolve().parents[2] / "reference" / "詩情畫意筆墨結緣.txt"
@@ -49,7 +49,7 @@ APP_CSS = """
     .yc1-preview { margin: 0; }
     .yc1-preview img { display: block; max-width: 100%; max-height: 70vh; margin-inline: auto; border-radius: .5rem; }
     .yc1-caption-match { white-space: pre-wrap; overflow-wrap: anywhere; }
-    .yc1-caption-match mark, .yc1-box-match { background: #d1fae5; color: #064e3b; border-radius: .2rem; padding: .08rem .18rem; }
+    .yc1-caption-match mark, .yc1-box-unmatched mark, .yc1-box-match { background: #d1fae5; color: #064e3b; border-radius: .2rem; padding: .08rem .18rem; }
     .yc1-box-unmatched { background: #ffedd5; color: #7c2d12; border-radius: .2rem; padding: .08rem .18rem; }
     @media (max-width: 680px) {
         [class*="st-key-yc1_result_"] [data-testid="stHorizontalBlock"] { flex-wrap: wrap; }
@@ -313,19 +313,31 @@ def comparison_text(text):
     return "".join(map(comparison_character, han(text)))
 
 
-def align_caption(boxes, caption, size, colophon=()):
+def align_caption(boxes, caption, size, colophon=(), *, offset=0):
     caption_text = han(caption)
     main_boxes = [
         (comparison_text(text), box)
         for index, (text, box) in enumerate(boxes)
         if index not in colophon
     ]
-    _, aligned, _ = analyze(main_boxes, comparison_text(caption_text), *size)
-    return [
+    _, aligned, _, matches = analyze_regions(main_boxes, comparison_text(caption_text), *size)
+    # One shared character in a longer unrelated box is weak evidence.
+    matches = [match for match in matches if match["ocr_characters"] == 1 or matched_character_count([match]) > 1]
+    regions = [
         {"text": caption_text[start:end], "bounding_box": aligned[start, end]["bounding_box"],
-         "text_source": "caption", "caption_span": [start, end]}
+         "text_source": "caption", "caption_span": [start + offset, end + offset]}
         for start, end in sorted(aligned)
     ]
+    if offset:
+        for match in matches:
+            for span in match["spans"]:
+                span["caption_span"] = [position + offset for position in span["caption_span"]]
+    return regions, matches
+
+
+def matched_character_count(matches):
+    return sum(span["caption_span"][1] - span["caption_span"][0]
+               for match in matches for span in match["spans"])
 
 
 def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *, box_model=None,
@@ -339,15 +351,15 @@ def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *,
         "caption_relevance": relevance,
     }, None)
     caption_to_align = result["label"]
+    offset = 0
     if caption_to_align and excerpt:
         result["caption_excerpt"] = excerpt
         caption_to_align = clean_caption(excerpt)
-
-    caption_regions = align_caption(boxes, caption_to_align, size, colophon) if boxes is not None and caption_to_align else []
-    if caption_regions and excerpt:
         offset = han(result["caption_clean"]).index(han(caption_to_align))
-        for region in caption_regions:
-            region["caption_span"] = [offset + position for position in region["caption_span"]]
+
+    caption_regions, matches = [], []
+    if boxes and caption_to_align:
+        caption_regions, matches = align_caption(boxes, caption_to_align, size, colophon, offset=offset)
     colophon_regions = [
         {"text": cleaned, "bounding_box": box, "text_source": "ocr_colophon"}
         for index, (text, box) in enumerate(boxes or [])
@@ -355,10 +367,11 @@ def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *,
     ]
     ground_truth = sorted(caption_regions + colophon_regions, key=box_reading_order)
     caption_count = sum(len(region["text"]) for region in caption_regions)
+    matched = matched_character_count(matches)
     caption_total = len(han(result["caption_clean"]))
     refine_total = sum(len(han(text)) for text, _ in boxes or [])
     has_score = refine_total > 0 and (relevance is not None or not caption_total)
-    percentage = 100 * caption_count / refine_total if has_score else None
+    percentage = 100 * matched / refine_total if has_score else None
     label_source = None
     if caption_regions:
         label_source = "caption_and_ocr_colophon" if colophon_regions else "caption"
@@ -372,6 +385,8 @@ def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *,
         label="\n".join(region["text"] for region in ground_truth) or None,
         label_source=label_source,
         ground_truth=ground_truth,
+        caption_matches=matches,
+        caption_characters_matched=matched,
         caption_characters_used=caption_count,
         caption_characters_total=caption_total,
         refine_characters_total=refine_total,
@@ -479,16 +494,16 @@ def matched_box_labels(result):
     }
 
 
-def highlight_caption(caption, regions):
+def highlight_text(text, spans):
     matched = {
         index
-        for region in regions if region["text_source"] == "caption"
-        for index in range(*region["caption_span"])
+        for start, end in spans
+        for index in range(start, end)
     }
     parts = []
     han_index = 0
     marking = False
-    for char in caption:
+    for char in text:
         selected = bool(han(char)) and han_index in matched
         if selected != marking:
             parts.append("<mark>" if selected else "</mark>")
@@ -503,30 +518,33 @@ def highlight_caption(caption, regions):
 def show_comparison(result, preview, boxes):
     percentage = preview["percentage"]
     score, verify = st.columns(2)
-    score.metric("Tỷ lệ chữ trong khung lấy từ caption", "Chưa có điểm" if percentage is None else f"{percentage:.2f}%")
+    score.metric("Tỷ lệ chữ trong khung khớp caption", "Chưa có điểm" if percentage is None else f"{percentage:.2f}%")
     verify.metric("verify", json.dumps(result["verify"]))
     if preview is not result:
         st.caption("Tỷ lệ ước tính. Chọn Khớp ảnh để chốt kết quả.")
-    used = preview["caption_characters_used"]
+    matched = preview["caption_characters_matched"]
     total = preview["caption_characters_total"]
     refine_total = preview["refine_characters_total"]
     if refine_total:
-        st.caption(f"{used}/{refine_total} chữ trong khung lấy từ caption. Đã dùng {used}/{total} chữ trong caption gốc.")
+        st.caption(f"{matched}/{refine_total} chữ trong khung khớp caption. Đã đối chiếu khớp {matched}/{total} chữ caption gốc.")
     if preview["caption_clean"]:
         st.markdown("**Caption chuẩn hóa**")
-        highlighted = highlight_caption(preview["caption_clean"], preview["ground_truth"])
+        spans = [span["caption_span"] for match in preview["caption_matches"] for span in match["spans"]]
+        highlighted = highlight_text(preview["caption_clean"], spans)
         st.html(f'<div class="yc1-caption-match">{highlighted}</div>')
     if boxes:
         st.markdown("**Đối chiếu từng khung**")
         labels = matched_box_labels(preview)
+        partial = {tuple(match["bounding_box"]): [span["ocr_span"] for span in match["spans"]]
+                   for match in preview["caption_matches"]}
         rows = []
         for raw_text, box in boxes:
             caption_text = labels.get(tuple(box))
             style = "yc1-box-match" if caption_text else "yc1-box-unmatched"
-            text = escape(caption_text or raw_text)
+            text = escape(caption_text) if caption_text else highlight_text(raw_text, partial.get(tuple(box), []))
             rows.append(f'<li><span class="{style}">{text}</span></li>')
         st.html(f'<ol>{"".join(rows)}</ol>')
-        st.caption("Xanh · chữ từ caption. Cam · khung chưa lấy chữ từ caption.")
+        st.caption("Xanh là chữ khớp caption. Khung cam có chữ chưa khớp và cần duyệt trước khi đưa cả khung vào nhãn.")
     if result["status"] == "caption_alignment_required":
         st.warning("Chưa tìm được khung chữ chính khớp trọn với caption.")
     elif result["status"] == "caption_unavailable":
@@ -546,8 +564,10 @@ def apply_review_edits(result, boxes, review, demo):
                    for box, text in edited.items() if text)
     regions.sort(key=box_reading_order)
     used = sum(len(region["text"]) for region in regions if region["text_source"] == "caption")
+    matches = [match for match in result["caption_matches"] if tuple(match["bounding_box"]) not in edited]
+    matched = matched_character_count(matches)
     denominator = result["refine_characters_total"]
-    percentage = 100 * used / denominator if result["percentage"] is not None and denominator else None
+    percentage = 100 * matched / denominator if result["percentage"] is not None and denominator else None
     label_source = result["label_source"]
     if edited:
         sources = {region["text_source"] for region in regions}
@@ -555,6 +575,7 @@ def apply_review_edits(result, boxes, review, demo):
     return {**result, "review_status": review["decision"], "review_note": review["note"],
             "ground_truth": regions, "label": "\n".join(region["text"] for region in regions) or None,
             "label_source": label_source, "caption_characters_used": used,
+            "caption_matches": matches, "caption_characters_matched": matched,
             "percentage": round(percentage, 4) if percentage is not None else None,
             "verify": not demo and percentage is not None and percentage > REVIEW_THRESHOLD}
 
@@ -607,7 +628,7 @@ def show_annotation_records(item, result, base, slot, next_index):
     with machine_col.container(border=True):
         st.markdown("**Máy tự tạo · Xem trước**")
         st.caption("Tự căn caption ban đầu vào các khung OCR. Bản xem trước chưa qua duyệt.")
-        automatic = align_caption(boxes or [], clean_caption(item["caption"]), item["image"].size)
+        automatic, _ = align_caption(boxes or [], clean_caption(item["caption"]), item["image"].size)
         if automatic:
             show_regions(automatic)
         elif boxes is None:

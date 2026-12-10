@@ -31,7 +31,7 @@ Trong **Bản người duyệt**, sửa cột **Chữ đã duyệt** theo số k
 
 `label` ghép chữ của các vùng đã chốt trong `ground_truth`. Mỗi vùng chứa `text_source` bằng `caption` hoặc `ocr_colophon` và tọa độ pixel theo thứ tự `[ymin, xmin, ymax, xmax]` trên ảnh gốc. Xem `detected_boxes` để đối chiếu OCR thô.
 
-`percentage` (Similarity) bằng số chữ Hán–Nôm lấy từ caption chia cho tổng số chữ Hán–Nôm của các khung được OCR, kể cả khung chưa khớp hoặc lạc khoản. Ví dụ 12 chữ khớp trên 12 chữ ở các khung là 100%, dù caption gốc có 134 chữ. JSONL ghi `caption_characters_used`, `caption_characters_total` và `refine_characters_total`. Trên ảnh thật, `verify` là `true` khi tỷ lệ đã chốt trên 90%. App tô xanh chữ lấy từ caption và đánh dấu cam những khung còn lại. Khi đối chiếu giản thể và phồn thể, app vẫn giữ chữ gốc của caption trong nhãn.
+`percentage` (Similarity) bằng số chữ Hán–Nôm khớp với caption chia cho tổng số chữ Hán–Nôm của các khung OCR, kể cả khung chưa khớp hoặc lạc khoản. Phần chữ khớp trong khung cam vẫn được tô xanh và tính điểm. JSONL ghi riêng `caption_characters_matched` cho số chữ khớp và `caption_characters_used` cho số chữ lấy từ caption đã gắn vào khung hoàn chỉnh trong `ground_truth`. Trên ảnh thật, `verify` là `true` khi tỷ lệ đã chốt trên 90%. Khi đối chiếu giản thể và phồn thể, app vẫn giữ chữ gốc của caption trong nhãn.
 
 ## Xác minh nhãn trong tệp JSONL
 
