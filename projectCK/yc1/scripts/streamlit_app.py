@@ -24,7 +24,7 @@ from yc1_clean_labels import clean_caption, stage
 from yc1_verify_jsonl import label_from_caption, ordered_record, serialize_records, verify_image
 from yc1_ocr import (
     REVIEW_THRESHOLD, TOKEN_PLAN_QWEN_MAX, NoRedirect,
-    analyze, gemini, han, token_plan_vision,
+    analyze, han, token_plan_vision,
 )
 
 TEACHER_LIST = Path(__file__).resolve().parents[2] / "reference" / "詩情畫意筆墨結緣.txt"
@@ -258,11 +258,7 @@ def encode_image(image):
 
 
 def detect(image, model, key):
-    encoded = encode_image(image)
-    if model.startswith("gemini"):
-        boxes = gemini(encoded, "image/jpeg", *image.size, model=model, api_key=key)
-    else:
-        boxes = token_plan_vision(model, encoded, "image/jpeg", *image.size, api_key=key)
+    boxes = token_plan_vision(model, encode_image(image), "image/jpeg", *image.size, api_key=key)
     return pixel_boxes(boxes, image.size)
 
 
@@ -584,7 +580,7 @@ def prepare_post(url, model, key):
         return {"url": url, "status": "Facebook chưa trả ảnh của bài này. Có thể tải ảnh từ máy."}
 
 
-def source_form(key, provider):
+def source_form(key):
     source = st.radio("Nguồn ảnh", ["Link Facebook", "Ảnh trên máy", "Mẫu minh họa"], horizontal=True)
     with st.form("new_run", border=False, enter_to_submit=False):
         if source == "Link Facebook":
@@ -595,9 +591,9 @@ def source_form(key, provider):
             upload = st.file_uploader("Ảnh JPEG, PNG hoặc WebP", type=["jpeg", "jpg", "png", "webp"],
                                       max_upload_size=MAX_IMAGE_BYTES // (1024 * 1024))
             caption = st.text_area("Caption gốc")
-        recognize = source != "Mẫu minh họa" and st.checkbox(f"Chạy {provider}", value=bool(key), disabled=not key)
+        recognize = source != "Mẫu minh họa" and st.checkbox("Chạy Qwen", value=bool(key), disabled=not key)
         if source != "Mẫu minh họa" and not key:
-            st.caption("Thêm DASHSCOPE_TOKEN_PLAN_KEY hoặc GEMINI_API_KEY trong Settings → Secrets. "
+            st.caption("Thêm DASHSCOPE_TOKEN_PLAN_KEY trong Settings → Secrets. "
                        "Khi chạy local, đặt khóa trong .streamlit/secrets.toml dưới thư mục chạy lệnh.")
         if not st.form_submit_button("Bắt đầu", type="primary"):
             return None
@@ -690,14 +686,10 @@ def review_result(item, slot):
     show_annotation_records(item, result, slot)
 
 
-def annotation_workspace(qwen_model, token_key, gemini_model, gemini_key):
+def annotation_workspace(model, key):
     with st.container(border=True):
         st.subheader("Nhập dữ liệu", anchor=False)
-        provider = "Qwen" if token_key or not gemini_key else "Gemini"
-        if token_key and gemini_key:
-            provider = st.selectbox("Model tìm khung chữ", ["Qwen", "Gemini"])
-        model, key = (qwen_model, token_key) if provider == "Qwen" else (gemini_model, gemini_key)
-        request = source_form(key, provider)
+        request = source_form(key)
         if key:
             st.caption(model)
 
@@ -792,10 +784,8 @@ def verify_uploads(manifest, uploads, qwen_model, token_key, gemini_model, gemin
 def jsonl_workspace(qwen_model, token_key, gemini_model, gemini_key):
     st.subheader("Xác minh nhãn JSONL")
     st.caption("Tải tệp JSONL có image và caption hoặc label, cùng các ảnh tương ứng.")
-    if not (token_key or gemini_key):
-        st.warning("Máy chủ chưa cấu hình khóa Qwen hoặc Gemini.")
-    elif not token_key:
-        st.info("App dùng Gemini để đối chiếu. Cần thêm khóa Token Plan để tạo nhãn OCR đồng thuận.")
+    if not token_key:
+        st.warning("Cần cấu hình khóa Alibaba Token Plan để Qwen chạy lượt OCR đầu.")
     elif not gemini_key:
         st.info("App dùng Qwen để đối chiếu. Cần thêm GEMINI_API_KEY để tạo nhãn OCR đồng thuận.")
     with st.form("jsonl_verification", enter_to_submit=False):
@@ -804,7 +794,7 @@ def jsonl_workspace(qwen_model, token_key, gemini_model, gemini_key):
         images = st.file_uploader("Ảnh tương ứng", type=["jpg", "jpeg", "png", "webp"],
                                   accept_multiple_files=True, max_upload_size=MAX_IMAGE_BYTES // (1024 * 1024))
         submitted = st.form_submit_button("Xác minh và tạo ground_truth", type="primary",
-                                          disabled=not (token_key or gemini_key))
+                                          disabled=not token_key)
     if submitted:
         st.session_state.pop("verified_jsonl", None)
         if manifest is None or not images:
@@ -845,7 +835,7 @@ def main():
     gemini_key = server_setting("GEMINI_API_KEY")
     annotation, verification = st.tabs(["Duyệt từ ảnh", "Xác minh JSONL"])
     with annotation:
-        annotation_workspace(model, key, gemini_model, gemini_key)
+        annotation_workspace(model, key)
     with verification:
         jsonl_workspace(model, key, gemini_model, gemini_key)
 

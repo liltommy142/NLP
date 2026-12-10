@@ -158,8 +158,10 @@ def scan_ocr(image, label, errors, gemini_model, qwen_model, *, token_plan_key, 
             # Keep the per-model error category without copying the provider payload.
             errors[name] = type(error).__name__
 
-    if token_plan_key != "":
-        collect(qwen_model, lambda: token_plan_vision(qwen_model, *image, api_key=token_plan_key))
+    if token_plan_key == "":
+        errors[qwen_model] = "missing_token_plan_key"
+        return sources
+    collect(qwen_model, lambda: token_plan_vision(qwen_model, *image, api_key=token_plan_key))
     needs_gemini = not label or qwen_model not in sources or (
         check_low_score and sources[qwen_model][0] * 100 < REVIEW_THRESHOLD * len(label)
     )
@@ -235,8 +237,8 @@ def main():
     secrets = {} if args.caption_only else read_local_secrets(Path(".streamlit/secrets.toml"))
     token_plan_key = None if args.caption_only else setting(secrets, "DASHSCOPE_TOKEN_PLAN_KEY")
     gemini_key = None if args.caption_only else setting(secrets, "GEMINI_API_KEY")
-    if not args.caption_only and not (token_plan_key or gemini_key):
-        parser.error("Set DASHSCOPE_TOKEN_PLAN_KEY or GEMINI_API_KEY in .streamlit/secrets.toml or the environment")
+    if not args.caption_only and not token_plan_key:
+        parser.error("Set DASHSCOPE_TOKEN_PLAN_KEY in .streamlit/secrets.toml or the environment")
     image_root = (args.image_root or args.manifest.parent).resolve()
     gemini_model = setting(secrets, "GEMINI_MODEL") or "gemini-2.5-flash"
     counts = Counter()
