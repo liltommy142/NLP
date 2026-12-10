@@ -1,7 +1,40 @@
 """Durable JSONL records and page-boundary checkpoints for YC2."""
 
+import base64
+import binascii
 import json
 import os
+import re
+from collections import Counter
+from urllib.parse import urlsplit
+
+
+def group_post_url_parts(url):
+    if not isinstance(url, str):
+        return None
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    if parts.scheme != "https" or parts.netloc.lower() not in {
+        "www.facebook.com", "facebook.com", "m.facebook.com", "mbasic.facebook.com",
+    }:
+        return None
+    match = re.fullmatch(r"/groups/([0-9]+)/(?:posts|permalink)/([0-9]+)/?", parts.path)
+    return match.groups() if match else None
+
+
+def facebook_post_id(value):
+    if not isinstance(value, str):
+        return None
+    if re.fullmatch(r"[0-9]+", value):
+        return value
+    try:
+        decoded = base64.b64decode(value + "=" * (-len(value) % 4), validate=True).decode("ascii")
+    except (binascii.Error, UnicodeError, ValueError):
+        return None
+    match = re.fullmatch(r"(?:Post:|S:[^:]+:VK:)([0-9]+)", decoded)
+    return match[1] if match else None
 
 
 class Progress:
@@ -9,8 +42,11 @@ class Progress:
         self.output = output
         self.checkpoint = output.with_name("yc2_checkpoint.json")
         self.group_url = group_url
+        self.group_id = urlsplit(group_url).path.strip("/").split("/")[-1]
         self.dry_run = dry_run
         self.ids = set()
+        self.counts = Counter()
+        self.stop_reason = None
         self.load_records()
 
     def load_records(self):
@@ -27,9 +63,11 @@ class Progress:
                         os.fsync(source.fileno())
                     break
                 row = json.loads(line.decode("utf-8-sig"))
-                pid = row["post_id"]
-                if not isinstance(pid, str) or not pid or pid in self.ids:
-                    raise ValueError(f"Invalid or duplicate post_id in {self.output}: {pid!r}")
+                pid = facebook_post_id(row["post_id"])
+                if not pid or group_post_url_parts(row.get("url")) != (self.group_id, pid):
+                    raise ValueError(f"Invalid post ID or URL in {self.output}: {row['post_id']!r}")
+                if pid in self.ids:
+                    raise ValueError(f"Duplicate canonical post ID in {self.output}: {pid}")
                 self.ids.add(pid)
 
     @property

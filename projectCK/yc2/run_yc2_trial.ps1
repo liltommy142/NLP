@@ -31,16 +31,14 @@ $env:MAX_RESTARTS = if ($TargetPosts -le 10) { '1' } else { '0' }
 $env:HEADLESS = '1'
 
 & $python (Join-Path $PSScriptRoot 'crawler.py')
-if ($LASTEXITCODE -ne 0) { throw "Crawler exited with code $LASTEXITCODE." }
+$crawlerExit = $LASTEXITCODE
 
 $output = Join-Path $run 'posts.jsonl'
 if (!(Test-Path -LiteralPath $output -PathType Leaf)) { throw "No posts saved in $run" }
-$rows = @(Get-Content -LiteralPath $output -Encoding utf8 | ForEach-Object { $_ | ConvertFrom-Json })
-$unique = @($rows.post_id | Sort-Object -Unique).Count
-if ($rows.Count -ne $TargetPosts -or $unique -ne $TargetPosts) {
-    throw "Expected $TargetPosts unique posts, found $($rows.Count) rows and $unique unique IDs in $output"
-}
-$missingAuthor = @($rows | Where-Object { [string]::IsNullOrWhiteSpace($_.author) }).Count
-$missingDate = @($rows | Where-Object { [string]::IsNullOrWhiteSpace($_.date) }).Count
+$report = Join-Path $run 'validation.json'
+& $python (Join-Path $PSScriptRoot 'validate_yc2.py') $output --expected $TargetPosts --report $report
+$validationExit = $LASTEXITCODE
+if ($crawlerExit -ne 0) { throw "Crawler exited with code $crawlerExit. Validation: $report" }
+if ($validationExit -ne 0) { throw "YC2 validation failed. See $report" }
 Write-Output "Verified $TargetPosts unique posts: $output"
-Write-Output "Missing author: $missingAuthor; missing date: $missingDate"
+Write-Output "Validation report: $report"

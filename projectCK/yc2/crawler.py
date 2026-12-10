@@ -30,7 +30,7 @@ from pathlib import Path
 import aiohttp
 from playwright.async_api import async_playwright
 from dotenv import load_dotenv
-from yc2_progress import Progress
+from yc2_progress import Progress, facebook_post_id, group_post_url_parts
 # from ocr_api.clc_ocr import clc_ocr, clc_ocr_compare
 # from util.utils import update_data
 # from util.multiple_api import call_api
@@ -388,6 +388,7 @@ class State:
         self.post_timeout = POST_TIMEOUT
         self.last_response_t = time.time()
         self.last_post_t = time.time()   # lan cuoi thay 1 id bai (moi hoac trung)
+        self.last_saved_t = time.monotonic()
         self.n_resp = 0                  # so response GraphQL phan trang da nhan
         self.n_ids = 0                   # so id bai da parse duoc
         self.names = {}                  # ten truy van GraphQL (fb_api_req_friendly_name) -> so lan thay
@@ -404,6 +405,9 @@ class State:
             self.saved_cursor = saved_cursor
             self.should_inject = bool(saved_cursor)
             self.has_injected  = not bool(saved_cursor)
+
+    def no_new_posts(self):
+        return self.progress is not None and time.monotonic() - self.last_saved_t > NO_POST_STOP
 
 
 async def save_post(conn, pid, caption, image_urls, state):
@@ -473,36 +477,60 @@ def request_variables(post_data):
     return json.loads(encoded)
 
 
-def process_yc2_response(state, request, is_feed, parsed_lines, best_cursor, complete):
+def yc2_post_id(node, raw_id, group_id):
+    decoded = facebook_post_id(raw_id)
+    for source in (node, nested_object(node, "comet_sections", "content", "story")):
+        for field in ("permalink_url", "url", "wwwURL"):
+            parts = group_post_url_parts(source.get(field))
+            if parts is not None:
+                group, pid = parts
+                return pid if group == group_id and decoded in (None, pid) else None
+    return decoded if group_id else None
+
+
+def process_yc2_response(state, request, is_feed, parsed_lines, best_cursor, complete, empty_end):
     if state.stop:
         return
     for obj in parsed_lines:
-        for pid in sorted(search_post_ids(obj)):
+        for raw_id in sorted(search_post_ids(obj)):
             state.n_ids += 1
             state.last_post_t = time.time()
             if state.stop:
                 return
+            node = get_node_from_id(obj, raw_id) or {}
+            group_id = state.progress.group_id
+            pid = yc2_post_id(node, raw_id, group_id)
+            if pid is None:
+                state.progress.counts["invalid_identity"] += 1
+                continue
             if pid in state.progress.ids:
+                state.progress.counts["duplicates"] += 1
                 continue
-            node = get_node_from_id(obj, pid) or {}
             caption, _ = extract_post_info(node)
-            url = post_url_of(pid)
-            if not url or not caption.strip():
+            if not caption.strip():
+                state.progress.counts["empty_caption"] += 1
                 continue
+            url = f"https://www.facebook.com/groups/{group_id}/posts/{pid}/"
             author, date = extract_yc2_metadata(node)
             state.progress.append(pid, url, caption, author=author, date=date)
+            state.last_saved_t = time.monotonic()
+            state.progress.counts["saved"] += 1
+            state.progress.counts["missing_author"] += author is None
+            state.progress.counts["missing_date"] += date is None
             state.total = state.progress.total
             print(f"  [+] {state.total} {pid}", flush=True)
             if TARGET_POSTS and state.total >= TARGET_POSTS:
                 state.stop = True
 
     # Only an intact page on the active pagination chain can advance the cursor.
-    if is_feed and complete and best_cursor and state.pagination_started:
+    if is_feed and complete and state.pagination_started:
         cursor = (state.saved_cursor if request is state.injected_request else
                   request_variables(request.post_data or "").get("cursor"))
         if cursor == state.expected_cursor:
-            state.progress.save_cursor(best_cursor)
-            state.expected_cursor = best_cursor
+            if best_cursor:
+                state.progress.save_cursor(best_cursor)
+                state.expected_cursor = best_cursor
+            state.feed_end = empty_end
 
 
 async def handle_response(response, state, conn):
@@ -548,9 +576,10 @@ async def handle_response(response, state, conn):
         if c:
             best_cursor = c
 
+    empty_end = False
     if not any(search_post_ids(o) for o in parsed_lines):     # response ve nhung khong parse ra bai nao
-        if ((state.progress is None or (is_feed and complete))
-                and find_has_next(next(iter(parsed_lines), {})) is False):
+        empty_end = find_has_next(next(iter(parsed_lines), {})) is False
+        if state.progress is None and empty_end:
             state.feed_end = True
         if state.samples < 3:
             state.samples += 1
@@ -558,7 +587,7 @@ async def handle_response(response, state, conn):
                   f"has_next={find_has_next(next(iter(parsed_lines), {}))} dau={body[:160]!r}", flush=True)
     if state.progress is not None:
         try:
-            process_yc2_response(state, req, is_feed, parsed_lines, best_cursor, complete)
+            process_yc2_response(state, req, is_feed, parsed_lines, best_cursor, complete, empty_end)
         except OSError as e:
             state.storage_error = e
             state.stop = True
@@ -670,9 +699,11 @@ async def run_session(conn, progress=None):
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=HEADLESS, args=["--no-sandbox"])
-        async def close_session():
+        async def close_session(reason=None):
             if progress is not None:
                 state.stop = True
+                if reason:
+                    progress.stop_reason = reason
             await safe_close(browser)
             if state.storage_error is not None:
                 raise state.storage_error
@@ -723,7 +754,7 @@ async def run_session(conn, progress=None):
         try:
             await page.goto(GROUP_URL, timeout=60000)
         except Exception:
-            await close_session()
+            await close_session("navigation_error")
             raise
 
         # ---------- KIỂM TRA LOGIN THẤT BẠI ----------
@@ -737,7 +768,7 @@ async def run_session(conn, progress=None):
             )
             print("🚨 Login thất bại — gửi Telegram...", flush=True)
             await send_telegram(msg)
-            await close_session()
+            await close_session("login_failed")
             return True   # dừng hẳn, không restart nữa
 
         if not COOKIES_FILE.exists() and not HEADLESS:
@@ -751,7 +782,7 @@ async def run_session(conn, progress=None):
                     f"Group: <code>{GROUP_URL}</code>\n"
                     f"Thời gian: {time.strftime('%Y-%m-%d %H:%M:%S')}"
                 )
-                await close_session()
+                await close_session("login_failed")
                 return True
 
         print("🔥 Bat dau cuon...", flush=True)
@@ -761,7 +792,7 @@ async def run_session(conn, progress=None):
             while not state.stop:
                 if time.time() - t_start > SESSION_MAX_MIN * 60:
                     print(f"♻ Phien chay {SESSION_MAX_MIN} phut — mo lai de giai phong RAM.", flush=True)
-                    await close_session()
+                    await close_session("session_time_limit")
                     return False
                 made_progress = state.total > starting_total if progress is not None else state.n_ids
                 if made_progress:
@@ -774,7 +805,11 @@ async def run_session(conn, progress=None):
                         state.pagination_started = False
                 if state.feed_end and time.time() - state.last_post_t > 60:
                     print("🏁 Het feed (has_next_page=false, khong con bai moi) — dung.", flush=True)
-                    await diag(page, state, "het_feed"); state.stop = True; break
+                    await diag(page, state, "het_feed")
+                    if progress is not None:
+                        progress.stop_reason = "end_of_feed"
+                    state.stop = True
+                    break
                 if step % 10 == 0:
                     await page.keyboard.press("Escape")                      # dong hop thoai/overlay neu co
                 if time.time() - state.last_response_t > 45 and step % 5 == 0:   # giat cuon: len roi xuong de kich lai viec tai them
@@ -785,18 +820,19 @@ async def run_session(conn, progress=None):
                     if not made_progress:
                         _empty_sessions += 1
                     _from_top = _empty_sessions >= 2 or bool(progress is not None and saved_cursor and not made_progress)
-                    await close_session()
+                    await close_session("feed_silent")
                     if _empty_sessions >= EMPTY_SESSIONS_MAX:
                         await send_telegram("🚨 <b>Crawler khong thay bai nao</b> sau %d phien lien tiep (feed im).%sGroup: <code>%s</code>%sKiem tra da join group chua / cookies / giao dien FB." % (EMPTY_SESSIONS_MAX, chr(10), GROUP_URL, chr(10)))
                         print(f"⏹ {_empty_sessions} phien rong lien tiep — dung han (khong lap im lang).", flush=True)
                         return True
                     return False                       # -> khoi dong lai
-                if time.time() - state.last_post_t > NO_POST_STOP:
+                no_progress = state.no_new_posts()
+                if no_progress or (progress is None and time.time() - state.last_post_t > NO_POST_STOP):
                     _empty_sessions += 1
-                    print(f"🈳 {NO_POST_STOP}s khong thay bai nao (resp={state.n_resp}) — phien rong lan {_empty_sessions}/{EMPTY_SESSIONS_MAX}.", flush=True)
+                    print(f"🈳 {NO_POST_STOP}s khong them bai moi (resp={state.n_resp}) — phien {_empty_sessions}/{EMPTY_SESSIONS_MAX}.", flush=True)
                     await diag(page, state, "khong_bai")
                     _from_top = _empty_sessions >= 2 or bool(progress is not None and saved_cursor and not made_progress)
-                    await close_session()
+                    await close_session("no_new_posts")
                     if _empty_sessions >= EMPTY_SESSIONS_MAX:
                         await send_telegram(f"🚨 <b>Crawler khong thay bai nao</b> sau {EMPTY_SESSIONS_MAX} phien lien tiep.\nGroup: <code>{GROUP_URL}</code>\nKiem tra da join group chua / cookies / giao dien FB.")
                         return True                    # dung han, khong lap im lang
@@ -816,7 +852,7 @@ async def run_session(conn, progress=None):
         except Exception as e:
             print(f"⚠ Loi phien ({str(e)[:80]}) — khoi dong lai.", flush=True)
             await send_error_telegram("vòng lặp phiên crawl", e)
-            await close_session()
+            await close_session("session_error")
             return False                               # -> khoi dong lai
 
         pending = [t for t in state.tasks if not t.done()]
@@ -847,6 +883,7 @@ async def main():
                 done = await run_session(conn, progress)
             except Exception as e:
                 if progress is not None and isinstance(e, OSError):
+                    print(f"YC2 result: storage_error; saved: {progress.total}", file=sys.stderr, flush=True)
                     raise
                 print(f"⚠ Lỗi run_session: {e}", flush=True)
                 await send_error_telegram("run_session", e)
@@ -861,6 +898,9 @@ async def main():
             await asyncio.sleep(5)
         if progress is not None:
             total = progress.total
+            reached_target = TARGET_POSTS and total >= TARGET_POSTS
+            reason = "target_reached" if reached_target else progress.stop_reason or "stopped"
+            print(f"YC2 result: {reason}; counters: {json.dumps(progress.counts, sort_keys=True)}", flush=True)
             if DRY_RUN:
                 print(f"[dry] {total} unique posts including existing records", flush=True)
                 return

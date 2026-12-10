@@ -38,16 +38,16 @@ $env:COOKIES_OUT = Join-Path $PWD 'cookies.json'
 
 Sau khi đăng nhập trong Chromium, quay lại PowerShell và nhấn Enter để lưu phiên. Giữ `cookies.json` trên máy.
 
-## 3. Chạy thử 10 hoặc 10.000 bài
+## 3. Chạy thử 100 bài rồi nâng lên 10.000
 
 Chọn một trong hai lệnh. Mỗi lệnh tạo một thư mục chạy riêng.
 
 ```powershell
-.\run_yc2_trial.ps1 -TargetPosts 10
+.\run_yc2_trial.ps1 -TargetPosts 100
 .\run_yc2_trial.ps1 -TargetPosts 10000
 ```
 
-Với lượt lớn, kiểm tra log có `Target posts for this run: 10000`. Ghi lại đường dẫn ở dòng `Run directory:`. Khi đủ bài, script in `Verified 10000 unique posts` và số record thiếu tác giả hoặc ngày. Nếu crawler kết thúc trước mốc, log sẽ báo thiếu mục tiêu. Thời gian phụ thuộc vào tốc độ Facebook trả bài mới. Sau 10–15 phút, có thể lấy số bài mới mỗi phút để ước tính thời gian còn lại.
+Với lượt lớn, kiểm tra log có `Target posts for this run: 10000`. Ghi lại đường dẫn ở dòng `Run directory:`. Khi thoát, crawler in `YC2 result` cùng số bài mới, bài trùng, bài thiếu caption, ID/URL không hợp lệ và metadata còn thiếu trong lần thực thi. Nếu Facebook vẫn phản hồi nhưng crawler không ghi được bài mới, crawler phát hiện đứng tiến độ và có thể mở lại phiên. Khi đủ bài và kiểm định qua, script in `Verified 10000 unique posts`. Sau 10–15 phút, có thể lấy số bài mới mỗi phút để ước tính thời gian còn lại.
 
 ## 4. Tiếp tục sau khi dừng hoặc crash
 
@@ -58,7 +58,7 @@ $run = '.\.runs\yc2_trial_YYYYMMDD_HHMMSS_mmm'
 .\run_yc2_trial.ps1 -RunDirectory $run -TargetPosts 10000
 ```
 
-Giữ nguyên thư mục chạy, đặc biệt là `posts.jsonl` và `yc2_checkpoint.json`. Crawler lưu checkpoint sau khi xử lý xong một trang. Nếu bị ngắt giữa trang, crawler có thể đọc lại trang đó và bỏ qua các `post_id` đã ghi. Chẳng hạn, nếu đã lưu 3.200 bài, lượt tiếp theo chỉ cần thêm 6.800 bài duy nhất. Dùng thư mục chạy mới nếu lượt cũ được tạo trước khi có trường `date` và `author`.
+Giữ nguyên thư mục chạy, đặc biệt là `posts.jsonl` và `yc2_checkpoint.json`. Crawler lưu checkpoint sau khi xử lý xong một trang. Nếu bị ngắt giữa trang, crawler có thể đọc lại trang đó và bỏ qua các bài đã ghi theo ID bài chuẩn. Crawler đọc được ID GraphQL cũ nếu ID khớp URL của bài trong đúng nhóm. Chẳng hạn, nếu đã lưu 3.200 bài, lượt tiếp theo chỉ cần thêm 6.800 bài duy nhất. Dùng thư mục chạy mới nếu lượt cũ được tạo trước khi có trường `date` và `author`.
 
 ## 5. Kiểm tra và sao chép file nộp
 
@@ -68,7 +68,14 @@ Mỗi dòng là một bài, với năm trường theo thứ tự sau. Ngày dùn
 {"post_id":"123456789","url":"https://www.facebook.com/groups/322453387859386/posts/123456789/","caption":"至是書成宋濂為序以進賜名曰昭鑑錄以頒賜諸","date":"2026/12/10","author":"ABC"}
 ```
 
-Sau khi lượt chạy in `Verified 10000 unique posts`, dùng đúng đường dẫn lượt đó để kiểm tra mẫu và sao chép:
+Script lưu `validation.json` cạnh `posts.jsonl`. Xem `unique_posts` để biết số bài duy nhất và `complete_posts` để biết số bài có đủ dữ liệu cả năm trường. Báo cáo cũng ghi số ngày, tác giả thiếu và số dòng có lỗi. Có thể chạy kiểm định riêng trên một lượt đã dừng:
+
+```powershell
+$run = '.\.runs\yc2_trial_YYYYMMDD_HHMMSS_mmm'
+& .\.venv-yc2\Scripts\python.exe .\validate_yc2.py (Join-Path $run 'posts.jsonl') --report (Join-Path $run 'validation.json')
+```
+
+Đối chiếu một số bài gốc ở đầu, giữa và cuối lượt với caption, ngày và tác giả. Sau khi lượt thử in `Verified 10000 unique posts`, dùng đúng đường dẫn lượt đó để kiểm tra mẫu và sao chép:
 
 ```powershell
 $run = '.\.runs\yc2_trial_YYYYMMDD_HHMMSS_mmm'
@@ -77,6 +84,8 @@ Get-Content -LiteralPath $source -Encoding UTF8 -TotalCount 1 | ConvertFrom-Json
 New-Item -ItemType Directory -Path '.\output' -Force | Out-Null
 Copy-Item -LiteralPath $source -Destination '.\output\19127616-test-10000-records.jsonl'
 ```
+
+Khi lượt thử 10.000 đã kiểm tra được việc dừng và chạy tiếp, có thể nâng mục tiêu cùng lượt lên 200.000 bằng `-RunDirectory $run -TargetPosts 200000`. Nếu không còn bài truy cập được trước mốc, giữ kết quả thực tế và báo số bài còn thiếu.
 
 Để kiểm thử checkpoint và bộ đếm bằng dữ liệu giả lập, chạy từ thư mục `yc2`.
 

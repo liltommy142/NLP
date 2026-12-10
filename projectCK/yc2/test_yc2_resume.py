@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 
 import crawler
 from yc2_progress import Progress
+from validate_yc2 import validate
 
 
 def post(number):
@@ -113,12 +114,74 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_main_skips_browser_if_existing_output_reaches_target(self):
         progress = self.progress()
-        progress.append("existing", "url", "caption")
+        progress.append("123", f"https://www.facebook.com/groups/{progress.group_id}/posts/123/", "caption")
         with patch.multiple(crawler, OUTPUT_DIR=self.output.parent, POSTS_JSONL=self.output,
                             DB_PATH=self.output.with_name("history.db"), TARGET_POSTS=1,
                             YC2_JSONL_ONLY=True, DRY_RUN=False), patch.object(crawler, "run_session") as session:
             await crawler.main()
             session.assert_not_called()
+
+    async def test_legacy_id_and_new_permalink_deduplicate_when_resumed(self):
+        progress = self.progress()
+        group = progress.group_id
+        url = f"https://www.facebook.com/groups/{group}/posts/28894839340194076/"
+        legacy = "UzpfSTEwMDAwMDI1Njc2NzI4NjpWSzoyODg5NDgzOTM0MDE5NDA3Ng=="
+        progress.append(legacy, url, "Old caption", author="Người viết", date="2025/01/01")
+        progress.save_cursor("start")
+        reopened = self.progress()
+        state = crawler.State(reopened.load_cursor(), reopened)
+        duplicate = post(2)
+        duplicate["node"].update(id="28894839340194076", permalink_url=url)
+        invalid = post(3)
+        invalid["node"]["permalink_url"] = "https://www.facebook.com/groups/555/posts/1000000003/"
+        empty = post(4)
+        empty["node"]["comet_sections"]["content"]["story"]["message"]["text"] = " "
+        response = Response("start", "next")
+        response.body = json.dumps({"edges": [duplicate, invalid, empty, post(5)],
+                                    "page_info": {"end_cursor": "next"}})
+        with patch.object(crawler, "TARGET_POSTS", 0):
+            await crawler.handle_response(response, state, None)
+        self.assertEqual(reopened.counts, {"duplicates": 1, "invalid_identity": 1, "empty_caption": 1,
+                                          "saved": 1, "missing_author": 0, "missing_date": 0})
+        self.assertEqual(reopened.ids, {"28894839340194076", "1000000005"})
+        self.assertEqual(reopened.load_cursor(), "next")
+        report = validate(self.output, group)
+        self.assertEqual((report["unique_posts"], report["complete_posts"], report["errors"]), (2, 2, {}))
+
+    async def test_duplicate_response_does_not_reset_progress_watchdog(self):
+        progress = self.progress()
+        state = crawler.State("start", progress)
+        page = Response("start", "next", 1)
+        with patch.object(crawler, "TARGET_POSTS", 0):
+            await crawler.handle_response(page, state, None)
+            saved = state.last_saved_t
+            await crawler.handle_response(page, state, None)
+            with patch.object(crawler.time, "monotonic", return_value=saved + crawler.NO_POST_STOP + 1):
+                self.assertTrue(state.no_new_posts())
+        self.assertEqual(state.last_saved_t, saved)
+
+    async def test_only_current_complete_response_can_mark_end_of_feed(self):
+        state = crawler.State("current", self.progress())
+        stale = Response("stale", None)
+        current = Response("current", None)
+        stale.body = current.body = json.dumps({"edges": [], "page_info": {"has_next_page": False}})
+        await crawler.handle_response(stale, state, None)
+        self.assertFalse(state.feed_end)
+        await crawler.handle_response(current, state, None)
+        self.assertTrue(state.feed_end)
+
+    def test_validator_checks_calendar_group_and_missing_fields(self):
+        progress = self.progress()
+        url = f"https://www.facebook.com/groups/{progress.group_id}/posts/"
+        progress.append("1", url + "1/", "caption")
+        progress.append("2", url + "2/", "caption", author="ABC", date="2026/02/30")
+        progress.append("3", "https://www.facebook.com/groups/555/posts/3/", "caption",
+                        author="ABC", date="2026/02/28")
+        progress.append("4", url + "4/", "caption", author="ABC", date="2024/02/29")
+        report = validate(self.output, progress.group_id)
+        self.assertEqual((report["rows"], report["unique_posts"], report["complete_posts"]), (4, 3, 1))
+        self.assertEqual((report["missing_author"], report["missing_date"]), (1, 1))
+        self.assertEqual(report["errors"], {"invalid_identity": 1, "invalid_date": 1})
 
 
 if __name__ == "__main__":
