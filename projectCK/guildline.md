@@ -61,7 +61,7 @@ Nếu đã có JSONL chứa kết quả Qwen và chỉ muốn gọi lại DeepSe
 
 # Hướng dẫn chạy thử YC2
 
-Phần của Phùng Quốc Tuần là nhóm [Facebook 322453387859386](https://www.facebook.com/groups/322453387859386/). Mốc thử là 10 bài, mỗi bài một dòng JSONL với `post_id`, `url` và `caption`. Mục tiêu 200.000 record là giai đoạn sau.
+Phần của Phùng Quốc Tuần là nhóm [Facebook 322453387859386](https://www.facebook.com/groups/322453387859386/). Mốc thử lớn là 10.000 bài. Mỗi bài một dòng JSONL với `post_id`, `url`, `caption`, `date` và `author`. Ngày đăng ở múi giờ Việt Nam có dạng `YYYY/MM/DD`. Trường ngày hoặc tác giả nhận `null` nếu Facebook không trả dữ liệu đủ để xác định. Mục tiêu 200.000 record là giai đoạn sau.
 
 ## 1. Chuẩn bị mã và môi trường
 
@@ -92,13 +92,29 @@ $env:COOKIES_OUT = Join-Path $PWD 'cookies.json'
 Dán một dòng sau vào PowerShell.
 
 ```powershell
-& 'D:\Study\NLP\projectCK\yc2\run_yc2_trial.ps1'
+& 'D:\Study\NLP\projectCK\yc2\run_yc2_trial.ps1' -TargetPosts 10000
 ```
 
-Script tạo thư mục `.runs/yc2_trial_<thời gian>`, dùng cookie có sẵn, mở nhóm `322453387859386` và dừng ở 10 bài. Chế độ YC2 ghi một dòng mỗi bài vào `posts.jsonl` và không tải ảnh hay gửi Telegram. Khi thấy `Verified 10 unique posts`, dùng đường dẫn in ngay sau thông báo để mở file.
+Script tạo thư mục `.runs/yc2_trial_<thời gian>`, dùng cookie có sẵn và mở nhóm `322453387859386`. Dùng `-TargetPosts 10` nếu chỉ cần thử nhanh. Chế độ YC2 ghi một dòng mỗi bài vào `posts.jsonl` và không tải ảnh hay gửi Telegram. Sau khi đủ mục tiêu, script kiểm tra số dòng, số ID duy nhất và báo số record thiếu ngày hoặc tác giả.
 
 ## 4. Đổi tên và nộp
 
-Đổi `posts.jsonl` thành `19127616-test-10-records.jsonl` và chuyển vào `yc2/output/`. Gửi thầy đúng một tệp JSONL. Cookie, cơ sở dữ liệu và checkpoint chỉ phục vụ chạy cục bộ.
+Với lượt 10.000 bài, sao chép `posts.jsonl` thành `19127616-test-10000-records.jsonl` trong `yc2/output/`. Giữ nguyên thư mục chạy để tiếp tục từ checkpoint. Cookie và cơ sở dữ liệu chỉ dùng cục bộ.
 
 [File YC2 đã kiểm tra](yc2/output/19127616-test-10-records.jsonl) có 10 ID khác nhau, caption có nội dung và cả 10 URL thuộc nhóm được giao.
+
+## Tiếp tục một lần chạy YC2
+
+Giữ nguyên thư mục chạy của nhóm, gồm `posts.jsonl`, `yc2_checkpoint.json`, `history.db` và `cookies.json`. Để tiếp tục, truyền đường dẫn đã in ở dòng `Run directory` và mục tiêu của cả lượt. Bắt đầu bằng thư mục mới nếu lô cũ được tạo trước khi có hai trường `author` và `date`.
+
+```powershell
+.\run_yc2_trial.ps1 -RunDirectory '.runs\yc2_trial_<thời gian>' -TargetPosts 10000
+```
+
+`TARGET_POSTS` là tổng số bài duy nhất trong `posts.jsonl` của cả lần chạy. Crawler đọc lại file này khi khởi động và ghi checkpoint sau khi xử lý xong trang GraphQL. Nếu chạm mục tiêu giữa trang hoặc bị dừng giữa chừng, lần sau có thể đọc lại trang đó và bỏ qua bài đã lưu. Với thư mục từ bản cũ, crawler giữ các dòng JSONL đã lưu và quét lại từ đầu để tạo checkpoint mới vì `checkpoint.txt` cũ có thể trỏ qua trang chưa xử lý xong.
+
+Chạy bộ kiểm thử từ thư mục gốc của repo.
+
+```powershell
+python -m unittest discover -s projectCK/yc2 -p 'test_*.py' -v
+```

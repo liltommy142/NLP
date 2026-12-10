@@ -25,10 +25,12 @@ Cau hinh qua bien moi truong:
 Khi TARGET_POSTS=1: bo qua cursor/checkpoint, chi lay bai dau tien tu dau feed.
 """
 import asyncio, html, json, os, re, sys, base64, sqlite3, time, urllib.parse
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import aiohttp
 from playwright.async_api import async_playwright
 from dotenv import load_dotenv
+from yc2_progress import Progress
 # from ocr_api.clc_ocr import clc_ocr, clc_ocr_compare
 # from util.utils import update_data
 # from util.multiple_api import call_api
@@ -216,6 +218,63 @@ def extract_post_info(node):
     find_images(attachments)
     return caption, list(images)
 
+
+POST_DATE_TIMEZONE = timezone(timedelta(hours=7))
+
+
+def nested_object(node, *keys):
+    for key in keys:
+        if not isinstance(node, dict):
+            return {}
+        node = node.get(key)
+    return node if isinstance(node, dict) else {}
+
+
+def post_date(value):
+    try:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            timestamp = value / 1000 if value >= 100_000_000_000 else value
+            published = datetime.fromtimestamp(timestamp, POST_DATE_TIMEZONE)
+        elif isinstance(value, str) and value.isascii() and value.isdecimal():
+            return post_date(int(value))
+        elif isinstance(value, str) and value:
+            published = datetime.fromisoformat(value)
+            if published.tzinfo is not None:
+                published = published.astimezone(POST_DATE_TIMEZONE)
+        else:
+            return None
+        return published.strftime("%Y/%m/%d")
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def extract_yc2_metadata(node):
+    """Read the post's own actor and time, excluding attachments and comments."""
+    content = nested_object(node, "comet_sections", "content", "story")
+    context = nested_object(node, "comet_sections", "context_layout", "story")
+    header = nested_object(context, "comet_sections")
+    sources = [node, content, context, nested_object(header, "actor_photo", "story"),
+               nested_object(header, "title", "story")]
+    metadata = header.get("metadata")
+    if isinstance(metadata, list):
+        sources.extend(nested_object(entry, "story") for entry in metadata)
+
+    author, date = None, None
+    for source in sources:
+        if author is None:
+            actors = source.get("actors")
+            if isinstance(actors, list) and actors:
+                name = nested_object(actors[0]).get("name")
+            else:
+                name = nested_object(source, "author").get("name")
+            if isinstance(name, str) and name.strip():
+                author = name.strip()
+        if date is None:
+            date = post_date(source.get("creation_time")) or post_date(source.get("publish_time"))
+        if author and date:
+            break
+    return author, date
+
 def get_node_from_id(obj, target_id):
     if isinstance(obj, dict):
         node = obj.get("node")
@@ -315,10 +374,15 @@ async def safe_close(browser):
 
 # ---------------- Trang thai mot phien ----------------
 class State:
-    def __init__(self, saved_cursor):
+    def __init__(self, saved_cursor, progress=None):
         self.seen = set()               # id da xu ly trong phien nay
         self.dupe_streak = 0
-        self.total = 0                  # so bai (post) da luu
+        self.progress = progress
+        self.expected_cursor = saved_cursor
+        self.pagination_started = bool(saved_cursor)
+        self.injected_request = None
+        self.storage_error = None
+        self.total = progress.total if progress else 0                  # so bai (post) da luu
         self.stop = False               # dung han (het feed / du target)
         self.tasks = []
         self.post_timeout = POST_TIMEOUT
@@ -332,7 +396,7 @@ class State:
         self.samples = 0                 # so mau response "khong co id" da in
         self.t0 = time.time()
         # Khi TARGET_POSTS=1: bo qua cursor, chi lay bai dau tien
-        if TARGET_POSTS == 1:
+        if TARGET_POSTS == 1 and progress is None:
             self.saved_cursor = None
             self.should_inject = False
             self.has_injected = True
@@ -404,6 +468,43 @@ async def save_post(conn, pid, caption, image_urls, state):
         state.stop = True
 
 
+def request_variables(post_data):
+    encoded = urllib.parse.parse_qs(post_data).get("variables", ["{}"])[0]
+    return json.loads(encoded)
+
+
+def process_yc2_response(state, request, is_feed, parsed_lines, best_cursor, complete):
+    if state.stop:
+        return
+    for obj in parsed_lines:
+        for pid in sorted(search_post_ids(obj)):
+            state.n_ids += 1
+            state.last_post_t = time.time()
+            if state.stop:
+                return
+            if pid in state.progress.ids:
+                continue
+            node = get_node_from_id(obj, pid) or {}
+            caption, _ = extract_post_info(node)
+            url = post_url_of(pid)
+            if not url or not caption.strip():
+                continue
+            author, date = extract_yc2_metadata(node)
+            state.progress.append(pid, url, caption, author=author, date=date)
+            state.total = state.progress.total
+            print(f"  [+] {state.total} {pid}", flush=True)
+            if TARGET_POSTS and state.total >= TARGET_POSTS:
+                state.stop = True
+
+    # Only an intact page on the active pagination chain can advance the cursor.
+    if is_feed and complete and best_cursor and state.pagination_started:
+        cursor = (state.saved_cursor if request is state.injected_request else
+                  request_variables(request.post_data or "").get("cursor"))
+        if cursor == state.expected_cursor:
+            state.progress.save_cursor(best_cursor)
+            state.expected_cursor = best_cursor
+
+
 async def handle_response(response, state, conn):
     if state.stop:
         return
@@ -431,24 +532,37 @@ async def handle_response(response, state, conn):
     state.n_resp += 1
 
     parsed_lines, best_cursor = [], None
+    complete = True
     for line in body.split("\n"):
         if not line.strip():
             continue
         try:
             obj = json.loads(line)
-        except Exception:
+        except ValueError:
+            complete = False
             continue
+        if isinstance(obj, dict) and obj.get("errors"):
+            complete = False
         parsed_lines.append(obj)
         c = extract_cursor(obj)
         if c:
             best_cursor = c
 
     if not any(search_post_ids(o) for o in parsed_lines):     # response ve nhung khong parse ra bai nao
-        if find_has_next(next(iter(parsed_lines), {})) is False: state.feed_end = True
+        if ((state.progress is None or (is_feed and complete))
+                and find_has_next(next(iter(parsed_lines), {})) is False):
+            state.feed_end = True
         if state.samples < 3:
             state.samples += 1
             print(f"  [!] response khong co id bai: name={name} bytes={len(body)} dong_json={len(parsed_lines)} "
                   f"has_next={find_has_next(next(iter(parsed_lines), {}))} dau={body[:160]!r}", flush=True)
+    if state.progress is not None:
+        try:
+            process_yc2_response(state, req, is_feed, parsed_lines, best_cursor, complete)
+        except OSError as e:
+            state.storage_error = e
+            state.stop = True
+        return
     for obj in parsed_lines:
         for pid in search_post_ids(obj):
             state.n_ids += 1; state.last_post_t = time.time()
@@ -470,21 +584,6 @@ async def handle_response(response, state, conn):
 
             node = get_node_from_id(obj, pid) or {}
             caption, images = extract_post_info(node)
-            if YC2_JSONL_ONLY:
-                url = post_url_of(pid)
-                if not url or not caption or not caption.strip():
-                    continue
-                with POSTS_JSONL.open("a", encoding="utf-8") as out:
-                    out.write(json.dumps(
-                        {"post_id": pid, "url": url, "caption": caption},
-                        ensure_ascii=False,
-                    ) + "\n")
-                mark_scraped(conn, pid)
-                state.total += 1
-                print(f"  [+] {state.total} {pid}", flush=True)
-                if TARGET_POSTS and state.total >= TARGET_POSTS:
-                    state.stop = True
-                continue
             if not DRY_RUN: mark_scraped(conn, pid)
             if not images or should_skip_caption(caption):
                 continue
@@ -553,21 +652,31 @@ async def diag(page, state, tag):
         print(f"  [diag:{tag}] loi: {e!r}", flush=True)
 
 
-async def run_session(conn):
+async def run_session(conn, progress=None):
     """Chay 1 phien trinh duyet. Tra ve True neu dung han, False neu can khoi dong lai."""
     global _from_top, _empty_sessions
     if _from_top:
         saved_cursor, _from_top = None, False
         print("🔁 Quet lai tu dau feed (bo qua checkpoint) de lay bai moi.", flush=True)
-    elif TARGET_POSTS == 1:
+    elif TARGET_POSTS == 1 and progress is None:
         saved_cursor = None
         print("🎯 TARGET_POSTS=1 — bo qua cursor, chi lay bai dau tien.", flush=True)
+    elif progress is not None:
+        saved_cursor = progress.load_cursor()
     else:
         saved_cursor = CHECKPOINT_FILE.read_text().strip() if CHECKPOINT_FILE.exists() else None
-    state = State(saved_cursor)
+    state = State(saved_cursor, progress)
+    starting_total = state.total
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=HEADLESS, args=["--no-sandbox"])
+        async def close_session():
+            if progress is not None:
+                state.stop = True
+            await safe_close(browser)
+            if state.storage_error is not None:
+                raise state.storage_error
+
         context = await browser.new_context(
             viewport={"width": 1280, "height": 800},
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -582,22 +691,27 @@ async def run_session(conn):
             if req.resource_type in ("image", "media", "font"):   # bo tai tai nguyen nang
                 await route.abort(); return
             if ("graphql" in req.url and req.method == "POST" and req.post_data
-                    and "GroupsCometFeedRegularStoriesPaginationQuery" in req.post_data
-                    and state.should_inject and not state.has_injected):
+                    and "GroupsCometFeedRegularStoriesPaginationQuery" in req.post_data):
                 try:
-                    parsed = urllib.parse.parse_qs(req.post_data)
-                    if "variables" in parsed:
-                        vj = json.loads(parsed["variables"][0])
-                        if "cursor" in vj:
-                            vj["cursor"] = state.saved_cursor
-                            parsed["variables"] = [json.dumps(vj)]
-                            state.should_inject = False; state.has_injected = True
+                    variables = request_variables(req.post_data)
+                    if "cursor" in variables:
+                        if state.should_inject and not state.has_injected:
+                            parsed = urllib.parse.parse_qs(req.post_data)
+                            variables["cursor"] = state.saved_cursor
+                            parsed["variables"] = [json.dumps(variables)]
+                            state.should_inject = False
+                            state.has_injected = True
+                            state.injected_request = req
                             print("⚡ Da chen cursor — nhay vao vung cu.", flush=True)
                             await route.continue_(post_data=urllib.parse.urlencode(parsed, doseq=True))
                             return
+                        if progress is not None and not state.pagination_started:
+                            state.expected_cursor = variables["cursor"]
+                            state.pagination_started = True
                 except Exception as e:
                     await send_error_telegram("intercept_route", e)
-                    state.should_inject = False; state.has_injected = True
+                    state.should_inject = False
+                    state.has_injected = True
             await route.continue_()
 
         await page.route("**/*", intercept_route)
@@ -606,7 +720,11 @@ async def run_session(conn):
         ))
 
         print(f"🌐 Mo group: {GROUP_URL}", flush=True)
-        await page.goto(GROUP_URL, timeout=60000)
+        try:
+            await page.goto(GROUP_URL, timeout=60000)
+        except Exception:
+            await close_session()
+            raise
 
         # ---------- KIỂM TRA LOGIN THẤT BẠI ----------
         await asyncio.sleep(3)  # đợi trang load ổn định
@@ -619,7 +737,7 @@ async def run_session(conn):
             )
             print("🚨 Login thất bại — gửi Telegram...", flush=True)
             await send_telegram(msg)
-            await safe_close(browser)
+            await close_session()
             return True   # dừng hẳn, không restart nữa
 
         if not COOKIES_FILE.exists() and not HEADLESS:
@@ -633,7 +751,7 @@ async def run_session(conn):
                     f"Group: <code>{GROUP_URL}</code>\n"
                     f"Thời gian: {time.strftime('%Y-%m-%d %H:%M:%S')}"
                 )
-                await safe_close(browser)
+                await close_session()
                 return True
 
         print("🔥 Bat dau cuon...", flush=True)
@@ -643,13 +761,17 @@ async def run_session(conn):
             while not state.stop:
                 if time.time() - t_start > SESSION_MAX_MIN * 60:
                     print(f"♻ Phien chay {SESSION_MAX_MIN} phut — mo lai de giai phong RAM.", flush=True)
-                    await safe_close(browser)
+                    await close_session()
                     return False
-                if state.n_ids: _empty_sessions = 0
+                made_progress = state.total > starting_total if progress is not None else state.n_ids
+                if made_progress:
+                    _empty_sessions = 0
                 if step == 10: await diag(page, state, "step10")
                 if state.should_inject and not state.has_injected and time.time() - state.t0 > INJECT_WAIT:
                     print(f"⚠ {INJECT_WAIT}s khong co request phan trang de chen cursor — bo chen cursor, cao tu dau feed.", flush=True)
                     state.should_inject = False; state.has_injected = True
+                    if progress is not None:
+                        state.pagination_started = False
                 if state.feed_end and time.time() - state.last_post_t > 60:
                     print("🏁 Het feed (has_next_page=false, khong con bai moi) — dung.", flush=True)
                     await diag(page, state, "het_feed"); state.stop = True; break
@@ -660,9 +782,10 @@ async def run_session(conn):
                 if time.time() - state.last_response_t > FEED_SILENCE_STOP:   # BO dieu kien has_injected: truoc day inject cho hoai thi watchdog tat vinh vien
                     print(f"📭 Feed im {FEED_SILENCE_STOP}s — khoi dong lai phien (phien sau quet tu dau feed).", flush=True)
                     await diag(page, state, "feed_im")
-                    if not state.n_ids: _empty_sessions += 1   # phien chua thay bai nao
-                    _from_top = _empty_sessions >= 2           # 2 phien rong lien tiep: nghi checkpoint hong -> bo checkpoint
-                    await safe_close(browser)
+                    if not made_progress:
+                        _empty_sessions += 1
+                    _from_top = _empty_sessions >= 2 or bool(progress is not None and saved_cursor and not made_progress)
+                    await close_session()
                     if _empty_sessions >= EMPTY_SESSIONS_MAX:
                         await send_telegram("🚨 <b>Crawler khong thay bai nao</b> sau %d phien lien tiep (feed im).%sGroup: <code>%s</code>%sKiem tra da join group chua / cookies / giao dien FB." % (EMPTY_SESSIONS_MAX, chr(10), GROUP_URL, chr(10)))
                         print(f"⏹ {_empty_sessions} phien rong lien tiep — dung han (khong lap im lang).", flush=True)
@@ -671,8 +794,9 @@ async def run_session(conn):
                 if time.time() - state.last_post_t > NO_POST_STOP:
                     _empty_sessions += 1
                     print(f"🈳 {NO_POST_STOP}s khong thay bai nao (resp={state.n_resp}) — phien rong lan {_empty_sessions}/{EMPTY_SESSIONS_MAX}.", flush=True)
-                    await diag(page, state, "khong_bai"); _from_top = _empty_sessions >= 2
-                    await safe_close(browser)
+                    await diag(page, state, "khong_bai")
+                    _from_top = _empty_sessions >= 2 or bool(progress is not None and saved_cursor and not made_progress)
+                    await close_session()
                     if _empty_sessions >= EMPTY_SESSIONS_MAX:
                         await send_telegram(f"🚨 <b>Crawler khong thay bai nao</b> sau {EMPTY_SESSIONS_MAX} phien lien tiep.\nGroup: <code>{GROUP_URL}</code>\nKiem tra da join group chua / cookies / giao dien FB.")
                         return True                    # dung han, khong lap im lang
@@ -692,13 +816,13 @@ async def run_session(conn):
         except Exception as e:
             print(f"⚠ Loi phien ({str(e)[:80]}) — khoi dong lai.", flush=True)
             await send_error_telegram("vòng lặp phiên crawl", e)
-            await safe_close(browser)
+            await close_session()
             return False                               # -> khoi dong lai
 
         pending = [t for t in state.tasks if not t.done()]
         if pending:
             await asyncio.wait(pending, timeout=state.post_timeout)
-        await safe_close(browser)
+        await close_session()
     if LOOP_FOREVER and not (TARGET_POSTS and state.total >= TARGET_POSTS):   # dung vi 300 bai trung
         print(f"😴 Cham vung da cao — nghi {LOOP_SLEEP}s roi quet lai tu dau feed.", flush=True)
         _from_top = True
@@ -712,26 +836,45 @@ async def main():
     try:
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         conn = init_db()
+        progress = None
+        if YC2_JSONL_ONLY:
+            # Hold a process-wide writer lock; SQLite releases it on termination.
+            conn.execute("BEGIN IMMEDIATE")
+            progress = Progress(POSTS_JSONL, GROUP_URL, DRY_RUN)
         restarts = 0
-        while True:
+        while not (progress is not None and TARGET_POSTS and progress.total >= TARGET_POSTS):
             try:
-                done = await run_session(conn)
+                done = await run_session(conn, progress)
             except Exception as e:
+                if progress is not None and isinstance(e, OSError):
+                    raise
                 print(f"⚠ Lỗi run_session: {e}", flush=True)
                 await send_error_telegram("run_session", e)
                 done = False
             if done:
                 break
             restarts += 1
-            if MAX_RESTARTS and restarts >= MAX_RESTARTS:
-                print(f"⏹ Da khoi dong lai {restarts} lan — dung.", flush=True)
+            if MAX_RESTARTS and restarts > MAX_RESTARTS:
+                print(f"⏹ Da khoi dong lai {MAX_RESTARTS} lan — dung.", flush=True)
                 break
             print(f"🔄 Khoi dong lai lan {restarts} (cho 5s)...", flush=True)
             await asyncio.sleep(5)
-        total = sum(1 for _ in open(POSTS_JSONL, encoding="utf-8")) if POSTS_JSONL.exists() else 0
+        if progress is not None:
+            total = progress.total
+            if DRY_RUN:
+                print(f"[dry] {total} unique posts including existing records", flush=True)
+                return
+        elif POSTS_JSONL.exists():
+            with POSTS_JSONL.open(encoding="utf-8") as out:
+                total = sum(1 for _ in out)
+        else:
+            total = 0
         print("=" * 50, flush=True)
         unit = "bai" if YC2_JSONL_ONLY else "anh"
         print(f"🛑 XONG — tong cong {total} dong (moi dong = 1 {unit}) -> {POSTS_JSONL}", flush=True)
+        if progress is not None and TARGET_POSTS and total < TARGET_POSTS:
+            print(f"Chua du muc tieu: {total}/{TARGET_POSTS} bai.", file=sys.stderr)
+            raise SystemExit(1)
     except Exception as e:
         await send_error_telegram("main", e)
         raise
