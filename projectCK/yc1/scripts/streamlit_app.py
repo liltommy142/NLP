@@ -510,6 +510,24 @@ def show_comparison(result, preview, boxes):
         st.caption("Cần caption khớp ảnh để điền chữ vào các khung chính.")
 
 
+def show_ground_truth(result, boxes):
+    st.markdown("**Nhãn đã chốt (`ground_truth`)**")
+    if result["ground_truth"]:
+        st.dataframe(
+            [{"Chữ trong nhãn": region["text"],
+              "Nguồn chữ": "Caption" if region["text_source"] == "caption" else "OCR lạc khoản",
+              "[ymin, xmin, ymax, xmax]": region["bounding_box"]}
+             for region in result["ground_truth"]],
+            hide_index=True,
+        )
+    elif boxes is None:
+        st.caption("Chạy Qwen để có khung và tọa độ trước khi chốt nhãn.")
+    elif result["status"] == "caption_review_required":
+        st.caption("Chọn Khớp ảnh để đưa các đoạn caption căn được với khung vào nhãn.")
+    else:
+        st.caption("Chưa có vùng chữ đủ điều kiện đưa vào nhãn.")
+
+
 def prepare_image(data, name, caption, url, model, key, *, demo=False):
     image = demo_image() if demo else read_image(data)
     boxes = DEMO_BOXES if demo else None
@@ -638,9 +656,7 @@ def review_result(item, slot):
         comparison = comparison_preview(result, boxes, image.size, colophon)
         with comparison_panel.container():
             show_comparison(result, comparison, boxes)
-        if result["ground_truth"]:
-            st.markdown("**Nhãn cuối có tọa độ**")
-            st.text("\n".join(region["text"] for region in result["ground_truth"]))
+        show_ground_truth(result, boxes)
         item["record"] = result
         st.download_button("Tải bản ghi JSONL", json.dumps(result, ensure_ascii=False) + "\n",
                            file_name=f"yc1-{result['post_id'] or 'review'}.jsonl",
