@@ -145,6 +145,22 @@ QWEN_BOX_PROMPT = (
     "Use [xmin, ymin, xmax, ymax] normalized to 0–1000, with x measured from the left "
     "as a fraction of image width, and y from the top as a fraction of image height."
 )
+GEMINI_BOX_SCHEMA = {
+    "type": "ARRAY",
+    "items": {
+        "type": "OBJECT",
+        "properties": {
+            "text": {"type": "STRING"},
+            "bounding_box": {"type": "ARRAY", "items": {"type": "INTEGER"},
+                             "minItems": 4, "maxItems": 4},
+        },
+        "required": ["text", "bounding_box"],
+    },
+}
+
+
+class GeminiResponseError(ValueError):
+    """A diagnostic code safe to record without storing the raw response."""
 
 
 def vision_boxes(raw, width, height, *, qwen_coordinates=False):
@@ -210,18 +226,47 @@ def gemini(image64, mime, width, height, *, model=None, api_key=None):
     model = (model or required_env("GEMINI_MODEL")).removeprefix("models/")
     if not model or not all(char.isascii() and (char.isalnum() or char in "-_.") for char in model):
         raise RuntimeError("GEMINI_MODEL must be a model ID, for example gemini-3.6-flash")
-    response = request_json(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-        {"x-goog-api-key": api_key or required_env("GEMINI_API_KEY")},
-        {"contents": [{"parts": [
-            {"inlineData": {"mimeType": mime, "data": image64}},
-            {"text": VISION_PROMPT},
-        ]}], "generationConfig": {"responseMimeType": "application/json"}},
-        open_response=build_opener(NoRedirect).open,
+    generation = {"responseMimeType": "application/json", "responseSchema": GEMINI_BOX_SCHEMA}
+    if model.startswith("gemini-2.5-flash"):
+        generation["thinkingConfig"] = {"thinkingBudget": 0}
+    prompt = (
+        "Transcribe the Chinese calligraphy in reading order, one tight box per full column or line. "
+        "Use □ for illegible characters. Return only JSON matching the supplied schema. "
+        "Use bounding_box = [ymin, xmin, ymax, xmax], normalized to 0–1000. "
+        "Return [] if no text is present."
     )
-    parts = response["candidates"][0]["content"]["parts"]
+    try:
+        response = request_json(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            {"x-goog-api-key": api_key or required_env("GEMINI_API_KEY")},
+            {"contents": [{"parts": [
+                {"inlineData": {"mimeType": mime, "data": image64}},
+                {"text": prompt},
+            ]}], "generationConfig": generation},
+            open_response=build_opener(NoRedirect).open,
+        )
+    except json.JSONDecodeError:
+        raise GeminiResponseError("non_json_http_response") from None
+
+    candidates = response.get("candidates", [])
+    if not candidates:
+        raise GeminiResponseError("no_candidate")
+    candidate = candidates[0]
+    finish_reason = candidate.get("finishReason")
+    if finish_reason == "MAX_TOKENS":
+        raise GeminiResponseError("truncated_output")
+    if finish_reason not in (None, "STOP"):
+        raise GeminiResponseError("incomplete_output")
+    parts = candidate.get("content", {}).get("parts", [])
     raw = "".join(part.get("text", "") for part in parts if not part.get("thought"))
-    return vision_boxes(raw, width, height)
+    if not raw.strip():
+        raise GeminiResponseError("missing_ocr_text")
+    try:
+        return vision_boxes(raw, width, height)
+    except json.JSONDecodeError:
+        raise GeminiResponseError("invalid_ocr_json") from None
+    except (KeyError, IndexError, TypeError, ValueError):
+        raise GeminiResponseError("invalid_ocr_boxes") from None
 
 
 def local_boxes(path, width, height):

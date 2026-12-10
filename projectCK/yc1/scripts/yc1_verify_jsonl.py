@@ -14,6 +14,7 @@ from PIL import Image
 
 from yc1_clean_labels import overlap
 from yc1_ocr import (
+    GeminiResponseError,
     REVIEW_THRESHOLD,
     TOKEN_PLAN_DEEPSEEK,
     TOKEN_PLAN_QWEN_MAX,
@@ -113,6 +114,8 @@ def verify_record(record, image_root, gemini_model, qwen_model=TOKEN_PLAN_QWEN_M
     def collect(name, recognize):
         try:
             sources[name] = analyze(recognize(), label, width, height)
+        except GeminiResponseError as error:
+            result["ocr_errors"][name] = str(error)
         except (RuntimeError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError) as error:
             # Keep the per-model error category without copying the provider payload.
             result["ocr_errors"][name] = type(error).__name__
