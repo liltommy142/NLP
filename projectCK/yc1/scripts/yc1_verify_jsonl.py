@@ -62,6 +62,16 @@ def read_image(base, filename):
     return base64.b64encode(path.read_bytes()).decode("ascii"), mime, width, height
 
 
+def ordered_record(record):
+    fields = ("image", "post_id", "url", "label", "percentage", "verify", "ground_truth")
+    return {**{field: record.get(field) for field in fields},
+            **{field: value for field, value in record.items() if field not in fields}}
+
+
+def serialize_records(records):
+    return "".join(json.dumps(ordered_record(record), ensure_ascii=False) + "\n" for record in records)
+
+
 def merged_ground_truth(sources, label):
     """Prefer boxes corroborated by another model, then fill disjoint label spans."""
     candidates = [
@@ -96,6 +106,12 @@ def merged_ground_truth(sources, label):
 
 def verify_record(record, image_root, gemini_model, qwen_model=TOKEN_PLAN_QWEN_MAX, *,
                   token_plan_key=None, gemini_key=None):
+    return verify_image(record, lambda filename: read_image(image_root, filename), gemini_model,
+                        qwen_model, token_plan_key=token_plan_key, gemini_key=gemini_key)
+
+
+def verify_image(record, load_image, gemini_model, qwen_model=TOKEN_PLAN_QWEN_MAX, *,
+                 token_plan_key=None, gemini_key=None):
     result = {**record, "percentage": None, "verify": False, "ground_truth": [],
               "ocr_score_source": None, "ocr_evidence": {}, "ocr_errors": {}}
     label = record.get("label")
@@ -104,7 +120,7 @@ def verify_record(record, image_root, gemini_model, qwen_model=TOKEN_PLAN_QWEN_M
         result["ocr_status"] = "no_han_label"
         return result
     try:
-        image = read_image(image_root, record.get("image"))
+        image = load_image(record.get("image"))
     except (OSError, ValueError, Image.DecompressionBombError):
         result["ocr_status"] = "image_unavailable"
         return result
@@ -179,7 +195,7 @@ def main():
                 raise ValueError(f"Line {line_number}: {error}") from None
             verified = verify_record(record, image_root, gemini_model, args.qwen_model,
                                      token_plan_key=token_plan_key, gemini_key=gemini_key)
-            output.write(json.dumps(verified, ensure_ascii=False) + "\n")
+            output.write(serialize_records([verified]))
             counts[verified["ocr_status"]] += 1
         if not counts or (args.end is not None and sum(counts.values()) != args.end - args.start + 1):
             raise ValueError("Input ended before the requested final line")

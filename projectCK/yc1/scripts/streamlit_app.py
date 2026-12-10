@@ -21,6 +21,7 @@ from PIL import Image, ImageDraw, ImageFont
 from streamlit.errors import StreamlitSecretNotFoundError
 
 from yc1_clean_labels import clean_caption, stage
+from yc1_verify_jsonl import ordered_record, serialize_records, verify_image
 from yc1_ocr import (
     REVIEW_THRESHOLD, TOKEN_PLAN_QWEN_MAX, NoRedirect,
     analyze, han, token_plan_vision,
@@ -436,7 +437,7 @@ def show_batch_results(results):
     if records:
         st.download_button(
             "Tải JSONL cả lượt",
-            "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records),
+            serialize_records(records),
             file_name="yc1-danh-sach.jsonl", mime="application/x-ndjson",
         )
 
@@ -545,8 +546,8 @@ def show_annotation_records(item, result, slot):
         elif result["status"] != "caption_review_required":
             st.caption("Chưa có vùng chữ đủ điều kiện đưa vào nhãn.")
         with st.expander("Xem bản ghi JSONL"):
-            st.json(result, expanded=False)
-        st.download_button("Tải bản ghi JSONL", json.dumps(result, ensure_ascii=False) + "\n",
+            st.json(ordered_record(result), expanded=False)
+        st.download_button("Tải bản ghi JSONL", serialize_records([result]),
                            file_name=f"yc1-{result['post_id'] or 'review'}.jsonl",
                            mime="application/x-ndjson", key=f"jsonl:{slot}")
 
@@ -685,13 +686,7 @@ def review_result(item, slot):
     show_annotation_records(item, result, slot)
 
 
-def main():
-    st.set_page_config(page_title="YC1 · Duyệt nhãn ảnh", layout="wide", initial_sidebar_state="collapsed")
-    st.html(APP_CSS)
-    title, theme = st.columns([4, 1])
-    title.title("Duyệt nhãn ảnh", anchor=False)
-    theme.html(THEME_SWITCH, unsafe_allow_javascript=True)
-    model, key = qwen_settings()
+def annotation_workspace(model, key):
     with st.container(border=True):
         st.subheader("Nhập dữ liệu", anchor=False)
         request = source_form(key)
@@ -740,6 +735,103 @@ def main():
             review_result(item, f"{st.session_state['yc1_run']}:{index}")
     if len(items) > 1:
         show_batch_results({item["url"]: item for item in items})
+
+
+def manifest_records(data):
+    records = []
+    for index, line in enumerate(data.decode("utf-8-sig").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            raise ValueError(f"Dòng {index} không phải JSON hợp lệ.") from None
+        if not isinstance(record, dict):
+            raise ValueError(f"Dòng {index} phải là một đối tượng JSON.")
+        records.append(record)
+    if not 1 <= len(records) <= BATCH_LIMIT:
+        raise ValueError(f"Mỗi lượt xử lý từ 1 đến {BATCH_LIMIT} bản ghi.")
+    return records
+
+
+def upload_name(path):
+    return path.replace("\\", "/").rsplit("/", 1)[-1].casefold() if isinstance(path, str) else ""
+
+
+def verify_uploads(manifest, uploads, qwen_model, token_key, gemini_model, gemini_key):
+    records = manifest_records(manifest.getvalue())
+    images = {upload_name(upload.name): upload for upload in uploads}
+    if len(images) != len(uploads):
+        raise ValueError("Các ảnh tải lên phải có tên khác nhau để ghép đúng bản ghi.")
+
+    def load_uploaded_image(path):
+        upload = images.get(upload_name(path))
+        if upload is None:
+            raise ValueError("Chưa tải ảnh tương ứng với bản ghi")
+        image = read_image(upload.getvalue())
+        return encode_image(image), "image/jpeg", *image.size
+
+    results = []
+    progress = st.progress(0, text="Đang xác minh nhãn…")
+    for index, record in enumerate(records, 1):
+        results.append(verify_image(record, load_uploaded_image, gemini_model, qwen_model,
+                                    token_plan_key=token_key, gemini_key=gemini_key))
+        progress.progress(index / len(records), text=f"Đã xử lý {index}/{len(records)} bản ghi")
+    return results
+
+
+def jsonl_workspace(qwen_model, token_key):
+    st.subheader("Xác minh nhãn JSONL")
+    st.caption("Tải tệp JSONL có trường image và label, rồi tải các ảnh có cùng tên tệp với trường image.")
+    gemini_model = server_setting("GEMINI_MODEL") or "gemini-2.5-flash"
+    gemini_key = server_setting("GEMINI_API_KEY")
+    if not token_key:
+        st.warning("Máy chủ chưa cấu hình khóa Alibaba Token Plan.")
+    elif not gemini_key:
+        st.info("Qwen và DeepSeek đã sẵn sàng. Thêm GEMINI_API_KEY trong Secrets để dùng Gemini.")
+    with st.form("jsonl_verification", enter_to_submit=False):
+        manifest = st.file_uploader("Tệp nhãn JSONL", type=["jsonl"], max_upload_size=1)
+        images = st.file_uploader("Ảnh tương ứng", type=["jpg", "jpeg", "png", "webp"],
+                                  accept_multiple_files=True, max_upload_size=MAX_IMAGE_BYTES // (1024 * 1024))
+        submitted = st.form_submit_button("Xác minh và tạo ground_truth", type="primary", disabled=not token_key)
+    if submitted:
+        st.session_state.pop("verified_jsonl", None)
+        if manifest is None or not images:
+            st.error("Tải tệp JSONL và ít nhất một ảnh để bắt đầu.")
+        else:
+            try:
+                st.session_state["verified_jsonl"] = verify_uploads(manifest, images, qwen_model, token_key,
+                                                                   gemini_model, gemini_key)
+            except UnicodeDecodeError:
+                st.error("Tệp JSONL phải dùng mã hóa UTF-8.")
+            except ValueError as error:
+                st.error(str(error))
+    results = st.session_state.get("verified_jsonl", [])
+    if results:
+        st.dataframe([{
+            "Ảnh": row.get("image"), "percentage": row["percentage"], "verify": row["verify"],
+            "Khung ground_truth": len(row["ground_truth"]), "Trạng thái": row["ocr_status"],
+            "API có kết quả": ", ".join(row["ocr_evidence"]), "API lỗi": ", ".join(row["ocr_errors"]),
+        } for row in results], hide_index=True)
+        output = serialize_records(results)
+        st.download_button("Tải JSONL đã xác minh", output, file_name="yc1-verified.jsonl",
+                           mime="application/x-ndjson")
+        with st.expander("Xem JSONL đã xác minh"):
+            st.code(output, language="json")
+
+
+def main():
+    st.set_page_config(page_title="YC1 · Duyệt nhãn ảnh", layout="wide", initial_sidebar_state="collapsed")
+    st.html(APP_CSS)
+    title, theme = st.columns([4, 1])
+    title.title("Duyệt nhãn ảnh", anchor=False)
+    theme.html(THEME_SWITCH, unsafe_allow_javascript=True)
+    model, key = qwen_settings()
+    annotation, verification = st.tabs(["Duyệt từ ảnh", "Xác minh JSONL"])
+    with annotation:
+        annotation_workspace(model, key)
+    with verification:
+        jsonl_workspace(model, key)
 
 
 if __name__ == "__main__":

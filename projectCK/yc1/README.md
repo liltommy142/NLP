@@ -33,7 +33,21 @@ Trong từng bài, chọn **Khớp ảnh** sau khi đối chiếu caption với 
 
 ## Xác minh nhãn trong tệp JSONL
 
-Mỗi dòng đầu vào cần có `label` và `image`. Đặt ảnh cạnh tệp JSONL theo đường dẫn tương đối trong `image`, ví dụ `/images/mau.jpg`. Dùng `--image-root` nếu ảnh nằm dưới thư mục khác. Cấu hình `DASHSCOPE_TOKEN_PLAN_KEY` và `GEMINI_API_KEY` trong môi trường chạy lệnh. Gemini dùng `gemini-flash-latest` mặc định, hoặc model trong `GEMINI_MODEL`.
+Trên Streamlit, mở tab **Xác minh JSONL**, tải tệp `.jsonl` và các ảnh tương ứng, rồi chọn **Xác minh và tạo ground_truth**. Mỗi lượt nhận tối đa 25 bản ghi. Nếu trường `image` là `/images/mau.jpg`, tải ảnh có tên `mau.jpg`. Tên tệp tải lên cần phân biệt được giữa các ảnh trong lượt. Có thể xem kết quả và tải JSONL trực tiếp từ tab này.
+
+Để Gemini hoạt động trên Streamlit Community Cloud, thêm `GEMINI_API_KEY` trong **Settings → Secrets** của app. Tab xác minh dùng `gemini-2.5-flash` mặc định, hoặc model chỉ định bằng `GEMINI_MODEL`. `DASHSCOPE_TOKEN_PLAN_KEY` dùng chung cho Qwen và DeepSeek.
+
+Mỗi dòng đầu vào cần có `label` và `image`. Đặt ảnh cạnh tệp JSONL theo đường dẫn tương đối trong `image`, ví dụ `/images/mau.jpg`. Dùng `--image-root` nếu ảnh nằm dưới thư mục khác.
+
+Để thử local, tạo `.streamlit/secrets.toml` ở thư mục đang đứng khi chạy lệnh. Ví dụ dưới đây chạy từ gốc repo, nên tệp cấu hình nằm ở `.streamlit/secrets.toml` tại gốc repo. Nếu cùng biến đã được đặt trong môi trường, script ưu tiên giá trị ở môi trường.
+
+```toml
+DASHSCOPE_TOKEN_PLAN_KEY = "khóa Alibaba Token Plan"
+GEMINI_API_KEY = "khóa Gemini"
+GEMINI_MODEL = "gemini-flash-latest"
+```
+
+`GEMINI_MODEL` là tùy chọn, mặc định là `gemini-flash-latest`. Để thử có gọi Gemini, chọn một bản ghi có ảnh và điểm Qwen dưới 90%, hoặc bản ghi mà Qwen xử lý lỗi. Xem trường `ocr_evidence.gemini` và `ocr_errors.gemini` trong tệp xuất để biết lượt gọi thành công hay gặp lỗi.
 
 ```sh
 python projectCK/yc1/scripts/yc1_verify_jsonl.py projectCK/yc1/input/valid.jsonl --start 99999 --end 99999 --output projectCK/yc1/output/99999_verified.jsonl
