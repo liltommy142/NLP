@@ -21,25 +21,27 @@ python -m pip install -r projectCK/yc1/requirements.txt
 python -m streamlit run projectCK/yc1/scripts/streamlit_app.py --server.port=8501
 ```
 
-Mở [Streamlit trên máy](http://localhost:8501). Chọn **Mẫu minh họa** để kiểm tra luồng duyệt và tải JSONL ngay. Mẫu này dùng box chuẩn bị sẵn và xuất `verify: false`.
+Mở [Streamlit trên máy](http://localhost:8501). Chọn **Mẫu minh họa** rồi bấm **Bắt đầu** để thử duyệt và tải JSONL. Mẫu này dùng các khung chữ có sẵn và xuất `verify: false`.
 
-Để kiểm tra mẫu thật, chọn một trong 11 URL trong **Danh sách của thầy** rồi bấm **Bắt đầu**. Chọn **Chỉ lấy ảnh và caption** nếu chưa cần phát hiện box. Nếu Facebook không trả ảnh hoặc bài có nhiều ảnh, mở bài bằng tài khoản có quyền xem và tải đúng ảnh lên từ máy. Chọn **Ảnh khác** để nhập URL của bài công khai ngoài danh sách hoặc tải ảnh từ máy. Để đối chiếu ảnh gốc và ảnh có box, dùng **Hiện khung chữ**. Mục **Chữ và tọa độ từng vùng** hiển thị kết quả nhận dạng tách riêng với caption. Nút **Tải ảnh đang duyệt** lưu đúng ảnh ứng với tọa độ trong JSONL. Nếu caption có lời dẫn hoặc bình giải ngoài ảnh, chép phần chữ khớp ảnh vào ô **Đoạn caption khớp ảnh**. Sau khi nhập hoặc sửa caption, chọn một trong ba nút duyệt để cập nhật bản ghi xuất.
+Để thử ảnh thật, dán link bài công khai trong **Link Facebook** hoặc bật **Thêm 11 bài của thầy**. Chọn **Ảnh trên máy** nếu đã tải ảnh và muốn nhập caption trực tiếp. Tắt **Chạy Qwen** nếu chỉ muốn nạp ảnh và caption. Mỗi bài hiện ngay khi xử lý xong. Khi cả lượt hoàn tất, tất cả bài có thể duyệt trực tiếp trên cùng trang.
 
-JSONL lưu một dòng cho mỗi ảnh được duyệt. `detected_boxes` chứa các box Qwen phát hiện theo thứ tự tọa độ pixel `[ymin, xmin, ymax, xmax]`. `ground_truth` chứa vùng chữ khớp trọn với một phần nhãn. Trong **Duyệt kết quả**, hai ô `percentage` và `verify` hiển thị ngay trên nút tải JSONL. Chọn **Khớp ảnh** khi đã đối chiếu caption với ảnh. Với nhãn từ caption và kết quả OCR, app tính `percentage` và đặt `verify: true` khi điểm trên 90%. Khi chưa tính được, JSONL ghi `percentage: null` và `verify: false`.
+Trong từng bài, dùng **Hiện khung chữ** để so với ảnh gốc. Khi caption có lời dẫn hoặc bình giải, nhập đoạn có trên ảnh vào **Đoạn caption khớp ảnh** rồi chọn **Khớp ảnh**. Các vùng khớp trọn đưa vào **Nhãn cuối có tọa độ** và `ground_truth`. JSONL lưu tọa độ pixel theo thứ tự `[ymin, xmin, ymax, xmax]` trên ảnh gốc.
+
+`percentage` là số chữ Hán–Nôm từ caption thực sự đưa vào `ground_truth`, chia cho tổng số chữ Hán–Nôm của caption gốc. App hiện tỷ lệ ước tính khi đã có OCR nhưng còn chờ duyệt. Sau khi duyệt, ảnh thật có `verify: true` nếu tỷ lệ đã chốt trên 90%. Khi dùng nhãn OCR thay thế, tỷ lệ là 0% nếu caption có chữ Hán–Nôm, hoặc `null` nếu caption thiếu chữ để tính.
 
 ## Tạo nhãn thay thế bằng Qwen và Gemini
 
 Để bật nhãn thay thế, đặt thêm `GEMINI_API_KEY` trên máy chủ. Model mặc định là `gemini-flash-latest` và có thể đổi qua `GEMINI_MODEL`.
 
-Trong **Duyệt kết quả**, nút **Đối chiếu hai kết quả OCR** xuất hiện khi caption rỗng hoặc đã chọn **Không liên quan**. App dùng kết quả Qwen đã có cho ảnh đang duyệt và gọi Gemini. Nếu ảnh chưa chạy Qwen, nút này gọi cả hai API. Mỗi đề xuất chỉ gồm vùng có cùng chữ sau chuẩn hóa và có độ chồng lấp box (IoU) từ 0,5.
+Trong thẻ kết quả của ảnh, nút **Đối chiếu hai kết quả OCR** xuất hiện khi caption rỗng hoặc đã chọn **Không liên quan**. App dùng kết quả Qwen đã có cho ảnh đang duyệt và gọi Gemini. Nếu ảnh chưa chạy Qwen, nút này gọi cả hai API. Mỗi đề xuất chỉ gồm vùng có cùng chữ sau chuẩn hóa và có độ chồng lấp box (IoU) từ 0,5.
 
 Hãy kiểm tra ảnh rồi chọn **Xác nhận nhãn thay thế**. Trước khi xác nhận, JSONL chứa `label_candidate` nếu có đề xuất và để trống `label`. Sau khi xác nhận, JSONL ghi `label_source: "ocr_consensus"` và các vùng được đồng thuận vào `ground_truth`. Nếu hai API chưa thống nhất, `label` vẫn trống. Có thể tạo nhãn thay thế cho từng ảnh trong cả chế độ một ảnh và chế độ danh sách.
 
 ## Xử lý danh sách bài viết
 
-Chọn **Nhập nhiều link**. Dán link bài nhóm Facebook, tải tệp TXT mã hóa UTF-8, hoặc chọn **Thêm 11 bài của thầy**. Mỗi lượt nhận tối đa 25 bài. Link dạng `/groups/<id>/posts/<id>` hoặc `/groups/<id>/permalink/<id>` được chuẩn hóa và loại trùng trước khi chạy.
+Chọn **Link Facebook**. Dán link bài nhóm Facebook, tải tệp TXT mã hóa UTF-8, hoặc chọn **Thêm 11 bài của thầy**. Mỗi lượt nhận tối đa 25 bài. Link dạng `/groups/<id>/posts/<id>` hoặc `/groups/<id>/permalink/<id>` được chuẩn hóa và loại trùng trước khi chạy.
 
-Bấm **Bắt đầu xử lý danh sách**. App gọi Qwen cho từng ảnh tải được khi máy chủ đã có cấu hình Qwen. Bảng kết quả hiển thị trạng thái, caption, nhãn và số box của từng bài. Chọn một bài để duyệt trực tiếp trên ảnh. **Tải JSONL cả lượt** xuất các bài có ảnh và trạng thái duyệt hiện tại.
+Bấm **Bắt đầu**. Kết quả từng bài xuất hiện ngay khi xử lý xong. Bảng tổng hợp bên dưới các thẻ duyệt hiện trạng thái, caption, nhãn, số box, `percentage` và `verify`. **Tải JSONL cả lượt** xuất các bài có ảnh và trạng thái duyệt hiện tại.
 
 ## Chạy bằng Docker
 

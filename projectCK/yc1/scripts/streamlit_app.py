@@ -1,7 +1,6 @@
-"""Review YC1 labels alongside Qwen text regions and export one JSONL record."""
+"""Load public posts or images, review OCR regions, and export YC1 annotations."""
 
 import base64
-import hashlib
 import io
 import json
 import math
@@ -14,12 +13,12 @@ from pathlib import Path
 from time import perf_counter
 
 import streamlit as st
-from PIL import Image, ImageDraw, UnidentifiedImageError
+from PIL import Image, ImageDraw
 from streamlit.errors import StreamlitSecretNotFoundError
 
 from yc1_clean_labels import clean_caption, consensus, stage
 from yc1_ocr import (
-    REVIEW_THRESHOLD, TOKEN_PLAN_QWEN, TOKEN_PLAN_QWEN_MAX, NoRedirect,
+    REVIEW_THRESHOLD, TOKEN_PLAN_QWEN_MAX, NoRedirect,
     analyze, gemini, han, token_plan_vision,
 )
 
@@ -40,98 +39,14 @@ APP_CSS = """
         --yc1-line: light-dark(#d8cfc1, #514138);
         --yc1-paper: light-dark(#fffdf8, #241e1b);
         --yc1-accent: light-dark(#a13b2d, #f2a38c);
-        --yc1-selected: light-dark(#f8e9df, #402a24);
     }
-    .block-container { max-width: 1160px; padding: 4.55rem 2rem 3rem; }
-    .st-key-yc1_intro {
-        border-top: 2px solid var(--yc1-ink);
-        padding-block: 1.1rem 1rem;
+    .block-container { max-width: 1240px; padding-top: 3.75rem; }
+    .yc1-preview { margin: 0; }
+    .yc1-preview img { display: block; max-width: 100%; max-height: 70vh; margin-inline: auto; border-radius: .5rem; }
+    @media (max-width: 680px) {
+        [class*="st-key-yc1_result_"] [data-testid="stHorizontalBlock"] { flex-wrap: wrap; }
+        [class*="st-key-yc1_result_"] [data-testid="stColumn"] { flex: 1 1 100%; }
     }
-    .st-key-yc1_intro [data-testid="stVerticalBlock"] { gap: .35rem; }
-    .st-key-yc1_intro h1 {
-        padding: 0 0 .55rem;
-        font-family: Georgia, serif;
-        font-weight: 700;
-        letter-spacing: -.05em;
-        font-size: clamp(2.35rem, 6vw, 4.15rem);
-        line-height: 1.07;
-    }
-    .yc1-kicker {
-        display: inline-flex;
-        align-items: center;
-        gap: .65rem;
-        color: var(--yc1-ink);
-        margin: 0;
-        font-size: .78rem;
-        font-weight: 700;
-        letter-spacing: .11em;
-    }
-    .yc1-kicker span {
-        background: var(--yc1-accent);
-        border-radius: .2rem;
-        color: light-dark(#fffdf8, #27140f);
-        padding: .25rem .42rem;
-    }
-    .st-key-yc1_intro [data-testid="stCaptionContainer"] {
-        opacity: 1;
-        margin-top: 1rem;
-    }
-    .st-key-yc1_intro [data-testid="stCaptionContainer"] p {
-        color: var(--yc1-muted);
-        font-size: .95rem;
-    }
-    [data-testid="stTabs"] [role="tablist"] { gap: .4rem; }
-    [data-testid="stTabs"] [role="tab"] {
-        min-height: 2.6rem;
-        padding-inline: 1rem;
-        font-weight: 650;
-        border-radius: .45rem .45rem 0 0;
-    }
-    [data-testid="stTabs"] [role="tab"][aria-selected="true"] { background: var(--yc1-selected); }
-    [data-testid="stTabs"] [role="tabpanel"] { padding-top: .95rem; }
-    :is(.st-key-yc1_sources, .st-key-yc1_settings, .st-key-yc1_image, .st-key-yc1_review) {
-        background: var(--yc1-paper);
-        border-radius: .8rem;
-        padding: clamp(1rem, 2.3vw, 1.6rem);
-    }
-    :is(.st-key-yc1_sources, .st-key-yc1_settings, .st-key-yc1_image, .st-key-yc1_review) h3 {
-        padding: 0;
-        font-size: 1.25rem;
-        letter-spacing: -.025em;
-    }
-    .st-key-yc1_settings { background: light-dark(#f3eee5, #27211d); }
-    .st-key-yc1_sources [data-testid="stRadio"] [role="radiogroup"] {
-        display: grid;
-        width: 100%;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        align-items: stretch;
-        gap: .45rem;
-    }
-    .st-key-yc1_sources [data-testid="stRadio"] [role="radiogroup"] label {
-        min-height: 2.65rem;
-        background: var(--yc1-paper);
-        border: 1px solid var(--yc1-line);
-        border-radius: .5rem;
-        margin: 0;
-        padding: .4rem .65rem;
-    }
-    .st-key-yc1_sources [data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) {
-        background: var(--yc1-selected);
-        border-color: var(--yc1-accent);
-    }
-    .st-key-yc1_sources [data-testid="stFileUploaderDropzone"] {
-        border: 1px dashed var(--yc1-line);
-    }
-    .yc1-preview {
-        background: light-dark(#ede7db, #1b1816);
-        border: 1px solid var(--yc1-line);
-        border-radius: .65rem;
-        margin: 0;
-        overflow: hidden;
-    }
-    .yc1-preview img { display: block; width: 100%; max-height: 79vh; object-fit: contain; }
-    .st-key-yc1_review code { white-space: pre-wrap; overflow-wrap: anywhere; }
-    button[kind="primary"], button[kind="primaryFormSubmit"] { color: light-dark(#fff, #27140f); }
     .yc1-theme-switch {
         display: inline-flex;
         align-items: center;
@@ -169,26 +84,6 @@ APP_CSS = """
     [data-testid="stAppDeployButton"], footer { display: none; }
     body:has(.yc1-theme-switch:not(:disabled)) [data-testid="stMainMenuButton"] { visibility: hidden; }
     body:has(.yc1-theme-switch[data-switching]) .stMainMenuPopover { visibility: hidden !important; }
-    @media (max-width: 760px) {
-        .block-container { padding: 4.25rem 1rem 2rem; }
-        :is(.st-key-yc1_sources_layout, .st-key-yc1_review_layout) [data-testid="stHorizontalBlock"] {
-            flex-wrap: wrap;
-        }
-        :is(.st-key-yc1_sources_layout, .st-key-yc1_review_layout) [data-testid="stColumn"] {
-            flex: 1 1 100%;
-            min-width: 0;
-        }
-    }
-    @media (max-width: 600px) {
-        .st-key-yc1_intro [data-testid="stHorizontalBlock"] { flex-wrap: wrap; gap: .7rem; }
-        .st-key-yc1_intro [data-testid="stColumn"] { flex: 1 1 100%; min-width: 0; }
-        .st-key-yc1_theme_control { text-align: left; }
-    }
-    @media (max-width: 355px) {
-        .st-key-yc1_sources [data-testid="stRadio"] [role="radiogroup"] {
-            grid-template-columns: 1fr;
-        }
-    }
 </style>
 """
 
@@ -400,15 +295,19 @@ def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *,
         verify=False,
     )
     if result["label"] and boxes is not None:
-        label = han(result["label"])
-        matched, aligned, _ = analyze(boxes, label, width, height)
-        percentage = 100 * matched / len(label)
+        ground_truth = align_caption(boxes, result["label"], size)
+        percentage = 100 * sum(len(region["text"]) for region in ground_truth) / len(han(result["caption_clean"]))
         result.update(
             percentage=round(percentage, 4),
             verify=not demo and percentage > REVIEW_THRESHOLD,
-            ground_truth=[aligned[span] for span in sorted(aligned)],
+            ground_truth=ground_truth,
         )
     return result
+
+
+def align_caption(boxes, caption, size):
+    _, aligned, _ = analyze(boxes, han(caption), *size)
+    return [aligned[span] for span in sorted(aligned)]
 
 
 def review_ocr_fallback(result, source_key, fallbacks, image, boxes, qwen_config, gemini_config):
@@ -467,7 +366,8 @@ def review_ocr_fallback(result, source_key, fallbacks, image, boxes, qwen_config
             st.rerun()
         if saved["accepted"]:
             result.update(label=candidate, label_source="ocr_consensus",
-                          status="ocr_accepted", ground_truth=saved["agreed"])
+                          status="ocr_accepted", ground_truth=saved["agreed"],
+                          percentage=0.0 if result["caption_clean"] else None)
             st.success("Đã ghi nhãn thay thế vào bản ghi.")
         else:
             result.update(label_candidate=candidate, status="ocr_review_required")
@@ -518,68 +418,6 @@ def parse_batch_links(text):
     return valid, rejected
 
 
-def load_batch(links, model, key):
-    progress = st.progress(0, text="Đang lấy bài viết…")
-    results = {}
-    for index, url in enumerate(links, 1):
-        progress.progress((index - 1) / len(links), text=f"Đang xử lý bài {index}/{len(links)}")
-        try:
-            data, caption = facebook_preview(url)
-            image = read_image(data)
-        except (OSError, ValueError, Image.DecompressionBombError):
-            results[url] = {"status": "Không lấy được ảnh công khai"}
-            continue
-
-        boxes = None
-        status = "Đã lấy ảnh và caption"
-        if key:
-            try:
-                started = perf_counter()
-                boxes = detect(image, model, key)
-                status = f"Qwen phát hiện {len(boxes)} vùng · {perf_counter() - started:.1f} giây"
-            except RuntimeError as error:
-                status = f"Đã lấy ảnh · {public_ocr_error(error)}"
-            except (ValueError, TypeError, KeyError, IndexError, OverflowError):
-                status = "Đã lấy ảnh · Qwen trả dữ liệu box không hợp lệ."
-        name = f"{POST_URL.fullmatch(url)[1]}-preview.jpg"
-        record = make_record(url, name, caption, None, boxes, image.size, False,
-                             box_model=model if boxes is not None else None)
-        results[url] = {"data": data, "record": record, "status": status}
-    progress.empty()
-    return results
-
-
-def batch_inputs(model, key):
-    with st.form("review_many", enter_to_submit=False, border=False):
-        pasted = st.text_area(
-            "Link bài viết Facebook", placeholder="Dán một hoặc nhiều link, mỗi link một dòng."
-        )
-        link_file = st.file_uploader("Hoặc tải danh sách .txt", type=["txt"], max_upload_size=1)
-        teacher_links = st.checkbox("Thêm 11 bài của thầy")
-        submitted = st.form_submit_button("Bắt đầu xử lý danh sách", type="primary")
-    if submitted:
-        try:
-            file_text = link_file.getvalue().decode("utf-8-sig") if link_file else ""
-        except UnicodeDecodeError:
-            st.error("Hãy lưu tệp TXT theo mã hóa UTF-8.")
-            return st.session_state.get("batch_results", {})
-        reference = TEACHER_LIST.read_text(encoding="utf-8-sig") if teacher_links else ""
-        links, rejected = parse_batch_links("\n".join((pasted, file_text, reference)))
-        if rejected:
-            st.warning(f"Bỏ qua {len(rejected)} mục không phải permalink bài nhóm Facebook hợp lệ.")
-        if not links:
-            st.error("Hãy nhập ít nhất một link bài viết dạng /groups/…/posts/… hoặc /permalink/…")
-        elif len(links) > BATCH_LIMIT:
-            st.error(f"Mỗi lượt hỗ trợ tối đa {BATCH_LIMIT} bài để giữ thời gian chờ phù hợp.")
-        elif key and not model:
-            st.error("Nhập Model ID hỗ trợ ảnh trước khi gọi Qwen.")
-        else:
-            st.session_state["batch_results"] = load_batch(links, model, key)
-            st.session_state["batch_reviews"] = {}
-            st.session_state["batch_ocr_fallbacks"] = {}
-    return st.session_state.get("batch_results", {})
-
-
 def show_batch_results(results):
     records = []
     rows = []
@@ -609,250 +447,208 @@ def show_batch_results(results):
         )
 
 
-def main():
-    st.set_page_config(page_title="YC1 · Duyệt nhãn ảnh", layout="wide", initial_sidebar_state="collapsed")
-    st.html(APP_CSS)
-    with st.container(key="yc1_intro"):
-        heading, theme = st.columns([3, 1], gap="small")
-        with heading:
-            st.html('<p class="yc1-kicker"><span>YC1</span> OCR HÁN–NÔM</p>')
-            st.title("Duyệt nhãn ảnh", anchor=False)
-            st.caption("Đối chiếu chữ trên ảnh với caption và xuất nhãn JSONL.")
-        with theme.container(key="yc1_theme_control"):
-            st.html(THEME_SWITCH, unsafe_allow_javascript=True)
-    input_tab, review_tab = st.tabs(["Nguồn dữ liệu", "Duyệt kết quả"])
-    empty_review = review_tab.empty()
-    with empty_review.container(border=True):
-        st.subheader("Chưa có ảnh để duyệt", anchor=False)
-        st.caption("Mở ảnh trong Nguồn dữ liệu hoặc chọn Mẫu minh họa để thử duyệt.")
+def show_score(result, boxes, size):
+    percentage = result["percentage"]
+    score, verify = st.columns(2)
+    score.metric("Chữ caption vào nhãn cuối", "Chưa chốt" if percentage is None else f"{percentage:.2f}%")
+    verify.metric("verify", json.dumps(result["verify"]))
+    caption = result["caption_clean"]
+    if percentage is None and caption and boxes is not None and result["status"] == "caption_review_required":
+        proposed = align_caption(boxes, caption, size)
+        count = sum(len(region["text"]) for region in proposed)
+        st.caption(f"Ước tính trước khi duyệt: {count}/{len(han(caption))} chữ ({100 * count / len(han(caption)):.2f}%). Chọn Khớp ảnh để chốt.")
+    elif percentage is not None:
+        count = sum(len(region["text"]) for region in result["ground_truth"]) if result["label_source"] == "caption" else 0
+        st.caption(f"{count}/{len(han(caption))} chữ Hán–Nôm trong caption gốc được đưa vào ground_truth.")
 
-    with input_tab.container(key="yc1_sources_layout"):
-        source_col, settings_col = st.columns([1.65, 1], gap="medium")
-    source_panel = source_col.container(key="yc1_sources", border=True)
-    with source_panel:
-        st.subheader("Chọn ảnh", anchor=False)
-        mode = st.radio(
-            "Nguồn ảnh", ["Danh sách của thầy", "Nhập nhiều link", "Ảnh khác", "Mẫu minh họa"],
-            horizontal=True, label_visibility="collapsed",
-        )
-    demo = mode == "Mẫu minh họa"
-    teacher_mode = mode == "Danh sách của thầy"
-    batch_mode = mode == "Nhập nhiều link"
-    url = ""
-    default_caption = "天" if demo else ""
-    with source_panel:
-        if teacher_mode:
-            links = TEACHER_LIST.read_text(encoding="utf-8-sig").split()
-            url = st.selectbox("Bài Facebook", links, format_func=lambda link: f"Bài {link.split('/')[-1]}")
-        elif mode == "Ảnh khác":
-            url = st.text_input("URL bài Facebook (tùy chọn)").strip()
-            if url and not POST_URL.fullmatch(url):
-                st.error("Nhập URL bài viết dạng https://www.facebook.com/groups/<id>/posts/<id>.")
-                return
-    with settings_col.container(key="yc1_settings", border=True):
-        st.subheader("Nhận dạng chữ", anchor=False)
-        if demo:
-            st.caption("Mẫu minh họa có sẵn ảnh và khung chữ. Mở tab Duyệt kết quả để thử gán nhãn.")
-        else:
-            qwen_config = qwen_settings()
-            model, key = qwen_config
-            gemini_config = gemini_settings()
-            if key and model:
-                st.caption(f"Alibaba Token Plan · {model}")
-            else:
-                st.info("Alibaba Token Plan chưa có khóa trên máy chủ. Bạn vẫn có thể lấy ảnh và duyệt caption.")
 
-    run_qwen = False
-    box_model = None
-    if batch_mode:
-        with source_panel:
-            results = batch_inputs(model, key)
-        if not results:
-            return
-        empty_review.empty()
-        summary = review_tab.container(border=True)
-        available = [link for link, item in results.items() if "record" in item]
-        if not available:
-            with summary:
-                show_batch_results(results)
-            return
-        with review_tab, st.container(border=True):
-            url = st.selectbox("Chọn bài để duyệt", available, format_func=lambda link: f"Bài {link.split('/')[-1]}")
-        batch_item = results[url]
-        data, captured = batch_item["data"], batch_item["record"]
-        image = read_image(data)
-        name, default_caption = captured["image"], captured["caption"]
-        image_id = hashlib.sha256(data).hexdigest()
-        box_model = captured["box_model"]
-        batch_boxes = (
-            [(region["text"], region["bounding_box"]) for region in captured["detected_boxes"]]
-            if box_model else None
-        )
-    elif demo:
-        image, name, image_id = demo_image(), "yc1-demo.png", "demo"
+def prepare_image(data, name, caption, url, model, key, *, demo=False):
+    image = demo_image() if demo else read_image(data)
+    boxes = DEMO_BOXES if demo else None
+    status = "Mẫu minh họa" if demo else "Đã nạp ảnh"
+    if key and not demo:
+        try:
+            started = perf_counter()
+            boxes = detect(image, model, key)
+            status = f"Qwen · {len(boxes)} vùng chữ · {perf_counter() - started:.1f} giây"
+        except RuntimeError as error:
+            status = public_ocr_error(error)
+        except (ValueError, TypeError, KeyError, IndexError, OverflowError):
+            status = "Qwen trả dữ liệu vùng chữ không hợp lệ."
+    box_model = model if boxes is not None else None
+    return {
+        "data": data, "image": image, "caption": caption, "name": name, "url": url,
+        "boxes": boxes, "box_model": box_model, "status": status, "demo": demo,
+    }
+
+
+def prepare_post(url, model, key):
+    try:
+        data, caption = facebook_preview(url)
+        return prepare_image(data, f"{POST_URL.fullmatch(url)[1]}-preview.jpg", caption, url, model, key)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return {"url": url, "status": "Facebook chưa trả ảnh của bài này. Có thể tải ảnh từ máy."}
+
+
+def source_form(key):
+    source = st.radio("Nguồn ảnh", ["Link Facebook", "Ảnh trên máy", "Mẫu minh họa"], horizontal=True)
+    with st.form("new_run", border=False, enter_to_submit=False):
+        if source == "Link Facebook":
+            pasted = st.text_area("Link bài Facebook công khai", placeholder="Dán một hoặc nhiều link bài nhóm Facebook.")
+            upload = st.file_uploader("Danh sách link TXT", type=["txt"], max_upload_size=1)
+            teacher = st.checkbox("Thêm 11 bài của thầy")
+        elif source == "Ảnh trên máy":
+            upload = st.file_uploader("Ảnh JPEG, PNG hoặc WebP", type=["jpeg", "jpg", "png", "webp"],
+                                      max_upload_size=MAX_IMAGE_BYTES // (1024 * 1024))
+            caption = st.text_area("Caption gốc")
+        recognize = source != "Mẫu minh họa" and st.checkbox("Chạy Qwen", value=bool(key), disabled=not key)
+        if source != "Mẫu minh họa" and not key:
+            st.caption("Cấu hình DASHSCOPE_TOKEN_PLAN_KEY trên máy chủ để chạy Qwen.")
+        if not st.form_submit_button("Bắt đầu", type="primary"):
+            return None
+    if source == "Mẫu minh họa":
+        return ([("", None, "yc1-demo.png", "天")], False, True)
+    if source == "Ảnh trên máy":
+        if not upload:
+            st.warning("Chọn ảnh trước khi bắt đầu.")
+            return None
+        return ([("", upload.getvalue(), upload.name, caption)], recognize, False)
+
+    try:
+        supplied = upload.getvalue().decode("utf-8-sig") if upload else ""
+    except UnicodeDecodeError:
+        st.error("Hãy lưu tệp TXT theo mã hóa UTF-8.")
+        return None
+    reference = TEACHER_LIST.read_text(encoding="utf-8-sig") if teacher else ""
+    links, invalid = parse_batch_links("\n".join((pasted, supplied, reference)))
+    if invalid:
+        st.warning(f"Bỏ qua {len(invalid)} link không đúng định dạng bài nhóm Facebook.")
+    if not links or len(links) > BATCH_LIMIT:
+        st.error(f"Nhập từ 1 đến {BATCH_LIMIT} link hợp lệ.")
+        return None
+    return ([(url, None, "", "") for url in links], recognize, False)
+
+
+def result_heading(item):
+    url = item["url"]
+    if url:
+        st.markdown(f"### [Bài {POST_URL.fullmatch(url)[1]}]({url})")
     else:
-        with source_panel:
-            if url:
-                st.link_button("Mở bài trên Facebook", url)
-            uploaded = st.file_uploader(
-                "Ảnh của bài viết", type=["jpg", "jpeg", "png", "webp"], key=f"image:{url}",
-                max_upload_size=MAX_IMAGE_BYTES // (1024 * 1024),
-            )
-            with st.form("start_review", enter_to_submit=False, border=False):
-                start, preview_only = st.columns(2)
-                with start:
-                    run_qwen = st.form_submit_button(
-                        "Bắt đầu", type="primary", width="stretch", disabled=not (key and model and (url or uploaded)),
-                    )
-                with preview_only:
-                    fetch_only = st.form_submit_button(
-                        "Chỉ lấy ảnh và caption", width="stretch", disabled=not url or uploaded is not None,
-                    )
-            preview = st.session_state.get("facebook_preview")
-            if uploaded is None and url and (fetch_only or (run_qwen and (not preview or preview[0] != url))):
-                with st.spinner("Đang lấy ảnh và caption từ Facebook…"):
-                    try:
-                        data, caption = facebook_preview(url)
-                    except (OSError, ValueError, Image.DecompressionBombError):
-                        st.warning("Facebook chưa trả ảnh xem trước cho bài này. "
-                                   "Hãy tải ảnh từ máy hoặc chọn Mẫu minh họa.")
-                        return
-                    preview = (url, data, caption)
-                    st.session_state["facebook_preview"] = preview
+        st.subheader(item["name"])
+    st.caption(item["status"])
 
-            if uploaded is not None:
-                data, name = uploaded.getvalue(), uploaded.name
-            elif preview and preview[0] == url:
-                _, data, default_caption = preview
-                name = f"{POST_URL.fullmatch(url)[1]}-preview.jpg"
-                st.caption("Ảnh và caption xem trước từ Facebook. Hãy kiểm tra caption trước khi duyệt.")
-            else:
-                return
-            try:
-                image = read_image(data)
-            except (ValueError, OSError, UnidentifiedImageError, Image.DecompressionBombError):
-                st.error("Không mở được ảnh. Hãy chọn ảnh JPEG, PNG hoặc WebP tối đa 10 MB và 24 megapixel.")
-                return
-            image_id = hashlib.sha256(data).hexdigest()
 
-    empty_review.empty()
-    source_key = hashlib.sha256(f"{url}\n{image_id}".encode()).hexdigest()
-    fallbacks = st.session_state.setdefault("batch_ocr_fallbacks" if batch_mode else "ocr_fallbacks", {})
-    with review_tab.container(key="yc1_review_layout"):
-        left, right = st.columns([1.25, 1], gap="medium")
-    with left.container(key="yc1_image", border=True):
-        st.subheader("Ảnh và khung chữ", anchor=False)
-        boxes = DEMO_BOXES if demo else None
-        if batch_mode:
-            boxes = batch_boxes
-            st.caption(batch_item["status"])
-        elif not demo:
-            if run_qwen:
-                st.session_state.pop("detection", None)
-                fallbacks.pop(source_key, None)
-                with source_panel, st.spinner("Đang phát hiện vùng chữ…"):
-                    try:
-                        started = perf_counter()
-                        detected = detect(image, model, key)
-                        st.session_state["detection"] = (source_key, detected, model, perf_counter() - started)
-                    except RuntimeError as error:
-                        st.error(public_ocr_error(error))
-                    except (ValueError, TypeError, KeyError, IndexError, OverflowError):
-                        st.error("Qwen trả dữ liệu box không hợp lệ hoặc chưa hoàn chỉnh.")
-            detection = st.session_state.get("detection")
-            if detection and detection[0] == source_key:
-                boxes = detection[1]
-                box_model = detection[2] if len(detection) > 2 else TOKEN_PLAN_QWEN
-                elapsed = f" · {detection[3]:.1f} giây" if len(detection) > 3 else ""
-                st.caption(f"Qwen phát hiện {len(boxes)} vùng chữ{elapsed}.")
-        fallback = fallbacks.get(source_key)
-        if boxes is None and fallback:
-            boxes, box_model = fallback["primary_boxes"], fallback["box_model"]
-        show_boxes = st.toggle("Hiện khung chữ", value=True) if boxes else False
+def review_result(item, slot, qwen_config, gemini_config):
+    result_heading(item)
+    if "image" not in item:
+        return
+
+    image, demo = item["image"], item["demo"]
+    fallbacks = item.setdefault("fallbacks", {})
+    fallback = fallbacks.get(slot, {})
+    boxes = item["boxes"] if item["boxes"] is not None else fallback.get("primary_boxes")
+    box_model = item["box_model"] or fallback.get("box_model")
+    left, right = st.columns([1.2, 1], gap="medium")
+    with left:
+        show_boxes = bool(boxes) and st.toggle("Hiện khung chữ", value=True, key=f"boxes:{slot}")
         show_image(image, boxes if show_boxes else None)
-        if not demo:
-            st.download_button("Tải ảnh đang duyệt", data, file_name=name,
-                               mime="application/octet-stream")
+        if item["data"]:
+            st.download_button("Tải ảnh gốc", item["data"], file_name=item["name"], key=f"image:{slot}")
         if boxes:
             with st.expander("Chữ và tọa độ từng vùng"):
-                st.dataframe(
-                    [{"Chữ nhận dạng": text, "Box [ymin, xmin, ymax, xmax]": box}
-                     for text, box in boxes],
-                    hide_index=True,
-                )
-    with right.container(key="yc1_review", border=True):
-        st.subheader("Duyệt nhãn", anchor=False)
-        reviews = st.session_state.setdefault("batch_reviews", {}) if batch_mode else st.session_state
-        review_slot = source_key if batch_mode else "caption_review"
-        saved_review = reviews.get(review_slot)
-        if saved_review and saved_review[0] != source_key:
-            saved_review = None
-        with st.form(f"caption_review:{source_key}", enter_to_submit=False, border=False):
-            caption_input = st.text_area("Caption gốc", value=saved_review[1] if saved_review else default_caption)
-            excerpt_input = st.text_area(
-                "Đoạn caption khớp ảnh (tùy chọn)",
-                value=saved_review[3] if saved_review else "",
-                help="Chép đoạn chữ xuất hiện trên ảnh nếu caption còn có lời dẫn hoặc chú thích.",
-            ).strip()
-            st.write("Đối chiếu caption với ảnh")
-            pending, relevant, irrelevant = st.columns(3)
-            with pending:
-                save_pending = st.form_submit_button("Chưa duyệt", width="stretch")
-            with relevant:
-                accept_caption = st.form_submit_button("Khớp ảnh", type="primary", width="stretch")
-            with irrelevant:
-                reject_caption = st.form_submit_button("Không liên quan", width="stretch")
-        if save_pending or accept_caption or reject_caption:
-            relevance = "relevant" if accept_caption else "irrelevant" if reject_caption else None
-            excerpt = excerpt_input if accept_caption else ""
-            cleaned_excerpt = han(clean_caption(excerpt))
-            if excerpt and (not cleaned_excerpt or cleaned_excerpt not in han(clean_caption(caption_input))):
-                reviews.pop(review_slot, None)
-                st.error("Đoạn khớp ảnh phải chứa chữ Hán–Nôm và nằm trong caption gốc.")
+                st.dataframe(region_records(boxes), hide_index=True)
+    with right:
+        caption, relevance, excerpt = item.get("review", (item["caption"], None, ""))
+        with st.form(f"review:{slot}", border=False, enter_to_submit=False):
+            new_caption = st.text_area("Caption gốc", value=caption)
+            new_excerpt = st.text_input("Đoạn caption khớp ảnh (tùy chọn)", value=excerpt).strip()
+            accept, reject, pending = st.columns(3)
+            accepted = accept.form_submit_button("Khớp ảnh", type="primary")
+            rejected = reject.form_submit_button("Không liên quan")
+            reset = pending.form_submit_button("Chưa duyệt")
+        if accepted or rejected or reset:
+            clean = han(clean_caption(new_excerpt))
+            if accepted and new_excerpt and (not clean or clean not in han(clean_caption(new_caption))):
+                st.error("Đoạn khớp ảnh phải chứa chữ Hán–Nôm trong caption gốc.")
             else:
-                reviews[review_slot] = (source_key, caption_input, relevance, excerpt)
-        saved_review = reviews.get(review_slot)
-        caption, relevance, excerpt = default_caption, None, ""
-        if saved_review and saved_review[0] == source_key:
-            _, caption, relevance, excerpt = saved_review
-        result = make_record(
-            url, name, caption, relevance, boxes, image.size, demo, excerpt, box_model=box_model,
-        )
-        if result["label"]:
-            st.success(f"Nhãn từ caption: {result['label']}")
-        elif result["status"] == "caption_review_required":
-            st.warning("Cần duyệt caption có chữ Hán–Nôm khớp ảnh.")
-        elif not demo:
-            review_ocr_fallback(result, source_key, fallbacks, image, boxes, qwen_config, gemini_config)
-        else:
-            st.warning("Cần nhãn thay thế. Hãy kiểm tra ảnh trước khi bổ sung nhãn.")
-        if result["status"] in {"caption_accepted", "caption_review_required"} and fallback:
-            fallback["accepted"] = False
-        percentage = result["percentage"]
-        match_score, verified = st.columns(2)
-        match_score.metric("Tỷ lệ khớp (percentage)", f"{percentage:.2f}%" if percentage is not None else "Chưa tính")
-        verified.metric("Xác minh (verify)", json.dumps(result["verify"]))
-        if percentage is None and result["status"] == "caption_review_required":
-            st.caption("Chọn Khớp ảnh để tính tỷ lệ từ caption đã duyệt khi có kết quả OCR.")
-        elif percentage is None and result["status"] == "caption_accepted":
-            st.caption("Cần chạy Qwen để tính tỷ lệ khớp.")
-        elif percentage is not None:
-            st.caption("Mẫu minh họa luôn có verify = false." if demo else "Ngưỡng xác minh là trên 90%.")
-        st.download_button(
-            "Tải bản ghi JSONL", json.dumps(result, ensure_ascii=False) + "\n",
-            file_name=f"yc1-{result['post_id'] or 'review'}.jsonl", mime="application/x-ndjson",
-            width="stretch", icon=":material/download:",
-        )
-        with st.expander("Caption chuẩn hóa"):
-            st.text(result["caption_clean"] or "∅")
+                caption = new_caption
+                relevance = "relevant" if accepted else "irrelevant" if rejected else None
+                excerpt = new_excerpt if accepted else ""
+                item["review"] = (caption, relevance, excerpt)
+                if relevance != "irrelevant" and clean_caption(caption) and fallback:
+                    fallback["accepted"] = False
+
+        result = make_record(item["url"], item["name"], caption, relevance, boxes, image.size, demo,
+                             excerpt, box_model=box_model)
+        if not result["label"] and result["status"] != "caption_review_required" and not demo:
+            review_ocr_fallback(result, slot, fallbacks, image, boxes, qwen_config, gemini_config)
+        show_score(result, boxes, image.size)
+        if result["ground_truth"]:
+            st.markdown("**Nhãn cuối có tọa độ**")
+            st.text("\n".join(region["text"] for region in result["ground_truth"]))
+        item["record"] = result
+        st.download_button("Tải bản ghi JSONL", json.dumps(result, ensure_ascii=False) + "\n",
+                           file_name=f"yc1-{result['post_id'] or 'review'}.jsonl",
+                           mime="application/x-ndjson", key=f"jsonl:{slot}")
         with st.expander("Xem bản ghi JSONL"):
             st.json(result, expanded=False)
 
-    source_panel.caption("Mở tab **Duyệt kết quả** để đối chiếu ảnh và xuất JSONL.")
-    if batch_mode:
-        batch_item["record"] = result
-        with summary:
-            show_batch_results(results)
+
+def main():
+    st.set_page_config(page_title="YC1 · Duyệt nhãn ảnh", layout="wide", initial_sidebar_state="collapsed")
+    st.html(APP_CSS)
+    title, theme = st.columns([4, 1])
+    title.title("Duyệt nhãn ảnh", anchor=False)
+    theme.html(THEME_SWITCH, unsafe_allow_javascript=True)
+    model, key = qwen_settings()
+    gemini_config = gemini_settings()
+    with st.container(border=True):
+        st.subheader("Nhập dữ liệu", anchor=False)
+        request = source_form(key)
+        if key:
+            st.caption(f"Alibaba Token Plan · {model}")
+
+    if request:
+        inputs, recognize, demo = request
+        st.session_state["yc1_run"] = st.session_state.get("yc1_run", 0) + 1
+        items = []
+        st.session_state["yc1_items"] = items
+        progress = st.progress(0, text="Đang xử lý ảnh…")
+        activity = st.container()
+        ocr_key = key if recognize else ""
+        for index, (url, data, name, caption) in enumerate(inputs, 1):
+            if url:
+                item = prepare_post(url, model, ocr_key)
+            else:
+                try:
+                    item = prepare_image(data, name, caption, url, model, ocr_key, demo=demo)
+                except (OSError, ValueError, Image.DecompressionBombError):
+                    item = {"url": "", "name": name, "status": "Không mở được ảnh. Kiểm tra định dạng và kích thước."}
+            items.append(item)
+            progress.progress(index / len(inputs), text=f"Đã xử lý {index}/{len(inputs)}")
+            # Render each finished result before the next network call begins.
+            with activity.container(border=True):
+                result_heading(item)
+                if "image" in item:
+                    preview, details = st.columns([1, 1])
+                    with preview:
+                        show_image(item["image"], item["boxes"])
+                    with details:
+                        record = make_record(item["url"], item["name"], item["caption"], None,
+                                             item["boxes"], item["image"].size, demo,
+                                             box_model=item["box_model"])
+                        show_score(record, item["boxes"], item["image"].size)
+        st.rerun()
+
+    items = st.session_state.get("yc1_items", [])
+    if not items:
+        return
+    st.subheader("Kết quả", anchor=False)
+    for index, item in enumerate(items):
+        with st.container(key=f"yc1_result_{index}", border=True):
+            review_result(item, f"{st.session_state['yc1_run']}:{index}", (model, key), gemini_config)
+    if len(items) > 1:
+        show_batch_results({item["url"]: item for item in items})
 
 
 if __name__ == "__main__":

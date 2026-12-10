@@ -138,9 +138,16 @@ FIT_VISION_PROMPT = (
     "Enclose one complete column per box, excluding decorations. Use "
     "[ymin,xmin,ymax,xmax] normalized to the original image dimensions (0–1000)."
 )
+QWEN_BOX_PROMPT = (
+    "Read the Chinese calligraphy in vertical columns, right to left and top to bottom. "
+    "Return only a JSON array of objects with text and bbox_2d. Use □ for illegible characters. "
+    "Draw one tight box per column of ink, excluding margins, seals and neighboring columns. "
+    "Use [xmin, ymin, xmax, ymax] normalized to 0–1000, with x measured from the left "
+    "as a fraction of image width, and y from the top as a fraction of image height."
+)
 
 
-def vision_boxes(raw, width, height):
+def vision_boxes(raw, width, height, *, qwen_coordinates=False):
     if not isinstance(raw, str):
         raise ValueError("Expected JSON text from the vision model")
     raw = raw.strip()
@@ -151,17 +158,22 @@ def vision_boxes(raw, width, height):
         items = items.get("lines", items.get("results"))
     if not isinstance(items, list):
         raise ValueError("Expected a list of text regions")
-    return [
-        (item["text"], [y1 * height / 1000, x1 * width / 1000,
-                        y2 * height / 1000, x2 * width / 1000])
-        for item in items
-        for y1, x1, y2, x2 in [item["box_2d"] if "box_2d" in item else item["bounding_box"]]
-    ]
+    boxes = []
+    for item in items:
+        if "bbox_2d" in item or (qwen_coordinates and "box_2d" in item):
+            x1, y1, x2, y2 = item.get("bbox_2d", item.get("box_2d"))
+        else:
+            y1, x1, y2, x2 = item.get("bounding_box", item.get("box_2d"))
+        boxes.append((item["text"], [y1 * height / 1000, x1 * width / 1000,
+                                    y2 * height / 1000, x2 * width / 1000]))
+    return boxes
 
 
 def compatible_vision(base_url, model, image64, mime, width, height, *,
-                      api_key, fit_format=False, enable_thinking=None):
+                      api_key, fit_format=False, enable_thinking=None, qwen_coordinates=False):
     prompt = FIT_VISION_PROMPT if fit_format else VISION_PROMPT
+    if qwen_coordinates:
+        prompt = QWEN_BOX_PROMPT
     payload = {"model": model, "messages": [{"role": "user", "content": [
         {"type": "text", "text": prompt},
         {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image64}"}},
@@ -177,20 +189,21 @@ def compatible_vision(base_url, model, image64, mime, width, height, *,
         open_response=build_opener(NoRedirect).open,
     )
     raw = response["choices"][0]["message"]["content"]
-    return vision_boxes(raw, width, height)
+    return vision_boxes(raw, width, height, qwen_coordinates=qwen_coordinates)
 
 
 def token_plan_vision(model, image64, mime, width, height, *, api_key=None):
     key = api_key or required_env("DASHSCOPE_TOKEN_PLAN_KEY")
     request = (TOKEN_PLAN_BASE_URL, model, image64, mime, width, height)
+    qwen_coordinates = model.startswith("qwen")
     if model in {TOKEN_PLAN_QWEN, TOKEN_PLAN_QWEN_MAX}:
         try:
-            return compatible_vision(*request, api_key=key, enable_thinking=False)
+            return compatible_vision(*request, api_key=key, enable_thinking=False, qwen_coordinates=qwen_coordinates)
         except RuntimeError as error:
             # Some API versions reject the optional thinking parameter.
             if not re.match(r"^OCR API returned HTTP 400\b", str(error)):
                 raise
-    return compatible_vision(*request, api_key=key)
+    return compatible_vision(*request, api_key=key, qwen_coordinates=qwen_coordinates)
 
 
 def gemini(image64, mime, width, height, *, model=None, api_key=None):
