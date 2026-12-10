@@ -27,6 +27,8 @@ Mở [Streamlit trên máy](http://localhost:8501). Chọn **Mẫu minh họa** 
 
 Trong từng bài, chọn **Khớp ảnh** sau khi đối chiếu caption với ảnh. Nếu cần, nhập đoạn khớp vào ô **Đoạn caption khớp ảnh**. Khung chính chỉ có nhãn khi căn khớp được với chữ trong caption. Dùng số trên ảnh để chọn **Khung lạc khoản** nếu cần giữ chữ Qwen nhận ra ở những vùng đó.
 
+Trong **Bản người duyệt**, sửa cột **Chữ đã duyệt** theo số khung, chọn đánh giá, rồi bấm **Lưu đánh giá** hoặc **Lưu & sang bài sau**. Để trống một ô để bỏ nhãn của khung. Các sửa đổi và ghi chú được giữ trong phiên, xuất cùng JSONL và ghi nguồn `human_review` cho phần chữ sửa tay. Bản xem trước tự động giữ nguyên để đối chiếu.
+
 `label` ghép chữ của các vùng đã chốt trong `ground_truth`. Mỗi vùng chứa `text_source` bằng `caption` hoặc `ocr_colophon` và tọa độ pixel theo thứ tự `[ymin, xmin, ymax, xmax]` trên ảnh gốc. Xem `detected_boxes` để đối chiếu OCR thô.
 
 `percentage` (Similarity) bằng số chữ Hán–Nôm lấy từ caption chia cho tổng số chữ Hán–Nôm của các khung được OCR, kể cả khung chưa khớp hoặc lạc khoản. Ví dụ 12 chữ khớp trên 12 chữ ở các khung là 100%, dù caption gốc có 134 chữ. JSONL ghi `caption_characters_used`, `caption_characters_total` và `refine_characters_total`. Trên ảnh thật, `verify` là `true` khi tỷ lệ đã chốt trên 90%. App tô xanh chữ lấy từ caption và đánh dấu cam những khung còn lại. Khi đối chiếu giản thể và phồn thể, app vẫn giữ chữ gốc của caption trong nhãn.

@@ -445,6 +445,7 @@ def show_batch_results(results):
             "Tiến độ": item["status"],
             "Caption": record["caption"] if record else "",
             "Nhãn đã duyệt": (record["label"] or "") if record else "",
+            "Đánh giá": REVIEW_LABELS[record.get("review_status", "pending")] if record else "—",
             "Box": len(record["detected_boxes"]) if record else 0,
             "percentage": f"{percentage:.2f}%" if percentage is not None else "Chưa tính",
             "verify": json.dumps(record["verify"]) if record else "—",
@@ -502,7 +503,7 @@ def highlight_caption(caption, regions):
 def show_comparison(result, preview, boxes):
     percentage = preview["percentage"]
     score, verify = st.columns(2)
-    score.metric("Similarity · dựa trên caption", "Chưa có điểm" if percentage is None else f"{percentage:.2f}%")
+    score.metric("Tỷ lệ chữ trong khung lấy từ caption", "Chưa có điểm" if percentage is None else f"{percentage:.2f}%")
     verify.metric("verify", json.dumps(result["verify"]))
     if preview is not result:
         st.caption("Tỷ lệ ước tính. Chọn Khớp ảnh để chốt kết quả.")
@@ -510,7 +511,7 @@ def show_comparison(result, preview, boxes):
     total = preview["caption_characters_total"]
     refine_total = preview["refine_characters_total"]
     if refine_total:
-        st.caption(f"Similarity dùng {used}/{refine_total} chữ trong các khung. Caption có {used}/{total} chữ được dùng.")
+        st.caption(f"{used}/{refine_total} chữ trong khung lấy từ caption. Đã dùng {used}/{total} chữ trong caption gốc.")
     if preview["caption_clean"]:
         st.markdown("**Caption chuẩn hóa**")
         highlighted = highlight_caption(preview["caption_clean"], preview["ground_truth"])
@@ -532,17 +533,75 @@ def show_comparison(result, preview, boxes):
         st.caption("Cần caption khớp ảnh để điền chữ vào các khung chính.")
 
 
+REVIEW_LABELS = {"pending": "Chưa đánh giá", "correct": "Đúng", "incorrect": "Sai", "needs_edit": "Cần sửa"}
+REGION_SOURCE_LABELS = {"caption": "Caption", "ocr_colophon": "OCR lạc khoản", "human_review": "Người duyệt"}
+
+
+def apply_review_edits(result, boxes, review, demo):
+    if not review:
+        return result
+    edited = {tuple(boxes[index][1]): text for index, text in review["edits"].items()}
+    regions = [region for region in result["ground_truth"] if tuple(region["bounding_box"]) not in edited]
+    regions.extend({"text": text, "bounding_box": list(box), "text_source": "human_review"}
+                   for box, text in edited.items() if text)
+    regions.sort(key=box_reading_order)
+    used = sum(len(region["text"]) for region in regions if region["text_source"] == "caption")
+    denominator = result["refine_characters_total"]
+    percentage = 100 * used / denominator if result["percentage"] is not None and denominator else None
+    label_source = result["label_source"]
+    if edited:
+        sources = {region["text_source"] for region in regions}
+        label_source = next(iter(sources)) if len(sources) == 1 else "mixed_review" if sources else None
+    return {**result, "review_status": review["decision"], "review_note": review["note"],
+            "ground_truth": regions, "label": "\n".join(region["text"] for region in regions) or None,
+            "label_source": label_source, "caption_characters_used": used,
+            "percentage": round(percentage, 4) if percentage is not None else None,
+            "verify": not demo and percentage is not None and percentage > REVIEW_THRESHOLD}
+
+
 def show_regions(regions):
     st.dataframe(
         [{"Chữ trong nhãn": region["text"],
-          "Nguồn chữ": "Caption" if region["text_source"] == "caption" else "OCR lạc khoản",
+          "Nguồn chữ": REGION_SOURCE_LABELS[region["text_source"]],
           "[ymin, xmin, ymax, xmax]": region["bounding_box"]}
          for region in regions],
         hide_index=True,
     )
 
 
-def show_annotation_records(item, result, slot):
+def edit_review(item, base, slot, next_index):
+    review = item.get("human_review", {})
+    boxes = item["boxes"] or []
+    base_text = {tuple(region["bounding_box"]): region["text"] for region in base["ground_truth"]}
+    defaults = [base_text.get(tuple(box), "") for _, box in boxes]
+    with st.form(f"box_review:{slot}", border=False, enter_to_submit=False):
+        decision = st.radio("Đánh giá kết quả", list(REVIEW_LABELS), format_func=REVIEW_LABELS.__getitem__,
+                            index=list(REVIEW_LABELS).index(review.get("decision", "pending")), horizontal=True)
+        rows = []
+        if boxes:
+            edits = review.get("edits", {})
+            rows = st.data_editor(
+                [{"Khung": index + 1, "OCR tham khảo": raw, "Chữ đã duyệt": edits.get(index, defaults[index])}
+                 for index, (raw, _) in enumerate(boxes)],
+                hide_index=True, disabled=["Khung", "OCR tham khảo"],
+                column_config={"Chữ đã duyệt": st.column_config.TextColumn(help="Sửa chữ hoặc để trống để bỏ nhãn của khung.")},
+                key=f"edit_boxes:{slot}:{item.get('editor_revision', 0)}",
+            )
+        note = st.text_area("Ghi chú duyệt", value=review.get("note", ""))
+        save_col, next_col = st.columns(2)
+        save = save_col.form_submit_button("Lưu đánh giá")
+        save_next = next_col.form_submit_button("Lưu & sang bài sau", type="primary", disabled=next_index is None)
+    if save or save_next:
+        edited_texts = [clean_caption(row["Chữ đã duyệt"] or "") for row in rows]
+        item["human_review"] = {"decision": decision, "note": note.strip(),
+                                "edits": {i: text for i, text in enumerate(edited_texts) if text != defaults[i]}}
+        item["editor_revision"] = item.get("editor_revision", 0) + 1
+        if save_next:
+            st.session_state["yc1_jump_target"] = next_index
+        st.rerun()
+
+
+def show_annotation_records(item, result, base, slot, next_index):
     boxes = item["boxes"]
     machine_col, human_col = st.columns(2)
     with machine_col.container(border=True):
@@ -566,6 +625,10 @@ def show_annotation_records(item, result, slot):
             st.caption("Chạy OCR để có tọa độ trước khi chốt nhãn.")
         elif result["status"] != "caption_review_required":
             st.caption("Chưa có vùng chữ đủ điều kiện đưa vào nhãn.")
+        if "review_status" in result:
+            st.caption(f"Đã lưu đánh giá · {REVIEW_LABELS[result['review_status']]}")
+        with st.expander("Sửa nhãn và đánh giá", expanded=True):
+            edit_review(item, base, slot, next_index)
         with st.expander("Xem bản ghi JSONL"):
             st.json(ordered_record(result), expanded=False)
         st.download_button("Tải bản ghi JSONL", serialize_records([result]),
@@ -662,7 +725,7 @@ def result_heading(item):
     st.caption(item["status"])
 
 
-def review_result(item, slot):
+def review_result(item, slot, next_index=None):
     result_heading(item)
     if "image" not in item:
         return
@@ -708,16 +771,18 @@ def review_result(item, slot):
                 relevance = "relevant" if accepted else "irrelevant" if rejected else None
                 excerpt = new_excerpt if accepted else ""
                 item["review"] = (caption, relevance, excerpt)
+                item["editor_revision"] = item.get("editor_revision", 0) + 1
 
-        result = make_record(item["url"], item["name"], caption, relevance, boxes, image.size, demo,
-                             excerpt, box_model=item["box_model"], colophon=colophon)
+        base = make_record(item["url"], item["name"], caption, relevance, boxes, image.size, demo,
+                           excerpt, box_model=item["box_model"], colophon=colophon)
+        result = apply_review_edits(base, boxes or [], item.get("human_review"), demo)
         comparison = comparison_preview(result, boxes, image.size, colophon)
         with comparison_panel.container():
             show_comparison(result, comparison, boxes)
         item["record"] = result
     with preview.container():
         show_image(image, boxes if show_boxes else None, matched_box_labels(comparison))
-    show_annotation_records(item, result, slot)
+    show_annotation_records(item, result, base, slot, next_index)
 
 
 def annotation_workspace(model, key):
@@ -764,11 +829,18 @@ def annotation_workspace(model, key):
     if not items:
         return
     st.subheader("Kết quả", anchor=False)
+    reviewable = [index for index, item in enumerate(items) if "image" in item]
+    next_items = dict(zip(reviewable, reviewable[1:]))
     for index, item in enumerate(items):
         with st.container(key=f"yc1_result_{index}", border=True):
-            review_result(item, f"{st.session_state['yc1_run']}:{index}")
+            review_result(item, f"{st.session_state['yc1_run']}:{index}", next_items.get(index))
     if len(items) > 1:
         show_batch_results({item["url"]: item for item in items})
+    target = st.session_state.pop("yc1_jump_target", None)
+    if target is not None:
+        st.html(f'''<script>requestAnimationFrame(() => {{
+            document.querySelector('.st-key-yc1_result_{target}')?.scrollIntoView({{block: 'start'}});
+        }});</script>''', unsafe_allow_javascript=True)
 
 
 def manifest_records(data):
@@ -846,7 +918,7 @@ def jsonl_workspace(qwen_model, token_key, gemini_model, gemini_key):
     results = st.session_state.get("verified_jsonl", [])
     if results:
         st.dataframe([{
-            "Ảnh": row.get("image"), "percentage": row["percentage"], "verify": row["verify"],
+            "Ảnh": row.get("image"), "Tỷ lệ nhãn đầu vào khớp ảnh (%)": row["percentage"], "verify": row["verify"],
             "Nguồn nhãn": row.get("label_source"), "Trạng thái": row.get("status", row["ocr_status"]),
             "Khung ground_truth": len(row["ground_truth"]), "Trạng thái OCR": row["ocr_status"],
             "API có kết quả": ", ".join(row["ocr_evidence"]), "API lỗi": ", ".join(row["ocr_errors"]),
