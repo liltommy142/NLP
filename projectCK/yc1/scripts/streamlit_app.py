@@ -510,22 +510,45 @@ def show_comparison(result, preview, boxes):
         st.caption("Cần caption khớp ảnh để điền chữ vào các khung chính.")
 
 
-def show_ground_truth(result, boxes):
-    st.markdown("**Nhãn đã chốt (`ground_truth`)**")
-    if result["ground_truth"]:
-        st.dataframe(
-            [{"Chữ trong nhãn": region["text"],
-              "Nguồn chữ": "Caption" if region["text_source"] == "caption" else "OCR lạc khoản",
-              "[ymin, xmin, ymax, xmax]": region["bounding_box"]}
-             for region in result["ground_truth"]],
-            hide_index=True,
-        )
-    elif boxes is None:
-        st.caption("Chạy Qwen để có khung và tọa độ trước khi chốt nhãn.")
-    elif result["status"] == "caption_review_required":
-        st.caption("Chọn Khớp ảnh để đưa các đoạn caption căn được với khung vào nhãn.")
-    else:
-        st.caption("Chưa có vùng chữ đủ điều kiện đưa vào nhãn.")
+def show_regions(regions):
+    st.dataframe(
+        [{"Chữ trong nhãn": region["text"],
+          "Nguồn chữ": "Caption" if region["text_source"] == "caption" else "OCR lạc khoản",
+          "[ymin, xmin, ymax, xmax]": region["bounding_box"]}
+         for region in regions],
+        hide_index=True,
+    )
+
+
+def show_annotation_records(item, result, slot):
+    boxes = item["boxes"]
+    machine_col, human_col = st.columns(2)
+    with machine_col.container(border=True):
+        st.markdown("**Máy tự tạo · Xem trước**")
+        st.caption("Tự căn caption ban đầu vào các khung Qwen. Bản xem trước chưa qua duyệt.")
+        automatic = align_caption(boxes or [], clean_caption(item["caption"]), item["image"].size)
+        if automatic:
+            show_regions(automatic)
+        elif boxes is None:
+            st.caption("Chạy Qwen để tạo bản xem trước.")
+        else:
+            st.caption("Máy chưa tìm được đoạn caption khớp trọn với khung.")
+
+    with human_col.container(border=True):
+        st.markdown("**Bản người duyệt · JSONL**")
+        if result["status"] == "caption_review_required":
+            st.caption("Caption đang chờ duyệt. Chọn Khớp ảnh để chốt các vùng đã căn.")
+        if result["ground_truth"]:
+            show_regions(result["ground_truth"])
+        elif boxes is None:
+            st.caption("Chạy Qwen để có tọa độ trước khi chốt nhãn.")
+        elif result["status"] != "caption_review_required":
+            st.caption("Chưa có vùng chữ đủ điều kiện đưa vào nhãn.")
+        with st.expander("Xem bản ghi JSONL"):
+            st.json(result, expanded=False)
+        st.download_button("Tải bản ghi JSONL", json.dumps(result, ensure_ascii=False) + "\n",
+                           file_name=f"yc1-{result['post_id'] or 'review'}.jsonl",
+                           mime="application/x-ndjson", key=f"jsonl:{slot}")
 
 
 def prepare_image(data, name, caption, url, model, key, *, demo=False):
@@ -656,15 +679,10 @@ def review_result(item, slot):
         comparison = comparison_preview(result, boxes, image.size, colophon)
         with comparison_panel.container():
             show_comparison(result, comparison, boxes)
-        show_ground_truth(result, boxes)
         item["record"] = result
-        st.download_button("Tải bản ghi JSONL", json.dumps(result, ensure_ascii=False) + "\n",
-                           file_name=f"yc1-{result['post_id'] or 'review'}.jsonl",
-                           mime="application/x-ndjson", key=f"jsonl:{slot}")
-        with st.expander("Xem bản ghi JSONL"):
-            st.json(result, expanded=False)
     with preview.container():
         show_image(image, boxes if show_boxes else None, matched_box_labels(comparison))
+    show_annotation_records(item, result, slot)
 
 
 def main():
