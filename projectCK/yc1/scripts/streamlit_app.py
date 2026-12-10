@@ -202,6 +202,25 @@ class OpenGraph(HTMLParser):
             self.values.setdefault(name, value)
 
 
+class FacebookGroupPreviewError(ValueError):
+    """Facebook exposed the group image as the preview of a post."""
+
+
+def is_group_preview(page, image_url):
+    filename = urlsplit(image_url).path.rsplit("/", 1)[-1]
+    if not filename:
+        return False
+    for match in re.finditer(r'"group_image_url"\s*:\s*("(?:[^"\\]|\\.)*")', page):
+        try:
+            group_url = json.loads(match[1])
+            group_filename = urlsplit(group_url).path.rsplit("/", 1)[-1]
+        except ValueError:
+            continue
+        if filename == group_filename:
+            return True
+    return False
+
+
 def facebook_preview(url):
     if not POST_URL.fullmatch(url):
         raise ValueError("URL bài viết không hợp lệ.")
@@ -221,6 +240,8 @@ def facebook_preview(url):
         raise ValueError("Bài viết không có ảnh xem trước từ Facebook.")
     if any(segment in {"t39.30808-1", "t1.6435-1"} for segment in target.path.split("/")):
         raise ValueError("Ảnh xem trước là ảnh đại diện, không phải ảnh của bài.")
+    if is_group_preview(page, image_url):
+        raise FacebookGroupPreviewError("Facebook chỉ trả ảnh đại diện của nhóm cho link này.")
     with opener.open(image_url, timeout=12) as response:
         data = response.read(MAX_IMAGE_BYTES + 1)
     image = read_image(data)
@@ -575,7 +596,11 @@ def prepare_image(data, name, caption, url, model, key, *, demo=False):
 def prepare_post(url, model, key):
     try:
         data, caption = facebook_preview(url)
-        return prepare_image(data, f"{POST_URL.fullmatch(url)[1]}-preview.jpg", caption, url, model, key)
+        item = prepare_image(data, f"{POST_URL.fullmatch(url)[1]}-preview.jpg", caption, url, model, key)
+        item["facebook_preview"] = True
+        return item
+    except FacebookGroupPreviewError:
+        return {"url": url, "status": "Facebook chỉ trả ảnh của nhóm. Chọn Ảnh trên máy và dán lại link để dùng đúng ảnh bài viết."}
     except (OSError, ValueError, Image.DecompressionBombError):
         return {"url": url, "status": "Facebook chưa trả ảnh của bài này. Có thể tải ảnh từ máy."}
 
@@ -591,6 +616,7 @@ def source_form(key):
             upload = st.file_uploader("Ảnh JPEG, PNG hoặc WebP", type=["jpeg", "jpg", "png", "webp"],
                                       max_upload_size=MAX_IMAGE_BYTES // (1024 * 1024))
             caption = st.text_area("Caption gốc")
+            post_link = st.text_input("Link bài Facebook (tùy chọn)")
         recognize = source != "Mẫu minh họa" and st.checkbox("Chạy Qwen", value=bool(key), disabled=not key)
         if source != "Mẫu minh họa" and not key:
             st.caption("Thêm DASHSCOPE_TOKEN_PLAN_KEY trong Settings → Secrets. "
@@ -603,7 +629,14 @@ def source_form(key):
         if not upload:
             st.warning("Chọn ảnh trước khi bắt đầu.")
             return None
-        return ([("", upload.getvalue(), upload.name, caption)], recognize, False)
+        url = ""
+        if post_link.strip():
+            links, invalid = parse_batch_links(post_link)
+            if invalid or len(links) != 1:
+                st.error("Nhập một link bài viết Facebook hợp lệ.")
+                return None
+            url = links[0]
+        return ([(url, upload.getvalue(), upload.name, caption)], recognize, False)
 
     try:
         supplied = upload.getvalue().decode("utf-8-sig") if upload else ""
@@ -649,7 +682,8 @@ def review_result(item, slot):
                 key=f"colophon:{slot}",
             )
         if item["data"]:
-            st.download_button("Tải ảnh gốc", item["data"], file_name=item["name"], key=f"image:{slot}")
+            download_label = "Tải ảnh xem trước" if item.get("facebook_preview") else "Tải ảnh gốc"
+            st.download_button(download_label, item["data"], file_name=item["name"], key=f"image:{slot}")
         if boxes:
             with st.expander("Chữ và tọa độ từng vùng"):
                 st.dataframe([{"Khung": number, **region}
@@ -659,7 +693,7 @@ def review_result(item, slot):
         caption, relevance, excerpt = item.get("review", (item["caption"], None, ""))
         with st.form(f"review:{slot}", border=False, enter_to_submit=False):
             new_caption = st.text_area("Caption gốc", value=caption,
-                                       disabled=bool(item["url"] and item["caption"]))
+                                       disabled=bool(item.get("facebook_preview") and item["caption"]))
             new_excerpt = st.text_input("Đoạn caption khớp ảnh (tùy chọn)", value=excerpt).strip()
             accept, reject, pending = st.columns(3)
             accepted = accept.form_submit_button("Khớp ảnh", type="primary")
@@ -702,7 +736,7 @@ def annotation_workspace(model, key):
         activity = st.container()
         ocr_key = key if recognize else ""
         for index, (url, data, name, caption) in enumerate(inputs, 1):
-            if url:
+            if url and data is None:
                 item = prepare_post(url, model, ocr_key)
             else:
                 try:
