@@ -4,6 +4,7 @@ import argparse
 import base64
 import json
 import os
+import tomllib
 from collections import Counter
 from io import BytesIO
 from itertools import islice
@@ -19,9 +20,28 @@ from yc1_ocr import (
     analyze,
     gemini,
     han,
-    required_env,
     token_plan_vision,
 )
+
+
+def read_local_secrets(path):
+    try:
+        with path.open("rb") as source:
+            return tomllib.load(source)
+    except FileNotFoundError:
+        return {}
+    except (ValueError, UnicodeError):
+        raise ValueError(f"Invalid TOML in {path}. Check the key names and quoted values.") from None
+
+
+def setting(secrets, name):
+    value = os.environ.get(name, "").strip()
+    if value:
+        return value
+    value = secrets.get(name, "")
+    if not isinstance(value, str):
+        raise ValueError(f"{name} in .streamlit/secrets.toml must be a quoted string")
+    return value.strip()
 
 
 def read_image(base, filename):
@@ -73,7 +93,8 @@ def merged_ground_truth(sources, label):
     return [merged[span] for span in sorted(merged)]
 
 
-def verify_record(record, image_root, gemini_model, qwen_model=TOKEN_PLAN_QWEN_MAX):
+def verify_record(record, image_root, gemini_model, qwen_model=TOKEN_PLAN_QWEN_MAX, *,
+                  token_plan_key=None, gemini_key=None):
     result = {**record, "percentage": None, "verify": False, "ground_truth": [],
               "ocr_score_source": None, "ocr_evidence": {}, "ocr_errors": {}}
     label = record.get("label")
@@ -96,10 +117,10 @@ def verify_record(record, image_root, gemini_model, qwen_model=TOKEN_PLAN_QWEN_M
             # Keep the per-model error category without copying the provider payload.
             result["ocr_errors"][name] = type(error).__name__
 
-    collect(qwen_model, lambda: token_plan_vision(qwen_model, *image))
+    collect(qwen_model, lambda: token_plan_vision(qwen_model, *image, api_key=token_plan_key))
     if qwen_model not in sources or sources[qwen_model][0] * 100 < REVIEW_THRESHOLD * len(label):
-        collect(TOKEN_PLAN_DEEPSEEK, lambda: token_plan_vision(TOKEN_PLAN_DEEPSEEK, *image))
-        collect("gemini", lambda: gemini(*image, model=gemini_model))
+        collect(TOKEN_PLAN_DEEPSEEK, lambda: token_plan_vision(TOKEN_PLAN_DEEPSEEK, *image, api_key=token_plan_key))
+        collect("gemini", lambda: gemini(*image, model=gemini_model, api_key=gemini_key))
     if not sources:
         result["ocr_status"] = "ocr_failed"
         return result
@@ -134,9 +155,13 @@ def main():
     if not args.qwen_model.startswith("qwen"):
         parser.error("--qwen-model must be a Qwen model ID")
 
-    required_env("DASHSCOPE_TOKEN_PLAN_KEY")
+    secrets = read_local_secrets(Path(".streamlit/secrets.toml"))
+    token_plan_key = setting(secrets, "DASHSCOPE_TOKEN_PLAN_KEY")
+    if not token_plan_key:
+        parser.error("Set DASHSCOPE_TOKEN_PLAN_KEY in .streamlit/secrets.toml or the environment")
+    gemini_key = setting(secrets, "GEMINI_API_KEY")
     image_root = (args.image_root or args.manifest.parent).resolve()
-    gemini_model = os.environ.get("GEMINI_MODEL", "").strip() or "gemini-flash-latest"
+    gemini_model = setting(secrets, "GEMINI_MODEL") or "gemini-flash-latest"
     counts = Counter()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     partial = args.output.with_name(args.output.name + ".partial")
@@ -149,7 +174,8 @@ def main():
                     raise ValueError("Expected a JSON object")
             except ValueError as error:
                 raise ValueError(f"Line {line_number}: {error}") from None
-            verified = verify_record(record, image_root, gemini_model, args.qwen_model)
+            verified = verify_record(record, image_root, gemini_model, args.qwen_model,
+                                     token_plan_key=token_plan_key, gemini_key=gemini_key)
             output.write(json.dumps(verified, ensure_ascii=False) + "\n")
             counts[verified["ocr_status"]] += 1
         if not counts or (args.end is not None and sum(counts.values()) != args.end - args.start + 1):
