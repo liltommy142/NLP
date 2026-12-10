@@ -6,6 +6,8 @@ import json
 import math
 import os
 import re
+from functools import lru_cache
+from html import escape
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 from urllib.request import build_opener
@@ -14,6 +16,7 @@ from time import perf_counter
 from unicodedata import normalize
 
 import streamlit as st
+from opencc import OpenCC
 from PIL import Image, ImageDraw, ImageFont
 from streamlit.errors import StreamlitSecretNotFoundError
 
@@ -29,6 +32,7 @@ MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_PIXELS = 24_000_000
 OCR_MAX_IMAGE_EDGE = 1800
 DEMO_BOXES = [("天", [29, 74, 116, 157])]
+TRADITIONAL_TO_SIMPLIFIED = OpenCC("t2s")
 
 
 APP_CSS = """
@@ -43,6 +47,9 @@ APP_CSS = """
     .block-container { max-width: 1240px; padding-top: 3.75rem; }
     .yc1-preview { margin: 0; }
     .yc1-preview img { display: block; max-width: 100%; max-height: 70vh; margin-inline: auto; border-radius: .5rem; }
+    .yc1-caption-match { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .yc1-caption-match mark, .yc1-box-match { background: #d1fae5; color: #064e3b; border-radius: .2rem; padding: .08rem .18rem; }
+    .yc1-box-unmatched { background: #ffedd5; color: #7c2d12; border-radius: .2rem; padding: .08rem .18rem; }
     @media (max-width: 680px) {
         [class*="st-key-yc1_result_"] [data-testid="stHorizontalBlock"] { flex-wrap: wrap; }
         [class*="st-key-yc1_result_"] [data-testid="stColumn"] { flex: 1 1 100%; }
@@ -274,17 +281,27 @@ def box_reading_order(region):
     return -(xmin + xmax), ymin
 
 
+@lru_cache(maxsize=4096)
+def comparison_character(char):
+    canonical = TRADITIONAL_TO_SIMPLIFIED.convert(normalize("NFKC", char))
+    return canonical if len(canonical) == 1 else char
+
+
+def comparison_text(text):
+    return "".join(map(comparison_character, han(text)))
+
+
 def align_caption(boxes, caption, size, colophon=()):
     caption_text = han(caption)
     main_boxes = [
-        (normalize("NFKC", han(text)), box)
+        (comparison_text(text), box)
         for index, (text, box) in enumerate(boxes)
         if index not in colophon
     ]
-    _, aligned, _ = analyze(main_boxes, normalize("NFKC", caption_text), *size)
+    _, aligned, _ = analyze(main_boxes, comparison_text(caption_text), *size)
     return [
         {"text": caption_text[start:end], "bounding_box": aligned[start, end]["bounding_box"],
-         "text_source": "caption"}
+         "text_source": "caption", "caption_span": [start, end]}
         for start, end in sorted(aligned)
     ]
 
@@ -305,6 +322,10 @@ def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *,
         caption_to_align = clean_caption(excerpt)
 
     caption_regions = align_caption(boxes, caption_to_align, size, colophon) if boxes is not None and caption_to_align else []
+    if caption_regions and excerpt:
+        offset = han(result["caption_clean"]).index(han(caption_to_align))
+        for region in caption_regions:
+            region["caption_span"] = [offset + position for position in region["caption_span"]]
     colophon_regions = [
         {"text": cleaned, "bounding_box": box, "text_source": "ocr_colophon"}
         for index, (text, box) in enumerate(boxes or [])
@@ -313,10 +334,9 @@ def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *,
     ground_truth = sorted(caption_regions + colophon_regions, key=box_reading_order)
     caption_count = sum(len(region["text"]) for region in caption_regions)
     caption_total = len(han(result["caption_clean"]))
-    has_score = boxes is not None and caption_total > 0 and (
-        caption_to_align is not None or relevance == "irrelevant"
-    )
-    percentage = 100 * caption_count / caption_total if has_score else None
+    refine_total = sum(len(han(text)) for text, _ in boxes or [])
+    has_score = refine_total > 0 and (relevance is not None or not caption_total)
+    percentage = 100 * caption_count / refine_total if has_score else None
     label_source = None
     if caption_regions:
         label_source = "caption_and_ocr_colophon" if colophon_regions else "caption"
@@ -332,6 +352,7 @@ def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *,
         ground_truth=ground_truth,
         caption_characters_used=caption_count,
         caption_characters_total=caption_total,
+        refine_characters_total=refine_total,
         percentage=round(percentage, 4) if percentage is not None else None,
         verify=not demo and percentage is not None and percentage > REVIEW_THRESHOLD,
     )
@@ -342,13 +363,13 @@ def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *,
     return result
 
 
-def show_image(image, boxes, colophon=()):
+def show_image(image, boxes, matched_boxes=()):
     preview = image.copy()
     pen = ImageDraw.Draw(preview)
     thickness = max(2, round(max(image.size) / 320))
     font = ImageFont.load_default(size=max(12, 5 * thickness))
     for index, (_, (y1, x1, y2, x2)) in enumerate(boxes or []):
-        color = "#2563eb" if index in colophon else "#16a34a"
+        color = "#16a34a" if (y1, x1, y2, x2) in matched_boxes else "#ea580c"
         pen.rectangle((x1, y1, x2 - 1, y2 - 1), outline=color, width=thickness)
         pen.text((x1 + thickness, y1 + thickness), str(index + 1),
                  font=font, fill="white", stroke_width=max(1, thickness // 2), stroke_fill=color)
@@ -420,20 +441,69 @@ def show_batch_results(results):
         )
 
 
-def show_score(result, boxes, size, colophon=()):
-    percentage = result["percentage"]
+def comparison_preview(result, boxes, size, colophon=()):
+    pending = result["status"] == "caption_review_required" and boxes is not None
+    if pending:
+        return make_record(result["url"] or "", result["image"], result["caption"], "relevant",
+                           boxes, size, True, colophon=colophon)
+    return result
+
+
+def matched_box_labels(result):
+    return {
+        tuple(region["bounding_box"]): region["text"]
+        for region in result["ground_truth"] if region["text_source"] == "caption"
+    }
+
+
+def highlight_caption(caption, regions):
+    matched = {
+        index
+        for region in regions if region["text_source"] == "caption"
+        for index in range(*region["caption_span"])
+    }
+    parts = []
+    han_index = 0
+    marking = False
+    for char in caption:
+        selected = bool(han(char)) and han_index in matched
+        if selected != marking:
+            parts.append("<mark>" if selected else "</mark>")
+            marking = selected
+        parts.append(escape(char))
+        han_index += bool(han(char))
+    if marking:
+        parts.append("</mark>")
+    return "".join(parts)
+
+
+def show_comparison(result, preview, boxes):
+    percentage = preview["percentage"]
     score, verify = st.columns(2)
-    score.metric("Chữ caption vào nhãn cuối", "Chưa chốt" if percentage is None else f"{percentage:.2f}%")
+    score.metric("Similarity · dựa trên caption", "Chưa có điểm" if percentage is None else f"{percentage:.2f}%")
     verify.metric("verify", json.dumps(result["verify"]))
-    caption = result["caption_clean"]
-    if percentage is None and caption and boxes is not None and result["status"] == "caption_review_required":
-        proposed = align_caption(boxes, caption, size, colophon)
-        count = sum(len(region["text"]) for region in proposed)
-        st.caption(f"Ước tính trước khi duyệt: {count}/{len(han(caption))} chữ ({100 * count / len(han(caption)):.2f}%). Chọn Khớp ảnh để chốt.")
-    elif percentage is not None:
-        used = result["caption_characters_used"]
-        total = result["caption_characters_total"]
-        st.caption(f"{used}/{total} chữ Hán–Nôm trong caption gốc được đưa vào kết quả.")
+    if preview is not result:
+        st.caption("Tỷ lệ ước tính. Chọn Khớp ảnh để chốt kết quả.")
+    used = preview["caption_characters_used"]
+    total = preview["caption_characters_total"]
+    refine_total = preview["refine_characters_total"]
+    if refine_total:
+        st.caption(f"Similarity dùng {used}/{refine_total} chữ trong các khung. Caption có {used}/{total} chữ được dùng.")
+    if preview["caption_clean"]:
+        st.markdown("**Caption chuẩn hóa**")
+        highlighted = highlight_caption(preview["caption_clean"], preview["ground_truth"])
+        st.html(f'<div class="yc1-caption-match">{highlighted}</div>')
+    if boxes:
+        st.markdown("**Đối chiếu từng khung**")
+        labels = matched_box_labels(preview)
+        rows = []
+        for raw_text, box in boxes:
+            caption_text = labels.get(tuple(box))
+            style = "yc1-box-match" if caption_text else "yc1-box-unmatched"
+            text = escape(caption_text or raw_text)
+            rows.append(f'<li><span class="{style}">{text}</span></li>')
+        st.html(f'<ol>{"".join(rows)}</ol>')
+        st.caption("Xanh · chữ từ caption. Cam · khung chưa lấy chữ từ caption.")
     if result["status"] == "caption_alignment_required":
         st.warning("Chưa tìm được khung chữ chính khớp trọn với caption.")
     elif result["status"] == "caption_unavailable":
@@ -536,8 +606,6 @@ def review_result(item, slot):
                 help="Chọn số trên ảnh để dùng chữ OCR cho đúng khung lạc khoản.",
                 key=f"colophon:{slot}",
             )
-        with preview.container():
-            show_image(image, boxes if show_boxes else None, colophon)
         if item["data"]:
             st.download_button("Tải ảnh gốc", item["data"], file_name=item["name"], key=f"image:{slot}")
         if boxes:
@@ -545,6 +613,7 @@ def review_result(item, slot):
                 st.dataframe([{"Khung": number, **region}
                               for number, region in enumerate(region_records(boxes), 1)], hide_index=True)
     with right:
+        comparison_panel = st.empty()
         caption, relevance, excerpt = item.get("review", (item["caption"], None, ""))
         with st.form(f"review:{slot}", border=False, enter_to_submit=False):
             new_caption = st.text_area("Caption gốc", value=caption,
@@ -566,7 +635,9 @@ def review_result(item, slot):
 
         result = make_record(item["url"], item["name"], caption, relevance, boxes, image.size, demo,
                              excerpt, box_model=item["box_model"], colophon=colophon)
-        show_score(result, boxes, image.size, colophon)
+        comparison = comparison_preview(result, boxes, image.size, colophon)
+        with comparison_panel.container():
+            show_comparison(result, comparison, boxes)
         if result["ground_truth"]:
             st.markdown("**Nhãn cuối có tọa độ**")
             st.text("\n".join(region["text"] for region in result["ground_truth"]))
@@ -576,6 +647,8 @@ def review_result(item, slot):
                            mime="application/x-ndjson", key=f"jsonl:{slot}")
         with st.expander("Xem bản ghi JSONL"):
             st.json(result, expanded=False)
+    with preview.container():
+        show_image(image, boxes if show_boxes else None, matched_box_labels(comparison))
 
 
 def main():
@@ -613,14 +686,15 @@ def main():
             with activity.container(border=True):
                 result_heading(item)
                 if "image" in item:
-                    preview, details = st.columns([1, 1])
+                    record = make_record(item["url"], item["name"], item["caption"], None,
+                                         item["boxes"], item["image"].size, demo,
+                                         box_model=item["box_model"])
+                    comparison = comparison_preview(record, item["boxes"], item["image"].size)
+                    preview, details = st.columns(2)
                     with preview:
-                        show_image(item["image"], item["boxes"])
+                        show_image(item["image"], item["boxes"], matched_box_labels(comparison))
                     with details:
-                        record = make_record(item["url"], item["name"], item["caption"], None,
-                                             item["boxes"], item["image"].size, demo,
-                                             box_model=item["box_model"])
-                        show_score(record, item["boxes"], item["image"].size)
+                        show_comparison(record, comparison, item["boxes"])
         st.rerun()
 
     items = st.session_state.get("yc1_items", [])
