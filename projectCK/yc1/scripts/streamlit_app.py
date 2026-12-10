@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+from collections import defaultdict
 from functools import lru_cache
 from html import escape
 from html.parser import HTMLParser
@@ -34,6 +35,7 @@ MAX_IMAGE_PIXELS = 24_000_000
 OCR_MAX_IMAGE_EDGE = 1800
 DEMO_BOXES = [("天", [29, 74, 116, 157])]
 TRADITIONAL_TO_SIMPLIFIED = OpenCC("t2s")
+MARKED_TITLE = re.compile(r"《([^《》/／]+)(?:[/／][^《》]*)?》")
 
 
 APP_CSS = """
@@ -343,17 +345,70 @@ def suggest_caption_lines(caption, aligned, matches):
         aligned[line] = {"bounding_box": box, "caption_alignment": "suggested_line"}
 
 
-def align_caption(boxes, caption, size, colophon=(), *, offset=0):
+def marked_title_spans(text, clean):
+    cleaned = han(clean(text))
+    for match in MARKED_TITLE.finditer(text):
+        title = han(match[1])
+        if len(title) < 2:
+            continue
+        start = len(han(clean(text[:match.start(1)])))
+        end = start + len(title)
+        if cleaned[start:end] == title:
+            yield comparison_text(title), [start, end]
+
+
+def match_reordered_titles(boxes, raw_caption, aligned, matches):
+    # Title and byline can appear in opposite orders on the image and in the caption.
+    caption_titles = defaultdict(list)
+    for title, span in marked_title_spans(raw_caption, clean_caption):
+        caption_titles[title].append(span)
+
+    ocr_titles = defaultdict(list)
+    for text, box in boxes:
+        for title, span in marked_title_spans(text, han):
+            ocr_titles[title].append((box, len(han(text)), span))
+
+    by_box = {tuple(match["bounding_box"]): match for match in matches}
+    used_caption = {i for match in matches for span in match["spans"]
+                    for i in range(*span["caption_span"])}
+    for title, occurrences in ocr_titles.items():
+        if len(occurrences) != 1 or len(caption_titles.get(title, ())) != 1:
+            continue
+        caption_span = caption_titles[title][0]
+        box, ocr_characters, ocr_span = occurrences[0]
+        match = by_box.get(tuple(box))
+        span_chars = range(*caption_span)
+        if used_caption.intersection(span_chars) or (
+            match and any(ocr_span[0] < end and start < ocr_span[1]
+                          for start, end in (span["ocr_span"] for span in match["spans"]))
+        ):
+            continue
+        if match is None:
+            match = {"bounding_box": box, "spans": [], "ocr_characters": ocr_characters}
+            matches.append(match)
+            by_box[tuple(box)] = match
+        match["spans"].append({"caption_span": caption_span, "ocr_span": ocr_span})
+        match["spans"].sort(key=lambda span: span["ocr_span"][0])
+        used_caption.update(span_chars)
+        if ocr_span == [0, ocr_characters]:
+            aligned[tuple(caption_span)] = {"bounding_box": box}
+
+
+def align_caption(boxes, caption, size, colophon=(), *, offset=0, raw_caption=None):
     caption_text = han(caption)
-    main_boxes = [
-        (comparison_text(text), box)
+    main_boxes = pixel_boxes([
+        (text, box)
         for index, (text, box) in enumerate(boxes)
-        if index not in colophon
-    ]
-    _, aligned, _, matches = analyze_regions(main_boxes, comparison_text(caption_text), *size)
+        if index not in colophon and han(text)
+    ], size)
+    _, aligned, _, matches = analyze_regions(
+        [(comparison_text(text), box) for text, box in main_boxes], comparison_text(caption_text), *size,
+    )
     suggest_caption_lines(caption, aligned, matches)
     # One shared character in a longer unrelated box is weak evidence.
     matches = [match for match in matches if match["ocr_characters"] == 1 or matched_character_count([match]) > 1]
+    if raw_caption and "《" in raw_caption:
+        match_reordered_titles(main_boxes, raw_caption, aligned, matches)
     regions = [
         {"text": caption_text[start:end], "bounding_box": item["bounding_box"],
          "text_source": "caption", "caption_span": [start + offset, end + offset],
@@ -383,15 +438,19 @@ def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *,
         "caption_relevance": relevance,
     }, None)
     caption_to_align = result["label"]
+    raw_caption = caption
     offset = 0
     if caption_to_align and excerpt:
         result["caption_excerpt"] = excerpt
         caption_to_align = clean_caption(excerpt)
+        raw_caption = excerpt
         offset = han(result["caption_clean"]).index(han(caption_to_align))
 
     caption_regions, matches = [], []
     if boxes and caption_to_align:
-        caption_regions, matches = align_caption(boxes, caption_to_align, size, colophon, offset=offset)
+        caption_regions, matches = align_caption(
+            boxes, caption_to_align, size, colophon, offset=offset, raw_caption=raw_caption,
+        )
     colophon_regions = [
         {"text": cleaned, "bounding_box": box, "text_source": "ocr_colophon"}
         for index, (text, box) in enumerate(boxes or [])
@@ -674,7 +733,9 @@ def show_annotation_records(item, result, base, slot, next_index):
     with machine_col.container(border=True):
         st.markdown("**Máy tự tạo · Xem trước**")
         st.caption("Tự căn caption ban đầu vào các khung OCR. Bản xem trước chưa qua duyệt.")
-        automatic, _ = align_caption(boxes or [], clean_caption(item["caption"]), item["image"].size)
+        automatic, _ = align_caption(
+            boxes or [], clean_caption(item["caption"]), item["image"].size, raw_caption=item["caption"],
+        )
         if automatic:
             show_regions(automatic)
         elif boxes is None:
