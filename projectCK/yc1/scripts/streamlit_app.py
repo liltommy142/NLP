@@ -21,7 +21,7 @@ from PIL import Image, ImageDraw, ImageFont
 from streamlit.errors import StreamlitSecretNotFoundError
 
 from yc1_clean_labels import clean_caption, stage
-from yc1_verify_jsonl import ordered_record, serialize_records, verify_image
+from yc1_verify_jsonl import label_from_caption, ordered_record, serialize_records, verify_image
 from yc1_ocr import (
     REVIEW_THRESHOLD, TOKEN_PLAN_QWEN_MAX, NoRedirect,
     analyze, han, token_plan_vision,
@@ -758,7 +758,7 @@ def upload_name(path):
     return path.replace("\\", "/").rsplit("/", 1)[-1].casefold() if isinstance(path, str) else ""
 
 
-def verify_uploads(manifest, uploads, qwen_model, token_key, gemini_model, gemini_key):
+def verify_uploads(manifest, uploads, qwen_model, token_key, gemini_model, gemini_key, *, caption_first=False):
     records = manifest_records(manifest.getvalue())
     images = {upload_name(upload.name): upload for upload in uploads}
     if len(images) != len(uploads):
@@ -773,16 +773,17 @@ def verify_uploads(manifest, uploads, qwen_model, token_key, gemini_model, gemin
 
     results = []
     progress = st.progress(0, text="Đang xác minh nhãn…")
+    process = label_from_caption if caption_first else verify_image
     for index, record in enumerate(records, 1):
-        results.append(verify_image(record, load_uploaded_image, gemini_model, qwen_model,
-                                    token_plan_key=token_key, gemini_key=gemini_key))
+        results.append(process(record, load_uploaded_image, gemini_model, qwen_model,
+                               token_plan_key=token_key, gemini_key=gemini_key))
         progress.progress(index / len(records), text=f"Đã xử lý {index}/{len(records)} bản ghi")
     return results
 
 
 def jsonl_workspace(qwen_model, token_key):
     st.subheader("Xác minh nhãn JSONL")
-    st.caption("Tải tệp JSONL có trường image và label, rồi tải các ảnh có cùng tên tệp với trường image.")
+    st.caption("Tải tệp JSONL có image và caption hoặc label, cùng các ảnh tương ứng.")
     gemini_model = server_setting("GEMINI_MODEL") or "gemini-2.5-flash"
     gemini_key = server_setting("GEMINI_API_KEY")
     if not token_key:
@@ -790,6 +791,7 @@ def jsonl_workspace(qwen_model, token_key):
     elif not gemini_key:
         st.info("Qwen và DeepSeek đã sẵn sàng. Thêm GEMINI_API_KEY trong Secrets để dùng Gemini.")
     with st.form("jsonl_verification", enter_to_submit=False):
+        mode = st.radio("Cách xử lý", ["Tạo nhãn ưu tiên caption", "Xác minh nhãn có sẵn"], horizontal=True)
         manifest = st.file_uploader("Tệp nhãn JSONL", type=["jsonl"], max_upload_size=1)
         images = st.file_uploader("Ảnh tương ứng", type=["jpg", "jpeg", "png", "webp"],
                                   accept_multiple_files=True, max_upload_size=MAX_IMAGE_BYTES // (1024 * 1024))
@@ -800,8 +802,10 @@ def jsonl_workspace(qwen_model, token_key):
             st.error("Tải tệp JSONL và ít nhất một ảnh để bắt đầu.")
         else:
             try:
-                st.session_state["verified_jsonl"] = verify_uploads(manifest, images, qwen_model, token_key,
-                                                                   gemini_model, gemini_key)
+                st.session_state["verified_jsonl"] = verify_uploads(
+                    manifest, images, qwen_model, token_key, gemini_model, gemini_key,
+                    caption_first=mode == "Tạo nhãn ưu tiên caption",
+                )
             except UnicodeDecodeError:
                 st.error("Tệp JSONL phải dùng mã hóa UTF-8.")
             except ValueError as error:
@@ -810,7 +814,8 @@ def jsonl_workspace(qwen_model, token_key):
     if results:
         st.dataframe([{
             "Ảnh": row.get("image"), "percentage": row["percentage"], "verify": row["verify"],
-            "Khung ground_truth": len(row["ground_truth"]), "Trạng thái": row["ocr_status"],
+            "Nguồn nhãn": row.get("label_source"), "Trạng thái": row.get("status", row["ocr_status"]),
+            "Khung ground_truth": len(row["ground_truth"]), "Trạng thái OCR": row["ocr_status"],
             "API có kết quả": ", ".join(row["ocr_evidence"]), "API lỗi": ", ".join(row["ocr_errors"]),
         } for row in results], hide_index=True)
         output = serialize_records(results)

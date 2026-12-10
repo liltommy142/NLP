@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from yc1_clean_labels import overlap
+from yc1_clean_labels import clean_caption, consensus, overlap
 from yc1_ocr import (
     GeminiResponseError,
     REVIEW_THRESHOLD,
@@ -111,7 +111,7 @@ def verify_record(record, image_root, gemini_model, qwen_model=TOKEN_PLAN_QWEN_M
 
 
 def verify_image(record, load_image, gemini_model, qwen_model=TOKEN_PLAN_QWEN_MAX, *,
-                 token_plan_key=None, gemini_key=None):
+                 token_plan_key=None, gemini_key=None, check_low_score=True):
     result = {**record, "percentage": None, "verify": False, "ground_truth": [],
               "ocr_score_source": None, "ocr_evidence": {}, "ocr_errors": {}}
     label = record.get("label")
@@ -124,22 +124,9 @@ def verify_image(record, load_image, gemini_model, qwen_model=TOKEN_PLAN_QWEN_MA
     except (OSError, ValueError, Image.DecompressionBombError):
         result["ocr_status"] = "image_unavailable"
         return result
-    width, height = image[2:]
-    sources = {}
-
-    def collect(name, recognize):
-        try:
-            sources[name] = analyze(recognize(), label, width, height)
-        except GeminiResponseError as error:
-            result["ocr_errors"][name] = str(error)
-        except (RuntimeError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError) as error:
-            # Keep the per-model error category without copying the provider payload.
-            result["ocr_errors"][name] = type(error).__name__
-
-    collect(qwen_model, lambda: token_plan_vision(qwen_model, *image, api_key=token_plan_key))
-    if qwen_model not in sources or sources[qwen_model][0] * 100 < REVIEW_THRESHOLD * len(label):
-        collect(TOKEN_PLAN_DEEPSEEK, lambda: token_plan_vision(TOKEN_PLAN_DEEPSEEK, *image, api_key=token_plan_key))
-        collect("gemini", lambda: gemini(*image, model=gemini_model, api_key=gemini_key))
+    sources = scan_ocr(image, label, result["ocr_errors"], gemini_model, qwen_model,
+                       token_plan_key=token_plan_key, gemini_key=gemini_key,
+                       check_low_score=check_low_score)
     if not sources:
         result["ocr_status"] = "ocr_failed"
         return result
@@ -158,6 +145,74 @@ def verify_image(record, load_image, gemini_model, qwen_model=TOKEN_PLAN_QWEN_MA
     return result
 
 
+def scan_ocr(image, label, errors, gemini_model, qwen_model, *, token_plan_key, gemini_key,
+             check_low_score):
+    width, height = image[2:]
+    sources = {}
+
+    def collect(name, recognize):
+        try:
+            sources[name] = analyze(recognize(), label, width, height)
+        except GeminiResponseError as error:
+            errors[name] = str(error)
+        except (RuntimeError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError) as error:
+            # Keep the per-model error category without copying the provider payload.
+            errors[name] = type(error).__name__
+
+    collect(qwen_model, lambda: token_plan_vision(qwen_model, *image, api_key=token_plan_key))
+    if not label or (check_low_score and (
+        qwen_model not in sources or sources[qwen_model][0] * 100 < REVIEW_THRESHOLD * len(label)
+    )):
+        collect(TOKEN_PLAN_DEEPSEEK, lambda: token_plan_vision(TOKEN_PLAN_DEEPSEEK, *image, api_key=token_plan_key))
+        collect("gemini", lambda: gemini(*image, model=gemini_model, api_key=gemini_key))
+    return sources
+
+
+def label_from_caption(record, load_image, gemini_model, qwen_model=TOKEN_PLAN_QWEN_MAX, *,
+                       token_plan_key=None, gemini_key=None, caption_only=False):
+    """Keep usable captions as labels; use OCR consensus only for unavailable captions."""
+    caption = record.get("caption", record.get("label"))
+    if "caption" not in record and record.get("label_source") == "ocr_consensus":
+        caption = None
+    if caption is not None and not isinstance(caption, str):
+        raise ValueError("Caption must be a string or null")
+    clean = clean_caption(caption or "")
+    caption_label = clean if record.get("caption_relevance") != "irrelevant" else ""
+    result = {**record, "caption": caption, "caption_clean": clean, "label": caption_label or None,
+              "label_source": "caption" if caption_label else None, "percentage": None,
+              "verify": False, "ground_truth": [], "ocr_score_source": None,
+              "ocr_evidence": {}, "ocr_errors": {}, "ocr_status": "not_run",
+              "status": "caption_ready" if caption_label else "ocr_required"}
+    if caption_only:
+        return result
+
+    if caption_label:
+        reference = verify_image(result, load_image, gemini_model, qwen_model,
+                                 token_plan_key=token_plan_key, gemini_key=gemini_key,
+                                 check_low_score=False)
+        if reference["ocr_status"] == "review_required":
+            reference["status"] = "caption_review_required"
+        return reference
+
+    try:
+        image = load_image(record.get("image"))
+    except (OSError, ValueError, Image.DecompressionBombError):
+        result["ocr_status"] = "image_unavailable"
+        return result
+    sources = scan_ocr(image, "", result["ocr_errors"], gemini_model, qwen_model,
+                       token_plan_key=token_plan_key, gemini_key=gemini_key, check_low_score=False)
+    evidence = {name: sources[name][2] for name in (qwen_model, "gemini", TOKEN_PLAN_DEEPSEEK)
+                if name in sources}
+    regions = sorted(consensus(evidence), key=lambda entry: (
+        -(entry["bounding_box"][1] + entry["bounding_box"][3]), entry["bounding_box"][0],
+    ))
+    result.update(ocr_evidence=evidence, ocr_status="ocr_insufficient" if len(evidence) < 2 else "ocr_disagreement")
+    if regions:
+        result.update(label="\n".join(region["text"] for region in regions), label_source="ocr_consensus",
+                      ground_truth=regions, status="ocr_review_required", ocr_status="ocr_consensus")
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path, help="JSONL with label and image in each row")
@@ -166,6 +221,8 @@ def main():
     parser.add_argument("--start", type=int, default=1, help="First input line, starting at 1")
     parser.add_argument("--end", type=int, help="Last input line, inclusive")
     parser.add_argument("--qwen-model", default=TOKEN_PLAN_QWEN_MAX, help="Qwen model on Alibaba Token Plan")
+    parser.add_argument("--caption-first", action="store_true", help="Create clean labels from captions first")
+    parser.add_argument("--caption-only", action="store_true", help="Clean captions and queue OCR without API calls")
     args = parser.parse_args()
     if args.start < 1 or (args.end is not None and args.end < args.start):
         parser.error("Expected a valid inclusive 1-based line range")
@@ -173,17 +230,23 @@ def main():
         parser.error("Output already exists. Choose a new output path.")
     if not args.qwen_model.startswith("qwen"):
         parser.error("--qwen-model must be a Qwen model ID")
+    if args.caption_only and not args.caption_first:
+        parser.error("--caption-only requires --caption-first")
 
-    secrets = read_local_secrets(Path(".streamlit/secrets.toml"))
-    token_plan_key = setting(secrets, "DASHSCOPE_TOKEN_PLAN_KEY")
-    if not token_plan_key:
+    secrets = {} if args.caption_only else read_local_secrets(Path(".streamlit/secrets.toml"))
+    token_plan_key = None if args.caption_only else setting(secrets, "DASHSCOPE_TOKEN_PLAN_KEY")
+    if not token_plan_key and not args.caption_only:
         parser.error("Set DASHSCOPE_TOKEN_PLAN_KEY in .streamlit/secrets.toml or the environment")
-    gemini_key = setting(secrets, "GEMINI_API_KEY")
+    gemini_key = None if args.caption_only else setting(secrets, "GEMINI_API_KEY")
     image_root = (args.image_root or args.manifest.parent).resolve()
     gemini_model = setting(secrets, "GEMINI_MODEL") or "gemini-flash-latest"
     counts = Counter()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     partial = args.output.with_name(args.output.name + ".partial")
+
+    def load_image(filename):
+        return read_image(image_root, filename)
+
     with args.manifest.open(encoding="utf-8-sig") as manifest, partial.open("x", encoding="utf-8") as output:
         rows = islice(manifest, args.start - 1, args.end)
         for line_number, line in enumerate(rows, args.start):
@@ -193,10 +256,16 @@ def main():
                     raise ValueError("Expected a JSON object")
             except ValueError as error:
                 raise ValueError(f"Line {line_number}: {error}") from None
-            verified = verify_record(record, image_root, gemini_model, args.qwen_model,
-                                     token_plan_key=token_plan_key, gemini_key=gemini_key)
+            if args.caption_first:
+                record.setdefault("source_line", line_number)
+                verified = label_from_caption(record, load_image, gemini_model, args.qwen_model,
+                                              token_plan_key=token_plan_key, gemini_key=gemini_key,
+                                              caption_only=args.caption_only)
+            else:
+                verified = verify_image(record, load_image, gemini_model, args.qwen_model,
+                                        token_plan_key=token_plan_key, gemini_key=gemini_key)
             output.write(serialize_records([verified]))
-            counts[verified["ocr_status"]] += 1
+            counts[verified["status" if args.caption_first else "ocr_status"]] += 1
         if not counts or (args.end is not None and sum(counts.values()) != args.end - args.start + 1):
             raise ValueError("Input ended before the requested final line")
     os.link(partial, args.output)

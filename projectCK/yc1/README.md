@@ -37,6 +37,10 @@ Trên Streamlit, mở tab **Xác minh JSONL**, tải tệp `.jsonl` và các ả
 
 Để Gemini hoạt động trên Streamlit Community Cloud, thêm `GEMINI_API_KEY` trong **Settings → Secrets** của app. Tab xác minh dùng `gemini-2.5-flash` mặc định, hoặc model chỉ định bằng `GEMINI_MODEL`. `DASHSCOPE_TOKEN_PLAN_KEY` dùng chung cho Qwen và DeepSeek.
 
+Chọn **Tạo nhãn ưu tiên caption** để giữ caption đã lọc chữ Hán–Nôm làm `label`. Nếu dữ liệu gốc lưu caption trong `label`, app dùng trường đó khi `caption` vắng mặt. Qwen dùng để đối chiếu và ghi khung vào `ground_truth`. Điểm thấp đưa bản ghi vào diện cần duyệt, vẫn giữ nhãn caption. Khi caption rỗng, không có chữ Hán–Nôm hoặc đã được xác nhận `caption_relevance: "irrelevant"`, hệ thống dùng OCR thay thế dựa trên vùng có ít nhất hai API đồng thuận về chữ và vị trí. Ảnh hoặc bằng chứng thiếu sẽ giữ bản ghi trong hàng chờ.
+
+Với dữ liệu lớn, dùng `--caption-first --caption-only` ở lượt đầu để chuẩn hóa caption và đánh dấu `ocr_required` cho các bản ghi cần OCR. Lượt này không gọi API và chạy được khi chưa có ảnh. Để thử OCR trên một lô có đủ ảnh, dùng `--caption-first` cùng phạm vi `--start` và `--end`. Có thể đưa các dòng `ocr_required` vào một tệp riêng rồi chạy `--caption-first` để bổ sung nhãn OCR.
+
 Mỗi dòng đầu vào cần có `label` và `image`. Đặt ảnh cạnh tệp JSONL theo đường dẫn tương đối trong `image`, ví dụ `/images/mau.jpg`. Dùng `--image-root` nếu ảnh nằm dưới thư mục khác.
 
 Để thử local, tạo `.streamlit/secrets.toml` ở thư mục đang đứng khi chạy lệnh. Ví dụ dưới đây chạy từ gốc repo, nên tệp cấu hình nằm ở `.streamlit/secrets.toml` tại gốc repo. Nếu cùng biến đã được đặt trong môi trường, script ưu tiên giá trị ở môi trường.
