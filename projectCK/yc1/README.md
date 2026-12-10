@@ -31,6 +31,20 @@ Trong từng bài, chọn **Khớp ảnh** sau khi đối chiếu caption với 
 
 `percentage` (Similarity) bằng số chữ Hán–Nôm lấy từ caption chia cho tổng số chữ Hán–Nôm của các khung được OCR, kể cả khung chưa khớp hoặc lạc khoản. Ví dụ 12 chữ khớp trên 12 chữ ở các khung là 100%, dù caption gốc có 134 chữ. JSONL ghi `caption_characters_used`, `caption_characters_total` và `refine_characters_total`. Trên ảnh thật, `verify` là `true` khi tỷ lệ đã chốt trên 90%. App tô xanh chữ lấy từ caption và đánh dấu cam những khung còn lại. Khi đối chiếu giản thể và phồn thể, app vẫn giữ chữ gốc của caption trong nhãn.
 
+## Xác minh nhãn trong tệp JSONL
+
+Mỗi dòng đầu vào cần có `label` và `image`. Đặt ảnh cạnh tệp JSONL theo đường dẫn tương đối trong `image`, ví dụ `/images/mau.jpg`. Dùng `--image-root` nếu ảnh nằm dưới thư mục khác. Cấu hình `DASHSCOPE_TOKEN_PLAN_KEY` và `GEMINI_API_KEY` trong môi trường chạy lệnh. Gemini dùng `gemini-flash-latest` mặc định, hoặc model trong `GEMINI_MODEL`.
+
+```sh
+python projectCK/yc1/scripts/yc1_verify_jsonl.py projectCK/yc1/input/valid.jsonl --start 99999 --end 99999 --output projectCK/yc1/output/99999_verified.jsonl
+```
+
+Bỏ `--start` và `--end` để xử lý toàn bộ tệp. Mỗi lượt dùng một đường dẫn đầu ra mới. Chương trình giữ nguyên `label` gốc và chỉ dùng chữ Hán–Nôm khi đối chiếu. Với lệnh này, `percentage` là số chữ của nhãn khớp theo thứ tự đọc chia cho tổng số chữ Hán–Nôm trong `label`. `verify` chỉ là `true` khi tỷ lệ trên 90%. Điểm đúng 90% giữ `verify: false`.
+
+Lượt đầu dùng `qwen3.8-max` trên Token Plan. Dùng `--qwen-model` để chọn model Qwen khác trong gói. Khi tỷ lệ Qwen dưới 90%, chương trình gọi DeepSeek Token Plan và Gemini để bổ sung `ground_truth`, giữ nguyên tỷ lệ Qwen để đánh dấu bản ghi cần duyệt. Nếu Qwen lỗi, chương trình vẫn thử hai API còn lại và ghi nguồn tính điểm trong `ocr_score_source`. Lỗi từng API được ghi trong `ocr_errors`. Nếu cả ba API đều lỗi, ảnh thiếu hoặc nhãn thiếu chữ Hán–Nôm, tỷ lệ là `null`.
+
+Mỗi vùng `ground_truth` chứa chữ cắt từ `label`, tọa độ pixel `bounding_box: [ymin, xmin, ymax, xmax]` trên ảnh gốc và `ocr_sources` để đối chiếu. Chương trình ưu tiên vùng được nhiều model xác nhận rồi bổ sung các đoạn nhãn còn thiếu. Nếu chỉ một phần chữ của khung khớp, chương trình để vùng đó cho người duyệt vì kết quả OCR chưa cung cấp tọa độ riêng cho từng chữ.
+
 ## Xử lý danh sách bài viết
 
 Chọn **Link Facebook**. Dán link bài nhóm Facebook, tải tệp TXT mã hóa UTF-8, hoặc chọn **Thêm 11 bài của thầy**. Mỗi lượt nhận tối đa 25 bài. Link dạng `/groups/<id>/posts/<id>` hoặc `/groups/<id>/permalink/<id>` được chuẩn hóa và loại trùng trước khi chạy.

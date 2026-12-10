@@ -1,0 +1,166 @@
+"""Verify labels in a JSONL file with Qwen and enrich low scores with more OCR."""
+
+import argparse
+import base64
+import json
+import os
+from collections import Counter
+from io import BytesIO
+from itertools import islice
+from pathlib import Path
+
+from PIL import Image
+
+from yc1_clean_labels import overlap
+from yc1_ocr import (
+    REVIEW_THRESHOLD,
+    TOKEN_PLAN_DEEPSEEK,
+    TOKEN_PLAN_QWEN_MAX,
+    analyze,
+    gemini,
+    han,
+    required_env,
+    token_plan_vision,
+)
+
+
+def read_image(base, filename):
+    if not isinstance(filename, str) or not filename.strip():
+        raise ValueError("Missing image path")
+    # The dataset stores paths like /images/example.jpg relative to the manifest.
+    path = (base / filename.lstrip("/")).resolve()
+    if not path.is_relative_to(base):
+        raise ValueError("Image must be inside the configured image directory")
+    with Image.open(path) as image:
+        mime = Image.MIME.get(image.format)
+        width, height = image.size
+        if mime not in {"image/jpeg", "image/png", "image/webp"}:
+            buffer = BytesIO()
+            image.convert("RGB").save(buffer, format="PNG")
+            return base64.b64encode(buffer.getvalue()).decode("ascii"), "image/png", width, height
+    return base64.b64encode(path.read_bytes()).decode("ascii"), mime, width, height
+
+
+def merged_ground_truth(sources, label):
+    """Prefer boxes corroborated by another model, then fill disjoint label spans."""
+    candidates = [
+        (name, matched, span, item)
+        for name, (matched, aligned, _) in sources.items()
+        for span, item in aligned.items()
+    ]
+    by_span = {}
+    for name, _, span, item in candidates:
+        by_span.setdefault(span, []).append((name, item["bounding_box"]))
+
+    def supporters(name, span, box):
+        return [other for other, other_box in by_span[span]
+                if other != name and overlap(box, other_box) >= 0.5]
+
+    def rank(candidate):
+        name, matched, span, item = candidate
+        return len(supporters(name, span, item["bounding_box"])), matched, span[1] - span[0]
+
+    merged = {}
+    for name, _, (start, end), item in sorted(candidates, key=rank, reverse=True):
+        box = item["bounding_box"]
+        if any((start < until and previous < end) or overlap(box, other["bounding_box"]) >= 0.5
+               for (previous, until), other in merged.items()):
+            continue
+        merged[start, end] = {
+            "text": label[start:end], "bounding_box": box,
+            "ocr_sources": [name, *supporters(name, (start, end), box)],
+        }
+    return [merged[span] for span in sorted(merged)]
+
+
+def verify_record(record, image_root, gemini_model, qwen_model=TOKEN_PLAN_QWEN_MAX):
+    result = {**record, "percentage": None, "verify": False, "ground_truth": [],
+              "ocr_score_source": None, "ocr_evidence": {}, "ocr_errors": {}}
+    label = record.get("label")
+    label = han(label) if isinstance(label, str) else ""
+    if not label:
+        result["ocr_status"] = "no_han_label"
+        return result
+    try:
+        image = read_image(image_root, record.get("image"))
+    except (OSError, ValueError, Image.DecompressionBombError):
+        result["ocr_status"] = "image_unavailable"
+        return result
+    width, height = image[2:]
+    sources = {}
+
+    def collect(name, recognize):
+        try:
+            sources[name] = analyze(recognize(), label, width, height)
+        except (RuntimeError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError) as error:
+            # Keep the per-model error category without copying the provider payload.
+            result["ocr_errors"][name] = type(error).__name__
+
+    collect(qwen_model, lambda: token_plan_vision(qwen_model, *image))
+    if qwen_model not in sources or sources[qwen_model][0] * 100 < REVIEW_THRESHOLD * len(label):
+        collect(TOKEN_PLAN_DEEPSEEK, lambda: token_plan_vision(TOKEN_PLAN_DEEPSEEK, *image))
+        collect("gemini", lambda: gemini(*image, model=gemini_model))
+    if not sources:
+        result["ocr_status"] = "ocr_failed"
+        return result
+
+    score_source = qwen_model if qwen_model in sources else max(sources, key=lambda name: sources[name][0])
+    matched = sources[score_source][0]
+    verified = 100 * matched > REVIEW_THRESHOLD * len(label)
+    result.update(
+        percentage=round(100 * matched / len(label), 4),
+        verify=verified,
+        ground_truth=merged_ground_truth(sources, label),
+        ocr_status="verified" if verified else "review_required",
+        ocr_score_source=score_source,
+        ocr_evidence={name: evidence[2] for name, evidence in sources.items()},
+    )
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("manifest", type=Path, help="JSONL with label and image in each row")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--image-root", type=Path, help="Base directory for image paths")
+    parser.add_argument("--start", type=int, default=1, help="First input line, starting at 1")
+    parser.add_argument("--end", type=int, help="Last input line, inclusive")
+    parser.add_argument("--qwen-model", default=TOKEN_PLAN_QWEN_MAX, help="Qwen model on Alibaba Token Plan")
+    args = parser.parse_args()
+    if args.start < 1 or (args.end is not None and args.end < args.start):
+        parser.error("Expected a valid inclusive 1-based line range")
+    if args.output.exists():
+        parser.error("Output already exists. Choose a new output path.")
+    if not args.qwen_model.startswith("qwen"):
+        parser.error("--qwen-model must be a Qwen model ID")
+
+    required_env("DASHSCOPE_TOKEN_PLAN_KEY")
+    image_root = (args.image_root or args.manifest.parent).resolve()
+    gemini_model = os.environ.get("GEMINI_MODEL", "").strip() or "gemini-flash-latest"
+    counts = Counter()
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    partial = args.output.with_name(args.output.name + ".partial")
+    with args.manifest.open(encoding="utf-8-sig") as manifest, partial.open("x", encoding="utf-8") as output:
+        rows = islice(manifest, args.start - 1, args.end)
+        for line_number, line in enumerate(rows, args.start):
+            try:
+                record = json.loads(line)
+                if not isinstance(record, dict):
+                    raise ValueError("Expected a JSON object")
+            except ValueError as error:
+                raise ValueError(f"Line {line_number}: {error}") from None
+            verified = verify_record(record, image_root, gemini_model, args.qwen_model)
+            output.write(json.dumps(verified, ensure_ascii=False) + "\n")
+            counts[verified["ocr_status"]] += 1
+        if not counts or (args.end is not None and sum(counts.values()) != args.end - args.start + 1):
+            raise ValueError("Input ended before the requested final line")
+    os.link(partial, args.output)
+    partial.unlink()
+    print(f"{args.output}: {dict(counts)}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError) as error:
+        raise SystemExit(str(error)) from None
