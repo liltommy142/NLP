@@ -27,6 +27,8 @@ Mở [Streamlit trên máy](http://localhost:8501). Chọn **Mẫu minh họa** 
 
 Trong từng bài, chọn **Khớp ảnh** sau khi đối chiếu caption với ảnh. Nếu cần, nhập đoạn khớp vào ô **Đoạn caption khớp ảnh**. Khung chính chỉ có nhãn khi căn khớp được với chữ trong caption. Dùng số trên ảnh để chọn **Khung lạc khoản** nếu cần giữ chữ Qwen nhận ra ở những vùng đó.
 
+Nếu các chữ khớp của một khung xác định được một dòng caption đủ rõ, app đề xuất nguyên văn dòng caption cho khung, kể cả các chữ Qwen đọc khác. Các dòng như vậy có ghi **Caption đề xuất** để người duyệt kiểm tra. Similarity vẫn đo số chữ thật sự khớp khi đối chiếu. Chữ Qwen đọc nằm riêng trong mục **OCR gốc và tọa độ từng khung**.
+
 Trong **Bản người duyệt**, sửa cột **Chữ đã duyệt** theo số khung, chọn đánh giá, rồi bấm **Lưu đánh giá** hoặc **Lưu & sang bài sau**. Để trống một ô để bỏ nhãn của khung. Các sửa đổi và ghi chú được giữ trong phiên, xuất cùng JSONL và ghi nguồn `human_review` cho phần chữ sửa tay. Bản xem trước tự động giữ nguyên để đối chiếu.
 
 `label` ghép chữ của các vùng đã chốt trong `ground_truth`. Mỗi vùng chứa `text_source` bằng `caption` hoặc `ocr_colophon` và tọa độ pixel theo thứ tự `[ymin, xmin, ymax, xmax]` trên ảnh gốc. Xem `detected_boxes` để đối chiếu OCR thô.

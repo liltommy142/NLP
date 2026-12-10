@@ -313,6 +313,36 @@ def comparison_text(text):
     return "".join(map(comparison_character, han(text)))
 
 
+def suggest_caption_lines(caption, aligned, matches):
+    line_ranges = []
+    offset = 0
+    for line in caption.splitlines():
+        end = offset + len(han(line))
+        if end > offset:
+            line_ranges.append((offset, end))
+        offset = end
+
+    exact_boxes = {tuple(item["bounding_box"]) for item in aligned.values()}
+    for match in matches:
+        box = match["bounding_box"]
+        if tuple(box) in exact_boxes:
+            continue
+        spans = [span["caption_span"] for span in match["spans"]]
+        line = next(((start, end) for start, end in line_ranges
+                     if start <= spans[0][0] and spans[-1][1] <= end), None)
+        if line is None:
+            continue
+        start, end = line
+        matched = matched_character_count([match])
+        if matched < 4 or 4 * matched < 3 * max(end - start, match["ocr_characters"]):
+            continue
+        # Leave a line for review when its matched characters span multiple boxes.
+        if any(start < span["caption_span"][1] and span["caption_span"][0] < end
+               for other in matches if other is not match for span in other["spans"]):
+            continue
+        aligned[line] = {"bounding_box": box, "caption_alignment": "suggested_line"}
+
+
 def align_caption(boxes, caption, size, colophon=(), *, offset=0):
     caption_text = han(caption)
     main_boxes = [
@@ -321,12 +351,14 @@ def align_caption(boxes, caption, size, colophon=(), *, offset=0):
         if index not in colophon
     ]
     _, aligned, _, matches = analyze_regions(main_boxes, comparison_text(caption_text), *size)
+    suggest_caption_lines(caption, aligned, matches)
     # One shared character in a longer unrelated box is weak evidence.
     matches = [match for match in matches if match["ocr_characters"] == 1 or matched_character_count([match]) > 1]
     regions = [
-        {"text": caption_text[start:end], "bounding_box": aligned[start, end]["bounding_box"],
-         "text_source": "caption", "caption_span": [start + offset, end + offset]}
-        for start, end in sorted(aligned)
+        {"text": caption_text[start:end], "bounding_box": item["bounding_box"],
+         "text_source": "caption", "caption_span": [start + offset, end + offset],
+         **({"caption_alignment": item["caption_alignment"]} if "caption_alignment" in item else {})}
+        for (start, end), item in sorted(aligned.items())
     ]
     if offset:
         for match in matches:
@@ -530,21 +562,35 @@ def show_comparison(result, preview, boxes):
     if preview["caption_clean"]:
         st.markdown("**Caption chuẩn hóa**")
         spans = [span["caption_span"] for match in preview["caption_matches"] for span in match["spans"]]
+        spans.extend(region["caption_span"] for region in preview["ground_truth"]
+                     if region["text_source"] == "caption")
         highlighted = highlight_text(preview["caption_clean"], spans)
         st.html(f'<div class="yc1-caption-match">{highlighted}</div>')
     if boxes:
-        st.markdown("**Đối chiếu từng khung**")
-        labels = matched_box_labels(preview)
-        partial = {tuple(match["bounding_box"]): [span["ocr_span"] for span in match["spans"]]
+        st.markdown("**Nhãn đề xuất theo khung**")
+        regions = {tuple(region["bounding_box"]): region for region in preview["ground_truth"]}
+        partial = {tuple(match["bounding_box"]): [span["caption_span"] for span in match["spans"]]
                    for match in preview["caption_matches"]}
+        caption_text = han(preview["caption_clean"])
         rows = []
-        for raw_text, box in boxes:
-            caption_text = labels.get(tuple(box))
-            style = "yc1-box-match" if caption_text else "yc1-box-unmatched"
-            text = escape(caption_text) if caption_text else highlight_text(raw_text, partial.get(tuple(box), []))
-            rows.append(f'<li><span class="{style}">{text}</span></li>')
+        for _, box in boxes:
+            region = regions.get(tuple(box))
+            segments = partial.get(tuple(box), [])
+            if region:
+                source = region["text_source"]
+                style = "yc1-box-match" if source == "caption" else "yc1-box-unmatched"
+                note = REGION_SOURCE_LABELS[source]
+                if region.get("caption_alignment") == "suggested_line":
+                    note = "Caption đề xuất"
+                text = f'<span class="{style}">{escape(region["text"])}</span> <small>{note}</small>'
+            elif segments:
+                excerpt = "…".join(caption_text[start:end] for start, end in segments)
+                text = f'<span class="yc1-box-match">{escape(excerpt)}</span> <small>Khớp một phần</small>'
+            else:
+                text = '<small>Chưa xác định được chữ từ caption</small>'
+            rows.append(f"<li>{text}</li>")
         st.html(f'<ol>{"".join(rows)}</ol>')
-        st.caption("Xanh là chữ khớp caption. Khung cam có chữ chưa khớp và cần duyệt trước khi đưa cả khung vào nhãn.")
+        st.caption("Xanh là chữ từ caption. Kiểm tra dòng đề xuất trước khi chốt. Xem chữ Qwen đọc ở mục OCR gốc.")
     if result["status"] == "caption_alignment_required":
         st.warning("Chưa tìm được khung chữ chính khớp trọn với caption.")
     elif result["status"] == "caption_unavailable":
@@ -769,7 +815,7 @@ def review_result(item, slot, next_index=None):
             download_label = "Tải ảnh xem trước" if item.get("facebook_preview") else "Tải ảnh gốc"
             st.download_button(download_label, item["data"], file_name=item["name"], key=f"image:{slot}")
         if boxes:
-            with st.expander("Chữ và tọa độ từng vùng"):
+            with st.expander("OCR gốc và tọa độ từng khung"):
                 st.dataframe([{"Khung": number, **region}
                               for number, region in enumerate(region_records(boxes), 1)], hide_index=True)
     with right:
