@@ -51,6 +51,11 @@ def cycle(root, args):
         def checkpoint(next_stage):
             save_json(state_path, dict(round=round_number, stage=next_stage, completed_ranges=completed, period=period))
 
+        def pending_keywords(items):
+            return [item for item in items
+                    if not any(oldest <= period[0] and newest >= period[1]
+                               for oldest, newest in completed.get(item["keyword"], []))]
+
         if stage not in {"extract", "crawl", "merge"}:
             raise ValueError(f"Invalid cycle stage: {stage}")
         if stage != "extract" and period is None:
@@ -63,15 +68,14 @@ def cycle(root, args):
         while True:
             output = runs / f"yc2_keyword_cycle_{round_number:06}"
             snapshot = output / "keywords.json"
+            active = output / "active_keywords.json"
             if stage == "extract":
                 print(f"Round {round_number} | Extract keywords", flush=True)
                 limit = ("--limit", args.limit) if args.limit is not None else ()
                 run("keyword/extract_keywords.py", merged, "--output", keywords, *limit)
                 candidates = json.loads(keywords.read_text(encoding="utf-8"))
                 period = [args.oldest_year, datetime.now().year]
-                pending = [item for item in candidates["keywords"]
-                           if not any(oldest <= period[0] and newest >= period[1]
-                                      for oldest, newest in completed.get(item["keyword"], []))]
+                pending = pending_keywords(candidates["keywords"])
                 if not pending:
                     print(f"No uncrawled keywords remain. Completed: {len(completed):,}.", flush=True)
                     return
@@ -81,17 +85,27 @@ def cycle(root, args):
                 checkpoint("crawl")
                 stage = "crawl"
             if stage == "crawl":
-                print(f"Round {round_number} | Crawl by keyword", flush=True)
-                run("code/crawl_keywords.py", "--keywords", snapshot, "--base", merged,
+                saved = json.loads(snapshot.read_text(encoding="utf-8"))
+                pending = pending_keywords(saved["keywords"])
+                batch = pending[:MAX_CONCURRENT_KEYWORDS]
+                save_json(active, {**saved, "keywords": batch})
+                print(f"Round {round_number} | Crawl {len(batch)} keywords ({len(pending)} pending in this round)", flush=True)
+                run("code/crawl_keywords.py", "--keywords", active, "--base", merged,
                     "--output", output, "--oldest-year", period[0], "--newest-year", period[1], "--new-only")
                 checkpoint("merge")
                 stage = "merge"
             if stage == "merge":
                 print(f"Round {round_number} | Validate and merge all runs", flush=True)
                 run("code/merge_runs.py")
-                batch = json.loads(snapshot.read_text(encoding="utf-8"))["keywords"]
+                batch_file = active if active.is_file() else snapshot
+                batch = json.loads(batch_file.read_text(encoding="utf-8"))["keywords"]
                 for item in batch:
                     completed.setdefault(item["keyword"], []).append(period)
+                saved = json.loads(snapshot.read_text(encoding="utf-8"))["keywords"]
+                if pending_keywords(saved):
+                    checkpoint("crawl")
+                    stage = "crawl"
+                    continue
                 round_number += 1
                 period = None
                 checkpoint("extract")

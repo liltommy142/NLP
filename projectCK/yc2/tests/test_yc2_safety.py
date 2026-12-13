@@ -95,3 +95,30 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
                 run_keyword_cycle.cycle(root, SimpleNamespace(limit=None, oldest_year=2012, pause_minutes=0))
             self.assertEqual(len(crawls), 1)
             self.assertIn("2012", crawls[0])
+
+    def test_legacy_round_is_resumed_in_batches_of_ten(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "keyword").mkdir()
+            runs = root / ".runs"
+            output = runs / "yc2_keyword_cycle_000001"
+            output.mkdir(parents=True)
+            (runs / "merged_posts.jsonl").touch()
+            state = {"round": 1, "stage": "crawl", "period": [2012, datetime.now().year]}
+            (runs / "keyword_cycle.json").write_text(json.dumps(state))
+            saved = {"keywords": [{"keyword": f"term-{number}"} for number in range(100)]}
+            (output / "keywords.json").write_text(json.dumps(saved))
+            batches = []
+
+            def run(command, **options):
+                if command[4] == "keyword/extract_keywords.py":
+                    (root / "keyword" / "keywords.json").write_text(json.dumps(saved))
+                elif command[4] == "code/crawl_keywords.py":
+                    active = Path(command[command.index("--keywords") + 1])
+                    self.assertEqual(active.parent, output)
+                    batches.append(json.loads(active.read_text())["keywords"])
+
+            with patch.object(run_keyword_cycle.subprocess, "run", side_effect=run):
+                run_keyword_cycle.cycle(root, SimpleNamespace(limit=None, oldest_year=2012, pause_minutes=0))
+            self.assertEqual([len(batch) for batch in batches], [10] * 10)
+            self.assertEqual(sum(batches, []), saved["keywords"])
