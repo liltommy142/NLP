@@ -1,6 +1,6 @@
 # YC2 · Thu thập bài Facebook
 
-Hướng dẫn Windows cho nhóm [322453387859386](https://www.facebook.com/groups/322453387859386/). Lệnh cào bảng tin cơ bản đặt mục tiêu mặc định **200.000 bài duy nhất** và lưu vào `posts.jsonl`.
+Hướng dẫn Windows cho nhóm [322453387859386](https://www.facebook.com/groups/322453387859386/). Lệnh cào bảng tin cơ bản đặt mục tiêu mặc định **200.000 bài duy nhất đủ trường** và lưu vào `posts.jsonl`.
 
 Chạy `code/run_basic.py` để cào bảng tin, chạy tiếp từ checkpoint hoặc quét lại định kỳ qua đêm. Bộ kiểm thử nằm trong `tests/`.
 
@@ -36,7 +36,7 @@ $env:COOKIES_OUT = Join-Path $PWD 'cookies.json'
 & .\.venv-yc2\Scripts\python.exe .\code\login.py
 ```
 
-Sau khi đăng nhập trong Chromium, quay lại PowerShell và nhấn Enter để lưu phiên. Giữ `cookies.json` trên máy.
+Sau khi đăng nhập trong Chromium, quay lại PowerShell và nhấn Enter để lưu phiên. `cookies.json` chỉ được cập nhật khi có cookie xác thực Facebook. Lệnh cào bảng tin đọc tệp này trực tiếp. Giữ tệp trên máy.
 
 ## 3. Cào bảng tin cơ bản
 
@@ -55,7 +55,7 @@ Crawler cuộn bảng tin và lọc trùng `post_id` trong cùng lượt. Lệnh
 & .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_basic.py --include-history
 ```
 
-Lệnh kiểm định các JSONL đã lưu trong `.runs`, kể cả dữ liệu parallel, pilot và các tệp theo từ khóa. Chỉ cào số bài mới còn thiếu để đạt mục tiêu chung. Kết quả lọc trùng theo `post_id` nằm trong `merged_posts.jsonl` và báo cáo nằm trong `merged_validation.json` của lượt này. Các tệp nguồn được giữ nguyên.
+Lệnh kiểm định các JSONL đã lưu trong `.runs`, kể cả dữ liệu parallel, pilot và các tệp theo từ khóa. Chỉ tính các bài đủ trường vào mục tiêu chung và cào thêm phần còn thiếu. Kết quả lọc trùng theo `post_id` nằm trong `merged_posts.jsonl` và báo cáo nằm trong `merged_validation.json` của lượt này. Các tệp nguồn được giữ nguyên.
 
 ## 4. Tiếp tục sau khi dừng hoặc crash
 
@@ -121,13 +121,13 @@ Lệnh chạy tiếp mặc định đặt mục tiêu 200.000 bài cho cùng lư
 
 ## 6. Chạy YC2 bằng Docker
 
-Trong Bash, từ thư mục `projectCK/yc2`, đặt `cookies.json` đã tạo ở bước 2 vào thư mục đang đứng. Dùng cùng thư mục `data` khi chạy lại để giữ checkpoint.
+Trong Bash, từ thư mục `projectCK/yc2`, đặt `cookies.json` đã tạo ở bước 2 vào thư mục đang đứng. Cấu hình Docker cho phép `pwuser` đọc cookie, ghi vào thư mục `data` và chạy Chromium với sandbox. Tải `seccomp_profile.json` theo [hướng dẫn Playwright dành cho crawler](https://playwright.dev/python/docs/docker#crawling-and-scraping). Dùng cùng thư mục `data` khi chạy lại để giữ checkpoint.
 
 ```bash
 mkdir -p data
 cp cookies.json data/cookies.json
 docker build -t projectck-yc2 .
-docker run --rm \
+docker run --rm --init --ipc=host --security-opt seccomp=seccomp_profile.json \
   --mount "type=bind,source=${PWD}/data,target=/data" \
   -e GROUP_URL=https://www.facebook.com/groups/322453387859386/ \
   -e YC2_JSONL_ONLY=1 -e TARGET_POSTS=10000 projectck-yc2

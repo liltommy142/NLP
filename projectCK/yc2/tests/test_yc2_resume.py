@@ -137,10 +137,25 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
                             LOOP_SLEEP=600, _from_top=False, _empty_sessions=3):
             with patch.object(crawler, "run_session", side_effect=finish_session) as session:
                 with patch.object(crawler.asyncio, "sleep") as sleep:
-                    await crawler.main()
+                    with self.assertRaises(SystemExit) as stopped:
+                        await crawler.main()
+                self.assertEqual(stopped.exception.code, 1)
                 self.assertEqual(session.await_count, 4)
                 self.assertEqual([call.args for call in sleep.await_args_list], [(600,)] * 3)
                 self.assertTrue(crawler._from_top)
+
+    async def test_complete_target_ignores_incomplete_posts(self):
+        progress = self.progress()
+        incomplete = post(1)
+        incomplete["node"]["comet_sections"].pop("context_layout")
+        response = Response("start", "next")
+        response.body = json.dumps({"edges": [incomplete, post(2)]})
+        state = crawler.State("start", progress)
+        with patch.multiple(crawler, TARGET_POSTS=1, REQUIRE_COMPLETE=True):
+            await crawler.handle_response(response, state, None)
+        self.assertEqual(progress.ids, {"1000000002"})
+        self.assertEqual(progress.complete_total, 1)
+        self.assertTrue(state.stop)
 
     async def test_legacy_id_and_new_permalink_deduplicate_when_resumed(self):
         progress = self.progress()

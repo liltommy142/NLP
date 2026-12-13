@@ -47,6 +47,19 @@ def stories(value):
             yield from stories(child)
 
 
+def search_page_flags(payload):
+    if not isinstance(payload, dict):
+        return set()
+    info = payload.get("page_info")
+    if isinstance(info, dict) and isinstance(info.get("has_next_page"), bool):
+        return {info["has_next_page"]}
+    flags = set()
+    for key, value in payload.items():
+        if key not in {"edges", "node", "story", "feed_unit", "comet_sections"}:
+            flags.update(search_page_flags(value))
+    return flags
+
+
 def append_unique(source, export):
     added = set()
     with source.open("rb") as rows, export.output.open("ab") as target:
@@ -80,26 +93,39 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
     page = await context.new_page()
     pending = set()
     responses = 0
+    failed_pages = 0
+    explicit_end = False
 
     async def capture(response):
-        nonlocal responses
+        nonlocal responses, failed_pages, explicit_end
         request = response.request
-        if "graphql" not in response.url or "SearchCometResults" not in (request.post_data or ""):
+        request_data = request.post_data or ""
+        if "graphql" not in response.url or "SearchCometResults" not in request_data:
             return
         if response.status == 429:
             throttled.set()
             return
         if response.status != 200:
+            failed_pages += 1
             return
         body = await response.text()
-        payloads = [json.loads(line) for line in body.splitlines() if line.strip()]
+        try:
+            payloads = [json.loads(line) for line in body.splitlines() if line.strip()]
+        except json.JSONDecodeError:
+            failed_pages += 1
+            return
         if any(error.get("code") == 1675004
                for item in payloads if isinstance(item, dict) for error in (item.get("errors") or [])
                if isinstance(error, dict)):
             throttled.set()
             return
         if not payloads or any(isinstance(item, dict) and item.get("errors") for item in payloads):
+            failed_pages += 1
             return
+        if "ParallelFetchQuery" not in request_data:
+            flags = set().union(*(search_page_flags(item) for item in payloads))
+            if flags == {False}:
+                explicit_end = True
         responses += 1
         for payload in payloads:
             for story in stories(payload):
@@ -147,7 +173,10 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
             raise BrowserError("Facebook rate limit exceeded. Wait before resuming this round.")
         if not responses:
             raise BrowserError("No successful search response after setting the year filter")
+        if failed_pages or not explicit_end:
+            raise BrowserError(f"Search end not verified (failed responses: {failed_pages}); checkpoint kept for replay")
         state["status"] = "collected"
+        state["verified_end"] = True
         save_progress()
     finally:
         await page.close()
@@ -190,7 +219,7 @@ async def collect_all(args, keywords):
         context = await browser.new_context(viewport={"width": 1280, "height": 800})
         await context.add_cookies(cookies)
         try:
-            for year in range(datetime.now().year, args.oldest_year - 1, -1):
+            for year in range(args.newest_year, args.oldest_year - 1, -1):
                 if throttled.is_set():
                     return False
                 folder = args.output / "shards" / key / str(year)
@@ -198,11 +227,12 @@ async def collect_all(args, keywords):
                 checkpoint = folder / "checkpoint.json"
                 state = (json.loads(checkpoint.read_text(encoding="utf-8")) if checkpoint.exists()
                          else dict(keyword=keyword, year=year, status="crawling", scrolls=0, posts=0))
-                if state["status"] == "merged":
+                if state["status"] == "merged" and state.get("verified_end"):
                     continue
                 progress = Progress(folder / "posts.jsonl", GROUP_URL)
-                if state["status"] != "collected":
+                if state["status"] != "collected" or not state.get("verified_end"):
                     state["scrolls"] = 0
+                    state["status"] = "crawling"
                     save_json(checkpoint, state)
                     try:
                         await crawl_year(context, keyword, year, progress, checkpoint, state, seen, throttled)
@@ -228,7 +258,7 @@ async def collect_all(args, keywords):
             async with slots:
                 if throttled.is_set():
                     return False
-                browser = await playwright.chromium.launch(headless=not args.show)
+                browser = await playwright.chromium.launch(headless=not args.show, chromium_sandbox=True)
                 try:
                     return await keyword_session(browser, word)
                 finally:
@@ -248,11 +278,13 @@ def main():
     parser.add_argument("--cookies", type=Path, default=Path("cookies.json"))
     parser.add_argument("--oldest-year", "--start-year", type=int, default=2012,
                         help="last year to scan (default: 2012, the group's creation year)")
+    parser.add_argument("--newest-year", type=int, default=datetime.now().year,
+                        help="first year to scan (default: current year)")
     parser.add_argument("--show", action="store_true")
     parser.add_argument("--new-only", action="store_true", help="use the base for duplicate checks without copying its posts")
     args = parser.parse_args()
-    if not 2004 <= args.oldest_year <= datetime.now().year:
-        parser.error("--oldest-year must be between 2004 and the current year")
+    if not 2004 <= args.oldest_year <= args.newest_year <= datetime.now().year:
+        parser.error("years must satisfy 2004 <= oldest <= newest <= current year")
     asyncio.run(run(args))
 
 

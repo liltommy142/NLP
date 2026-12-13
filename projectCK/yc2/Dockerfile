@@ -13,7 +13,9 @@ COPY code/crawler.py code/login.py code/yc2_progress.py ./
 ENV OUTPUT_DIR=/data \
     TARGET_POSTS=0 \
     HEADLESS=1 \
+    YC2_REQUIRE_COMPLETE=1 \
     MAX_DUPES_STOP=300 \
     PYTHONPATH=/app${PYTHONPATH:+:${PYTHONPATH}}
 
+USER pwuser
 CMD ["python", "-u", "crawler.py"]

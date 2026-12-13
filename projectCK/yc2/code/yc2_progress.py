@@ -6,6 +6,9 @@ import json
 import os
 import re
 from collections import Counter
+from datetime import date
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
 
@@ -37,6 +40,43 @@ def facebook_post_id(value):
     return match[1] if match else None
 
 
+def valid_date(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}/[0-9]{2}/[0-9]{2}", value):
+        return False
+    try:
+        date.fromisoformat(value.replace("/", "-"))
+    except ValueError:
+        return False
+    return True
+
+
+def complete_metadata(author, date_value):
+    return isinstance(author, str) and bool(author.strip()) and valid_date(date_value)
+
+
+def complete_post(caption, author, date_value):
+    return isinstance(caption, str) and bool(caption.strip()) and complete_metadata(author, date_value)
+
+
+def save_session_cookies(path, cookies):
+    facebook = [cookie for cookie in cookies
+                if cookie["domain"].lstrip(".") == "facebook.com"
+                or cookie["domain"].endswith(".facebook.com")]
+    if not {"c_user", "xs"} <= {cookie["name"] for cookie in facebook if cookie["value"]}:
+        raise ValueError("No authenticated Facebook session; existing cookies were kept")
+    temporary = None
+    try:
+        with NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as output:
+            temporary = Path(output.name)
+            json.dump(facebook, output)
+            output.flush()
+            os.fsync(output.fileno())
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def history_post_files(history):
     paths = set(history.glob("yc2_*/posts.jsonl"))
     paths.update(history.glob("yc2_search_pilot_*/trial_*.jsonl"))
@@ -45,7 +85,7 @@ def history_post_files(history):
     return paths
 
 
-def load_known_ids(history, output, group_id):
+def load_known_ids(history, output, group_id, *, complete_only=False):
     paths = history_post_files(history)
     paths.update(output.glob("shards/*/posts.jsonl"))
     ids = set()
@@ -56,7 +96,8 @@ def load_known_ids(history, output, group_id):
                     break
                 row = json.loads(line)
                 pid = facebook_post_id(row["post_id"])
-                if pid and group_post_url_parts(row["url"]) == (group_id, pid):
+                if (pid and group_post_url_parts(row["url"]) == (group_id, pid)
+                        and (not complete_only or complete_post(row.get("caption"), row.get("author"), row.get("date")))):
                     ids.add(pid)
     return ids
 
@@ -70,6 +111,7 @@ class Progress:
         self.dry_run = dry_run
         self.ids = set()
         self.known_ids = set()
+        self.complete_total = 0
         self.counts = Counter()
         self.stop_reason = None
         self.load_records()
@@ -94,6 +136,7 @@ class Progress:
                 if pid in self.ids:
                     raise ValueError(f"Duplicate canonical post ID in {self.output}: {pid}")
                 self.ids.add(pid)
+                self.complete_total += complete_post(row.get("caption"), row.get("author"), row.get("date"))
 
     @property
     def total(self):
@@ -131,3 +174,4 @@ class Progress:
                     raise OSError(f"Incomplete write to {self.output}")
                 os.fsync(out.fileno())
         self.ids.add(pid)
+        self.complete_total += complete_post(caption, author, date)

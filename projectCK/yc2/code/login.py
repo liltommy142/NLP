@@ -19,8 +19,10 @@ Bien moi truong:
     COOKIES_OUT             ten file cookies (mac dinh cookies.json)
     LOGIN_WAIT              so giay cho sau khi bam dang nhap (mac dinh 25)
 """
-import asyncio, json, os, sys
+import asyncio, os, sys
+from pathlib import Path
 from playwright.async_api import async_playwright
+from yc2_progress import save_session_cookies
 
 OUT       = os.getenv("COOKIES_OUT", "cookies.json")
 HEADLESS  = os.getenv("HEADLESS", "0") == "1"
@@ -31,7 +33,7 @@ LOGIN_WAIT = int(os.getenv("LOGIN_WAIT", "25"))
 
 async def main():
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=HEADLESS, args=["--no-sandbox"])
+        browser = await p.chromium.launch(headless=HEADLESS, chromium_sandbox=True)
         context = await browser.new_context(
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                        "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
@@ -46,13 +48,8 @@ async def main():
                 await page.fill("input[name='pass']", PASSWORD)
                 await page.press("input[name='pass']", "Enter")   # submit form, khong phu thuoc selector nut
             except Exception as e:
-                print(f"[LOI] Khong dien duoc form dang nhap: {e}", flush=True)
-                debug_path = os.path.splitext(OUT)[0] + "_debug.png"
-                try:
-                    await page.screenshot(path=debug_path, full_page=True)
-                    print(f"[DEBUG] Da chup man hinh luc loi -> {os.path.abspath(debug_path)}", flush=True)
-                except Exception:
-                    pass
+                print(f"[LOI] Khong dien duoc form dang nhap: {type(e).__name__}", flush=True)
+                raise SystemExit(1) from None
             await page.wait_for_timeout(LOGIN_WAIT * 1000)   # cho FB xu ly / chuyen trang
             # kiem tra co dang nhap duoc khong (c_user = da login)
             cookies = await context.cookies()
@@ -70,12 +67,11 @@ async def main():
             await asyncio.get_event_loop().run_in_executor(None, input)
 
         cookies = await context.cookies()
-        with open(OUT, "w") as f:
-            json.dump(cookies, f)
-        ok = any(c["name"] == "c_user" for c in cookies)
-        print(f"\n[{'OK' if ok else 'CHUA CHAC'}] Da luu {len(cookies)} cookie -> "
-              f"{os.path.abspath(OUT)}"
-              + ("" if ok else "  (chua thay c_user — kiem tra lai dang nhap)"), flush=True)
+        try:
+            save_session_cookies(Path(OUT), cookies)
+        except ValueError as error:
+            raise SystemExit(str(error)) from None
+        print(f"[OK] Da luu phien Facebook -> {os.path.abspath(OUT)}", flush=True)
         await browser.close()
 
 

@@ -45,13 +45,18 @@ def cycle(root, args):
                  else dict(round=1, stage="extract"))
         round_number = state["round"]
         stage = state["stage"]
-        completed = set(state.get("completed_keywords", []))
+        completed = state.get("completed_ranges", {})
+        period = state.get("period")
 
         def checkpoint(next_stage):
-            save_json(state_path, dict(round=round_number, stage=next_stage, completed_keywords=sorted(completed)))
+            save_json(state_path, dict(round=round_number, stage=next_stage, completed_ranges=completed, period=period))
 
         if stage not in {"extract", "crawl", "merge"}:
             raise ValueError(f"Invalid cycle stage: {stage}")
+        if stage != "extract" and period is None:
+            period = [args.oldest_year, datetime.now().year]
+            stage = "crawl"
+            checkpoint(stage)
         if not merged.is_file():
             run("code/merge_runs.py")
 
@@ -63,7 +68,10 @@ def cycle(root, args):
                 limit = ("--limit", args.limit) if args.limit is not None else ()
                 run("keyword/extract_keywords.py", merged, "--output", keywords, *limit)
                 candidates = json.loads(keywords.read_text(encoding="utf-8"))
-                pending = [item for item in candidates["keywords"] if item["keyword"] not in completed]
+                period = [args.oldest_year, datetime.now().year]
+                pending = [item for item in candidates["keywords"]
+                           if not any(oldest <= period[0] and newest >= period[1]
+                                      for oldest, newest in completed.get(item["keyword"], []))]
                 if not pending:
                     print(f"No uncrawled keywords remain. Completed: {len(completed):,}.", flush=True)
                     return
@@ -75,15 +83,17 @@ def cycle(root, args):
             if stage == "crawl":
                 print(f"Round {round_number} | Crawl by keyword", flush=True)
                 run("code/crawl_keywords.py", "--keywords", snapshot, "--base", merged,
-                    "--output", output, "--oldest-year", args.oldest_year, "--new-only")
+                    "--output", output, "--oldest-year", period[0], "--newest-year", period[1], "--new-only")
                 checkpoint("merge")
                 stage = "merge"
             if stage == "merge":
                 print(f"Round {round_number} | Validate and merge all runs", flush=True)
                 run("code/merge_runs.py")
                 batch = json.loads(snapshot.read_text(encoding="utf-8"))["keywords"]
-                completed.update(item["keyword"] for item in batch)
+                for item in batch:
+                    completed.setdefault(item["keyword"], []).append(period)
                 round_number += 1
+                period = None
                 checkpoint("extract")
                 stage = "extract"
                 if args.pause_minutes:

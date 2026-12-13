@@ -21,12 +21,14 @@ Crawler mở tối đa 10 phiên đồng thời từ danh sách `keywords.json`.
 
 Chạy lại cùng lệnh để bỏ qua các năm đã gộp. Năm dang dở được quét lại từ đầu kết quả tìm kiếm và lọc theo ID đã lưu. `--show` mở cửa sổ Chromium để quan sát.
 
+Crawler chỉ đánh dấu hết một năm khi nhận được tín hiệu kết thúc phân trang từ Facebook. Nếu còn lỗi tải trang hoặc chưa thấy tín hiệu đó, lượt giữ checkpoint để thử lại.
+
 ## Chạy lặp từ trích từ khóa đến gộp dữ liệu
 
 ```powershell
 & .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_keyword_cycle.py
 ```
 
-Mỗi vòng trích từ khóa đủ điều kiện từ `.runs/merged_posts.jsonl`, chọn tối đa 10 từ khóa chưa hoàn tất, cào song song rồi kiểm định và gộp lại toàn bộ `.runs`. Sau khi gộp thành công, lệnh đánh dấu các từ khóa của vòng đó trong `.runs/keyword_cycle.json`. Vòng sau bỏ qua các từ đã đánh dấu. Lệnh tự dừng khi không còn từ khóa đủ điều kiện chưa quét. Nếu chưa có bản gộp, lệnh tạo bản đầu tiên từ dữ liệu cũ trước khi trích từ khóa.
+Mỗi vòng trích từ khóa đủ điều kiện từ `.runs/merged_posts.jsonl`, chọn tối đa 10 từ khóa chưa hoàn tất, cào song song rồi kiểm định và gộp lại toàn bộ `.runs`. Sau khi gộp thành công, lệnh ghi phạm vi năm đã quét của từng từ khóa vào `.runs/keyword_cycle.json`. Vòng sau bỏ qua từ khóa đã quét đủ phạm vi mong muốn. Lệnh tự dừng khi không còn từ khóa đủ điều kiện chưa quét. Nếu chưa có bản gộp, lệnh tạo bản đầu tiên từ dữ liệu cũ trước khi trích từ khóa.
 
 Nhấn `Ctrl+C` để dừng. Chạy lại cùng lệnh để tiếp tục bước dang dở. Nếu một bước lỗi, lệnh báo lỗi và giữ trạng thái để chạy tiếp. Dùng `--limit`, `--oldest-year` và `--pause-minutes` để đổi số từ khóa, năm cũ nhất và thời gian nghỉ.

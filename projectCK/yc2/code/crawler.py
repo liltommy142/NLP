@@ -30,7 +30,8 @@ from pathlib import Path
 import aiohttp
 from playwright.async_api import async_playwright
 from dotenv import load_dotenv
-from yc2_progress import Progress, facebook_post_id, group_post_url_parts, load_known_ids
+from yc2_progress import (Progress, complete_metadata, facebook_post_id, group_post_url_parts,
+                          load_known_ids, save_session_cookies)
 # from ocr_api.clc_ocr import clc_ocr, clc_ocr_compare
 # from util.utils import update_data
 # from util.multiple_api import call_api
@@ -55,11 +56,12 @@ IMAGE_PATH = Path(os.getenv("IMAGE_PATH", "/data")).resolve()  # luon absolute
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID   = os.getenv("TELEGRAM_CHAT_ID", "")
 
-COOKIES_FILE      = OUTPUT_DIR / "cookies.json"
+COOKIES_FILE      = Path(os.getenv("YC2_COOKIES_FILE", str(OUTPUT_DIR / "cookies.json")))
 DB_PATH           = OUTPUT_DIR / "history.db"
 CHECKPOINT_FILE   = OUTPUT_DIR / "checkpoint.txt"
 POSTS_JSONL       = OUTPUT_DIR / "posts.jsonl"
 YC2_JSONL_ONLY    = os.getenv("YC2_JSONL_ONLY", "0") == "1"
+REQUIRE_COMPLETE  = os.getenv("YC2_REQUIRE_COMPLETE", "0") == "1"
 
 SCROLL_PAUSE      = 3.0
 SCROLL_PAUSE_FAST = 0.8
@@ -130,10 +132,9 @@ async def send_telegram(message: str):
                 if r.status == 200:
                     print("📨 Đã gửi Telegram thành công", flush=True)
                 else:
-                    body = await r.text()
-                    print(f"⚠ Gửi Telegram thất bại ({r.status}): {body[:200]}", flush=True)
+                    print(f"⚠ Gửi Telegram thất bại ({r.status})", flush=True)
     except Exception as e:
-        print(f"⚠ Lỗi gửi Telegram: {e}", flush=True)
+        print(f"⚠ Lỗi gửi Telegram: {type(e).__name__}", flush=True)
 
 async def send_error_telegram(context: str, error: Exception):
     detail = html.escape(str(error) or type(error).__name__)[:3000]
@@ -488,6 +489,10 @@ def yc2_post_id(node, raw_id, group_id):
     return decoded if group_id else None
 
 
+def target_count(progress):
+    return progress.complete_total if REQUIRE_COMPLETE else progress.total
+
+
 def process_yc2_response(state, request, is_feed, parsed_lines, best_cursor, complete, empty_end):
     if state.stop:
         return
@@ -512,14 +517,16 @@ def process_yc2_response(state, request, is_feed, parsed_lines, best_cursor, com
                 continue
             url = f"https://www.facebook.com/groups/{group_id}/posts/{pid}/"
             author, date = extract_yc2_metadata(node)
+            state.progress.counts["missing_author"] += author is None
+            state.progress.counts["missing_date"] += date is None
+            if REQUIRE_COMPLETE and not complete_metadata(author, date):
+                continue
             state.progress.append(pid, url, caption, author=author, date=date)
             state.last_saved_t = time.monotonic()
             state.progress.counts["saved"] += 1
-            state.progress.counts["missing_author"] += author is None
-            state.progress.counts["missing_date"] += date is None
             state.total = state.progress.total
             print(f"  [+] {state.total} {pid}", flush=True)
-            if TARGET_POSTS and state.total >= TARGET_POSTS:
+            if TARGET_POSTS and target_count(state.progress) >= TARGET_POSTS:
                 state.stop = True
 
     # Only an intact page on the active pagination chain can advance the cursor.
@@ -584,7 +591,7 @@ async def handle_response(response, state, conn):
         if state.samples < 3:
             state.samples += 1
             print(f"  [!] response khong co id bai: name={name} bytes={len(body)} dong_json={len(parsed_lines)} "
-                  f"has_next={find_has_next(next(iter(parsed_lines), {}))} dau={body[:160]!r}", flush=True)
+                  f"has_next={find_has_next(next(iter(parsed_lines), {}))}", flush=True)
     if state.progress is not None:
         try:
             process_yc2_response(state, req, is_feed, parsed_lines, best_cursor, complete, empty_end)
@@ -698,7 +705,7 @@ async def run_session(conn, progress=None):
     starting_total = state.total
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=HEADLESS, args=["--no-sandbox"])
+        browser = await p.chromium.launch(headless=HEADLESS, chromium_sandbox=True)
         async def close_session(reason=None):
             if progress is not None:
                 state.stop = True
@@ -713,7 +720,7 @@ async def run_session(conn, progress=None):
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                        "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         if COOKIES_FILE.exists():
-            await context.add_cookies(json.load(open(COOKIES_FILE)))
+            await context.add_cookies(json.loads(COOKIES_FILE.read_text(encoding="utf-8-sig")))
             print(f"🍪 Da nap cookies tu {COOKIES_FILE}", flush=True)
         page = await context.new_page()
 
@@ -774,7 +781,11 @@ async def run_session(conn, progress=None):
         if not COOKIES_FILE.exists() and not HEADLESS:
             print("⏳ Doi 90s de dang nhap thu cong...", flush=True)
             await asyncio.sleep(90)
-            json.dump(await context.cookies(), open(COOKIES_FILE, "w"))
+            try:
+                save_session_cookies(COOKIES_FILE, await context.cookies())
+            except ValueError:
+                await close_session("login_failed")
+                return True
             # check lại sau khi login thủ công
             if await check_login_failed(page):
                 await send_telegram(
@@ -884,10 +895,11 @@ async def main():
             progress = Progress(POSTS_JSONL, GROUP_URL, DRY_RUN)
             history = os.getenv("YC2_HISTORY_DIR")
             if history:
-                progress.known_ids = load_known_ids(Path(history), OUTPUT_DIR, progress.group_id)
+                progress.known_ids = load_known_ids(Path(history), OUTPUT_DIR, progress.group_id,
+                                                    complete_only=REQUIRE_COMPLETE)
                 print(f"Loaded {len(progress.known_ids):,} known YC2 post IDs", flush=True)
         restarts = 0
-        while not (progress is not None and TARGET_POSTS and progress.total >= TARGET_POSTS):
+        while not (progress is not None and TARGET_POSTS and target_count(progress) >= TARGET_POSTS):
             try:
                 done = await run_session(conn, progress)
             except Exception as e:
@@ -900,7 +912,7 @@ async def main():
             if done:
                 if (not LOOP_FOREVER or progress is None
                         or progress.stop_reason not in {"end_of_feed", "feed_silent", "no_new_posts"}
-                        or (TARGET_POSTS and progress.total >= TARGET_POSTS)):
+                        or (TARGET_POSTS and target_count(progress) >= TARGET_POSTS)):
                     break
                 print(f"YC2: {progress.stop_reason}; saved: {progress.total}. Rescan in {LOOP_SLEEP}s.", flush=True)
                 _empty_sessions = 0
@@ -916,7 +928,7 @@ async def main():
             await asyncio.sleep(5)
         if progress is not None:
             total = progress.total
-            reached_target = TARGET_POSTS and total >= TARGET_POSTS
+            reached_target = TARGET_POSTS and target_count(progress) >= TARGET_POSTS
             reason = "target_reached" if reached_target else progress.stop_reason or "stopped"
             print(f"YC2 result: {reason}; counters: {json.dumps(progress.counts, sort_keys=True)}", flush=True)
             if DRY_RUN:
@@ -930,8 +942,10 @@ async def main():
         print("=" * 50, flush=True)
         unit = "bai" if YC2_JSONL_ONLY else "anh"
         print(f"🛑 XONG — tong cong {total} dong (moi dong = 1 {unit}) -> {POSTS_JSONL}", flush=True)
-        if progress is not None and TARGET_POSTS and total < TARGET_POSTS:
-            print(f"Chua du muc tieu: {total}/{TARGET_POSTS} bai.", file=sys.stderr)
+        if progress is not None and progress.stop_reason == "login_failed":
+            raise SystemExit(1)
+        if progress is not None and TARGET_POSTS and target_count(progress) < TARGET_POSTS:
+            print(f"Chua du muc tieu: {target_count(progress)}/{TARGET_POSTS} bai.", file=sys.stderr)
             raise SystemExit(1)
     except Exception as e:
         await send_error_telegram("main", e)

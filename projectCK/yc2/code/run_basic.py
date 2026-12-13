@@ -3,7 +3,6 @@
 import argparse
 import json
 import os
-import shutil
 import subprocess
 import sys
 from datetime import datetime
@@ -22,7 +21,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_directory", nargs="?", type=Path, help="existing run to resume")
     parser.add_argument("--target", type=int,
-                        help=f"total unique posts for the run (default: {DEFAULT_TARGET_POSTS})")
+                        help=f"total complete unique posts (default: {DEFAULT_TARGET_POSTS})")
     parser.add_argument("--overnight", action="store_true", help="rescan every 10 minutes without a post target")
     parser.add_argument("--include-history", action="store_true", help="validate and count older YC2 runs toward the target")
     parser.add_argument("--show", action="store_true", help="show Chromium and load media")
@@ -44,7 +43,6 @@ def main():
         run = ROOT / ".runs" / datetime.now().strftime("yc2_basic_%Y%m%d_%H%M%S_%f")
         run.mkdir(parents=True)
     run = run.resolve()
-    shutil.copyfile(cookies, run / "cookies.json")
 
     env = os.environ.copy()
     env.pop("YC2_HISTORY_DIR", None)
@@ -57,7 +55,8 @@ def main():
             env["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers)
     env.update(
         GROUP_URL=f"https://www.facebook.com/groups/{GROUP_ID}/",
-        OUTPUT_DIR=str(run), TARGET_POSTS=str(target), YC2_JSONL_ONLY="1",
+        OUTPUT_DIR=str(run), TARGET_POSTS=str(target), YC2_JSONL_ONLY="1", YC2_REQUIRE_COMPLETE="1",
+        YC2_COOKIES_FILE=str(cookies),
         DRY_RUN="0", HEADLESS="0" if args.show else "1", LOOP_FOREVER="1" if args.overnight else "0",
         LOOP_SLEEP="600",
         MAX_RESTARTS="0", PYTHONIOENCODING="utf-8",
@@ -69,10 +68,10 @@ def main():
     sources = sorted(path for path in history_post_files(ROOT / ".runs") if path.resolve() != posts)
     run_crawler = True
     if args.include_history:
-        current = validate(posts, GROUP_ID)["unique_posts"] if posts.is_file() else 0
-        combined = merge_history([*sources, *([posts] if posts.is_file() else [])], merged)["unique_posts"]
+        current = validate(posts, GROUP_ID)["complete_posts"] if posts.is_file() else 0
+        combined = merge_history([*sources, *([posts] if posts.is_file() else [])], merged)["complete_posts"]
         missing = max(0, target - combined)
-        print(f"Validated history and this run: {combined:,} unique posts; remaining: {missing:,}", flush=True)
+        print(f"Validated history and this run: {combined:,} complete unique posts; remaining: {missing:,}", flush=True)
         run_crawler = missing > 0
         env["TARGET_POSTS"] = str(current + missing)
 
@@ -92,13 +91,13 @@ def main():
     else:
         print("No posts saved.", file=sys.stderr)
         return exit_code or 1
-    reached = report["rows"] == report["unique_posts"] and report["unique_posts"] >= target and not report["errors"]
+    reached = report["complete_posts"] >= target and not report["errors"]
     if target:
         report.update(target=target, target_reached=reached)
     validation = run / ("merged_validation.json" if args.include_history else "validation.json")
     validation.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     goal = f"/{target:,}" if target else ""
-    print(f"Unique posts: {report['unique_posts']:,}{goal}\nValidation: {validation}", flush=True)
+    print(f"Complete unique posts: {report['complete_posts']:,}{goal}\nValidation: {validation}", flush=True)
     return exit_code or int(bool(report["errors"]) or (target > 0 and not reached))
 
 

@@ -1,0 +1,97 @@
+import asyncio
+import json
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
+
+import crawl_keywords
+import run_keyword_cycle
+from yc2_progress import Progress, save_session_cookies
+
+
+class SafetyTests(unittest.IsolatedAsyncioTestCase):
+    async def crawl_year(self, payloads, state):
+        page = SimpleNamespace(
+            goto=AsyncMock(), close=AsyncMock(), wait_for_timeout=AsyncMock(), evaluate=AsyncMock(return_value=[0, 10]),
+            mouse=SimpleNamespace(move=AsyncMock(), wheel=AsyncMock()),
+            on=Mock(), remove_listener=Mock(),
+        )
+
+        async def select_year(**kwargs):
+            listener = page.on.call_args.args[1]
+            for payload in payloads:
+                listener(SimpleNamespace(
+                    status=200, url="https://www.facebook.com/api/graphql/",
+                    request=SimpleNamespace(post_data="SearchCometResultsInitialResultsQuery"),
+                    text=AsyncMock(return_value=json.dumps(payload)),
+                ))
+
+        page.get_by_text = lambda text, **kwargs: SimpleNamespace(first=SimpleNamespace(
+            click=select_year if text == "2026" else AsyncMock()))
+        page.get_by_label = lambda label: SimpleNamespace(first=SimpleNamespace(wait_for=AsyncMock()))
+        context = SimpleNamespace(new_page=AsyncMock(return_value=page))
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "posts.jsonl"
+            await crawl_keywords.crawl_year(context, "keyword", 2026, Progress(output, crawl_keywords.GROUP_URL),
+                                            output.with_name("checkpoint.json"), state, set(), asyncio.Event())
+
+    async def test_year_without_confirmed_end_stays_incomplete(self):
+        state = {"status": "crawling", "scrolls": 0}
+        payload = {"data": {"results": {"page_info": {"has_next_page": True}}}}
+        with self.assertRaisesRegex(crawl_keywords.BrowserError, "Search end not verified"):
+            await self.crawl_year([payload], state)
+        self.assertEqual(state["status"], "crawling")
+
+    async def test_damaged_page_cannot_be_hidden_by_later_end(self):
+        state = {"status": "crawling", "scrolls": 0}
+        terminal = {"data": {"results": {"page_info": {"has_next_page": False}}}}
+        with self.assertRaisesRegex(crawl_keywords.BrowserError, "failed responses: 1"):
+            await self.crawl_year([{"errors": [{"code": 1}]}, terminal], state)
+        await self.crawl_year([terminal], state)
+        self.assertTrue(state["verified_end"])
+
+    def test_invalid_session_keeps_existing_cookie_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "cookies.json"
+            output.write_text("original", encoding="utf-8")
+            cookies = [{"domain": ".facebook.com", "name": "c_user", "value": "test"}]
+            with self.assertRaises(ValueError):
+                save_session_cookies(output, cookies)
+            self.assertEqual(output.read_text(encoding="utf-8"), "original")
+            cookies.extend([
+                {"domain": ".facebook.com", "name": "xs", "value": "test"},
+                {"domain": "example.org", "name": "other", "value": "test"},
+            ])
+            save_session_cookies(output, cookies)
+            self.assertEqual([item["name"] for item in json.loads(output.read_text())], ["c_user", "xs"])
+
+    def test_expanding_year_range_crawls_keyword_again(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "keyword").mkdir()
+            runs = root / ".runs"
+            runs.mkdir()
+            (runs / "merged_posts.jsonl").touch()
+            year = datetime.now().year
+            state = {"round": 1, "stage": "extract", "completed_ranges": {"term": [[2020, year]]}}
+            (runs / "keyword_cycle.json").write_text(json.dumps(state))
+            crawls = []
+
+            def run(command, **options):
+                if command[4] == "keyword/extract_keywords.py":
+                    (root / "keyword" / "keywords.json").write_text(json.dumps({"keywords": [{"keyword": "term"}]}))
+                elif command[4] == "code/crawl_keywords.py":
+                    crawls.append(command)
+
+            with patch.object(run_keyword_cycle.subprocess, "run", side_effect=run):
+                run_keyword_cycle.cycle(root, SimpleNamespace(limit=None, oldest_year=2020, pause_minutes=0))
+                self.assertEqual(crawls, [])
+                run_keyword_cycle.cycle(root, SimpleNamespace(limit=None, oldest_year=2012, pause_minutes=0))
+            self.assertEqual(len(crawls), 1)
+            self.assertIn("2012", crawls[0])
