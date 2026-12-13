@@ -15,8 +15,8 @@ projectCK/
 │   ├── input/      JSONL và ảnh gốc, tạo trên máy khi cần
 │   └── output/     JSONL đã xử lý, tạo khi chạy
 └── yc2/
-    ├── crawler.py           Thu thập bài viết
-    ├── run_yc2_trial.ps1    Chạy thử trên Windows
+    ├── code/                Lệnh chạy Python, crawler, đăng nhập và kiểm định
+    ├── tests/               Kiểm thử checkpoint và lọc trùng
     ├── .runs/               Lượt chạy, kết quả và checkpoint cục bộ
     └── output/              File chuẩn bị nộp
 ```

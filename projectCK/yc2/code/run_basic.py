@@ -1,0 +1,106 @@
+"""Start or resume a basic YC2 feed crawl in the current console."""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from merge_runs import GROUP_ID, merge_history
+from validate_yc2 import validate
+from yc2_progress import history_post_files
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_TARGET_POSTS = 200000
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run_directory", nargs="?", type=Path, help="existing run to resume")
+    parser.add_argument("--target", type=int,
+                        help=f"total unique posts for the run (default: {DEFAULT_TARGET_POSTS})")
+    parser.add_argument("--overnight", action="store_true", help="rescan every 10 minutes without a post target")
+    parser.add_argument("--include-history", action="store_true", help="validate and count older YC2 runs toward the target")
+    parser.add_argument("--show", action="store_true", help="show Chromium and load media")
+    args = parser.parse_args()
+    if args.target is not None and not 1 <= args.target <= 200000:
+        parser.error("--target must be between 1 and 200000")
+    if args.overnight and args.target is not None:
+        parser.error("--overnight cannot be combined with --target")
+    if args.overnight and args.include_history:
+        parser.error("--include-history is for a basic crawl with a target")
+    target = 0 if args.overnight else (args.target or DEFAULT_TARGET_POSTS)
+    run = args.run_directory
+    if run is not None and not run.is_dir():
+        parser.error(f"run directory does not exist: {run}")
+    cookies = ROOT / "cookies.json"
+    if not cookies.is_file():
+        parser.error("missing cookies.json; run code/login.py first")
+    if run is None:
+        run = ROOT / ".runs" / datetime.now().strftime("yc2_basic_%Y%m%d_%H%M%S_%f")
+        run.mkdir(parents=True)
+    run = run.resolve()
+    shutil.copyfile(cookies, run / "cookies.json")
+
+    env = os.environ.copy()
+    env.pop("YC2_HISTORY_DIR", None)
+    if args.overnight or args.include_history:
+        env["YC2_HISTORY_DIR"] = str(ROOT / ".runs")
+    local_app_data = env.get("LOCALAPPDATA")
+    if local_app_data and "PLAYWRIGHT_BROWSERS_PATH" not in env:
+        browsers = Path(local_app_data) / "ms-playwright"
+        if browsers.is_dir():
+            env["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers)
+    env.update(
+        GROUP_URL=f"https://www.facebook.com/groups/{GROUP_ID}/",
+        OUTPUT_DIR=str(run), TARGET_POSTS=str(target), YC2_JSONL_ONLY="1",
+        DRY_RUN="0", HEADLESS="0" if args.show else "1", LOOP_FOREVER="1" if args.overnight else "0",
+        LOOP_SLEEP="600",
+        MAX_RESTARTS="0", PYTHONIOENCODING="utf-8",
+    )
+    print(f"Run directory: {run}", flush=True)
+    print(f"Target: {target:,} unique posts" if target else "Overnight: rescan every 10 minutes", flush=True)
+    posts = run / "posts.jsonl"
+    merged = run / "merged_posts.jsonl"
+    sources = sorted(path for path in history_post_files(ROOT / ".runs") if path.resolve() != posts)
+    run_crawler = True
+    if args.include_history:
+        current = validate(posts, GROUP_ID)["unique_posts"] if posts.is_file() else 0
+        combined = merge_history([*sources, *([posts] if posts.is_file() else [])], merged)["unique_posts"]
+        missing = max(0, target - combined)
+        print(f"Validated history and this run: {combined:,} unique posts; remaining: {missing:,}", flush=True)
+        run_crawler = missing > 0
+        env["TARGET_POSTS"] = str(current + missing)
+
+    exit_code = 0
+    try:
+        if run_crawler:
+            result = subprocess.run([sys.executable, "-X", "utf8", "-u", str(ROOT / "code" / "crawler.py")], env=env)
+            exit_code = result.returncode
+    except KeyboardInterrupt:
+        print("Stopped. Resume with the same run directory.", flush=True)
+        exit_code = 130
+
+    if args.include_history:
+        report = merge_history([*sources, *([posts] if posts.is_file() else [])], merged)
+    elif posts.is_file():
+        report = validate(posts, GROUP_ID)
+    else:
+        print("No posts saved.", file=sys.stderr)
+        return exit_code or 1
+    reached = report["rows"] == report["unique_posts"] and report["unique_posts"] >= target and not report["errors"]
+    if target:
+        report.update(target=target, target_reached=reached)
+    validation = run / ("merged_validation.json" if args.include_history else "validation.json")
+    validation.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    goal = f"/{target:,}" if target else ""
+    print(f"Unique posts: {report['unique_posts']:,}{goal}\nValidation: {validation}", flush=True)
+    return exit_code or int(bool(report["errors"]) or (target > 0 and not reached))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

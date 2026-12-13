@@ -1,5 +1,7 @@
 **
 !requirements.txt
-!crawler.py
-!login.py
-!yc2_progress.py
+!code/
+code/**
+!code/crawler.py
+!code/login.py
+!code/yc2_progress.py

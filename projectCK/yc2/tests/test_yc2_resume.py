@@ -1,12 +1,15 @@
 import asyncio
 import base64
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import urlencode
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 
 import crawler
 from yc2_progress import Progress
@@ -120,6 +123,24 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
                             YC2_JSONL_ONLY=True, DRY_RUN=False), patch.object(crawler, "run_session") as session:
             await crawler.main()
             session.assert_not_called()
+
+    async def test_continuous_feed_waits_after_idle_and_stops_on_login_failure(self):
+        reasons = iter(("no_new_posts", "feed_silent", "end_of_feed", "login_failed"))
+
+        async def finish_session(conn, progress):
+            progress.stop_reason = next(reasons)
+            return True
+
+        with patch.multiple(crawler, OUTPUT_DIR=self.output.parent, POSTS_JSONL=self.output,
+                            DB_PATH=self.output.with_name("history.db"), TARGET_POSTS=0,
+                            YC2_JSONL_ONLY=True, DRY_RUN=False, LOOP_FOREVER=True,
+                            LOOP_SLEEP=600, _from_top=False, _empty_sessions=3):
+            with patch.object(crawler, "run_session", side_effect=finish_session) as session:
+                with patch.object(crawler.asyncio, "sleep") as sleep:
+                    await crawler.main()
+                self.assertEqual(session.await_count, 4)
+                self.assertEqual([call.args for call in sleep.await_args_list], [(600,)] * 3)
+                self.assertTrue(crawler._from_top)
 
     async def test_legacy_id_and_new_permalink_deduplicate_when_resumed(self):
         progress = self.progress()

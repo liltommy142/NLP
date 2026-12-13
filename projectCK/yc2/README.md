@@ -1,6 +1,10 @@
 # YC2 · Thu thập bài Facebook
 
-Hướng dẫn PowerShell cho nhóm [322453387859386](https://www.facebook.com/groups/322453387859386/). Lượt thử lớn đặt mục tiêu **10.000 bài duy nhất** và lưu vào `posts.jsonl`.
+Hướng dẫn Windows cho nhóm [322453387859386](https://www.facebook.com/groups/322453387859386/). Lệnh cào bảng tin cơ bản đặt mục tiêu mặc định **200.000 bài duy nhất** và lưu vào `posts.jsonl`.
+
+Chạy `code/run_basic.py` để cào bảng tin, chạy tiếp từ checkpoint hoặc quét lại định kỳ qua đêm. Bộ kiểm thử nằm trong `tests/`.
+
+Xem [cách lấy từ khóa từ caption](keyword/README.md) nếu cần chuẩn bị danh sách tìm kiếm cho Facebook.
 
 ## 1. Cập nhật mã từ GitHub
 
@@ -12,10 +16,6 @@ git pull --ff-only origin main
 if ($LASTEXITCODE -ne 0) { throw 'Git pull thất bại. Xem lỗi Git ở trên.' }
 
 Set-Location '.\projectCK\yc2'
-if (-not (Select-String -LiteralPath '.\run_yc2_trial.ps1' -SimpleMatch 'Target posts for this run:' -Quiet)) {
-    git status --short -- .
-    throw 'Script trên máy vẫn là bản cũ.'
-}
 ```
 
 ## 2. Chuẩn bị Python và đăng nhập
@@ -33,34 +33,60 @@ Nếu thiếu `cookies.json` hoặc phiên Facebook hết hạn, mở Chromium �
 ```powershell
 $env:HEADLESS = '0'
 $env:COOKIES_OUT = Join-Path $PWD 'cookies.json'
-& .\.venv-yc2\Scripts\python.exe .\login.py
+& .\.venv-yc2\Scripts\python.exe .\code\login.py
 ```
 
 Sau khi đăng nhập trong Chromium, quay lại PowerShell và nhấn Enter để lưu phiên. Giữ `cookies.json` trên máy.
 
-## 3. Chạy thử 100 bài rồi nâng lên 10.000
+## 3. Cào bảng tin cơ bản
 
-Chọn một trong hai lệnh. Mỗi lệnh tạo một thư mục chạy riêng.
+Chạy từ `projectCK/yc2`. Lệnh đầu đặt mục tiêu 200.000 bài. Lệnh thứ hai để thử nhanh 100 bài. Mỗi lệnh tạo một lượt mới và in log trong cửa sổ hiện tại.
 
 ```powershell
-.\run_yc2_trial.ps1 -TargetPosts 100
-.\run_yc2_trial.ps1 -TargetPosts 10000
+& .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_basic.py
+& .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_basic.py --target 100
 ```
 
-Với lượt lớn, kiểm tra log có `Target posts for this run: 10000`. Ghi lại đường dẫn ở dòng `Run directory:`. Khi thoát, crawler in `YC2 result` cùng số bài mới, bài trùng, bài thiếu caption, ID/URL không hợp lệ và metadata còn thiếu trong lần thực thi. Nếu Facebook vẫn phản hồi nhưng crawler không ghi được bài mới, crawler phát hiện đứng tiến độ và có thể mở lại phiên. Khi đủ bài và kiểm định qua, script in `Verified 10000 unique posts`. Sau 10–15 phút, có thể lấy số bài mới mỗi phút để ước tính thời gian còn lại.
+Crawler cuộn bảng tin và lọc trùng `post_id` trong cùng lượt. Lệnh không dùng từ khóa, bộ lọc năm hay dữ liệu cũ từ lượt khác. Ghi lại dòng `Run directory:` để chạy tiếp khi cần. Mỗi dòng `[+]` là một bài đã lưu. Thêm `--show` để mở cửa sổ Chromium. Khi kết thúc, xem `validation.json` để biết có đạt mục tiêu hay đã dừng sớm.
+
+### Tính cả dữ liệu YC2 đã cào
+
+```powershell
+& .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_basic.py --include-history
+```
+
+Lệnh kiểm định các JSONL đã lưu trong `.runs`, kể cả dữ liệu parallel, pilot và các tệp theo từ khóa. Chỉ cào số bài mới còn thiếu để đạt mục tiêu chung. Kết quả lọc trùng theo `post_id` nằm trong `merged_posts.jsonl` và báo cáo nằm trong `merged_validation.json` của lượt này. Các tệp nguồn được giữ nguyên.
 
 ## 4. Tiếp tục sau khi dừng hoặc crash
 
 Thay đường dẫn mẫu bằng đúng thư mục ở dòng `Run directory:` của lượt trước. Mục tiêu vẫn là tổng số bài của cả lượt.
 
 ```powershell
-$run = '.\.runs\yc2_trial_YYYYMMDD_HHMMSS_mmm'
-.\run_yc2_trial.ps1 -RunDirectory $run -TargetPosts 10000
+$run = '.\.runs\yc2_basic_YYYYMMDD_HHMMSS_ffffff'
+& .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_basic.py $run
 ```
 
 Giữ nguyên thư mục chạy, đặc biệt là `posts.jsonl` và `yc2_checkpoint.json`. Crawler lưu checkpoint sau khi xử lý xong một trang. Nếu bị ngắt giữa trang, crawler có thể đọc lại trang đó và bỏ qua các bài đã ghi theo ID bài chuẩn. Crawler đọc được ID GraphQL cũ nếu ID khớp URL của bài trong đúng nhóm. Chẳng hạn, nếu đã lưu 3.200 bài, lượt tiếp theo chỉ cần thêm 6.800 bài duy nhất. Dùng thư mục chạy mới nếu lượt cũ được tạo trước khi có trường `date` và `author`.
 
+### Cào bảng tin qua đêm trên Windows
+
+Chạy từ thư mục `projectCK/yc2`. Thay đường dẫn bằng thư mục lượt cần tiếp tục.
+
+```powershell
+& .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_basic.py '.\.runs\yc2_basic_YYYYMMDD_HHMMSS_ffffff' --overnight
+```
+
+Lệnh dùng checkpoint hiện có, đối chiếu `post_id` với dữ liệu trong `.runs` và chỉ lưu bài mới. Console in `[+]` khi ghi bài. Khi bảng tin hết bài mới hoặc ngừng phản hồi, crawler nghỉ 10 phút rồi quét lại. Thêm `--show` nếu muốn thấy Chromium và tải ảnh. Nhấn `Ctrl+C` để dừng.
+
 ## 5. Kiểm tra và sao chép file nộp
+
+Để kiểm định và gộp các lượt đã lưu trong `.runs` mà không mở Facebook, chạy:
+
+```powershell
+& .\.venv-yc2\Scripts\python.exe -X utf8 .\code\merge_runs.py
+```
+
+Lệnh ghi `.runs/merged_posts.jsonl` và `.runs/merged_validation.json`. Báo cáo ghi số tệp nguồn, số dòng đã đọc, số bản ghi trùng bị bỏ và số bài duy nhất đủ trường.
 
 Mỗi dòng là một bài, với năm trường theo thứ tự sau. Ngày dùng định dạng `YYYY/MM/DD` theo giờ Việt Nam. Nếu Facebook thiếu ngày hoặc tác giả, trường tương ứng nhận `null`.
 
@@ -72,25 +98,25 @@ Script lưu `validation.json` cạnh `posts.jsonl`. Xem `unique_posts` để bi�
 
 ```powershell
 $run = '.\.runs\yc2_trial_YYYYMMDD_HHMMSS_mmm'
-& .\.venv-yc2\Scripts\python.exe .\validate_yc2.py (Join-Path $run 'posts.jsonl') --report (Join-Path $run 'validation.json')
+& .\.venv-yc2\Scripts\python.exe .\code\validate_yc2.py (Join-Path $run 'posts.jsonl') --report (Join-Path $run 'validation.json')
 ```
 
-Đối chiếu một số bài gốc ở đầu, giữa và cuối lượt với caption, ngày và tác giả. Sau khi lượt thử in `Verified 10000 unique posts`, dùng đúng đường dẫn lượt đó để kiểm tra mẫu và sao chép:
+Đối chiếu một số bài gốc ở đầu, giữa và cuối lượt với caption, ngày và tác giả. Sau khi `validation.json` có `target_reached: true`, dùng đúng đường dẫn lượt đó để kiểm tra mẫu và sao chép:
 
 ```powershell
 $run = '.\.runs\yc2_trial_YYYYMMDD_HHMMSS_mmm'
 $source = Join-Path $run 'posts.jsonl'
 Get-Content -LiteralPath $source -Encoding UTF8 -TotalCount 1 | ConvertFrom-Json
 New-Item -ItemType Directory -Path '.\output' -Force | Out-Null
-Copy-Item -LiteralPath $source -Destination '.\output\19127616-test-10000-records.jsonl'
+Copy-Item -LiteralPath $source -Destination '.\output\19127616-200000-records.jsonl'
 ```
 
-Khi lượt thử 10.000 đã kiểm tra được việc dừng và chạy tiếp, có thể nâng mục tiêu cùng lượt lên 200.000 bằng `-RunDirectory $run -TargetPosts 200000`. Nếu không còn bài truy cập được trước mốc, giữ kết quả thực tế và báo số bài còn thiếu.
+Lệnh chạy tiếp mặc định đặt mục tiêu 200.000 bài cho cùng lượt. Nếu không còn bài truy cập được trước mốc, giữ kết quả thực tế và báo số bài còn thiếu.
 
 Để kiểm thử checkpoint và bộ đếm bằng dữ liệu giả lập, chạy từ thư mục `yc2`.
 
 ```powershell
-& .\.venv-yc2\Scripts\python.exe -m unittest discover -s . -p 'test_*.py' -v
+& .\.venv-yc2\Scripts\python.exe -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
 ## 6. Chạy YC2 bằng Docker

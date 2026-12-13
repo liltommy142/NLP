@@ -30,7 +30,7 @@ from pathlib import Path
 import aiohttp
 from playwright.async_api import async_playwright
 from dotenv import load_dotenv
-from yc2_progress import Progress, facebook_post_id, group_post_url_parts
+from yc2_progress import Progress, facebook_post_id, group_post_url_parts, load_known_ids
 # from ocr_api.clc_ocr import clc_ocr, clc_ocr_compare
 # from util.utils import update_data
 # from util.multiple_api import call_api
@@ -503,7 +503,7 @@ def process_yc2_response(state, request, is_feed, parsed_lines, best_cursor, com
             if pid is None:
                 state.progress.counts["invalid_identity"] += 1
                 continue
-            if pid in state.progress.ids:
+            if pid in state.progress.ids or pid in state.progress.known_ids:
                 state.progress.counts["duplicates"] += 1
                 continue
             caption, _ = extract_post_info(node)
@@ -719,7 +719,7 @@ async def run_session(conn, progress=None):
 
         async def intercept_route(route):
             req = route.request
-            if req.resource_type in ("image", "media", "font"):   # bo tai tai nguyen nang
+            if HEADLESS and req.resource_type in ("image", "media", "font"):
                 await route.abort(); return
             if ("graphql" in req.url and req.method == "POST" and req.post_data
                     and "GroupsCometFeedRegularStoriesPaginationQuery" in req.post_data):
@@ -821,6 +821,8 @@ async def run_session(conn, progress=None):
                         _empty_sessions += 1
                     _from_top = _empty_sessions >= 2 or bool(progress is not None and saved_cursor and not made_progress)
                     await close_session("feed_silent")
+                    if progress is not None and LOOP_FOREVER:
+                        return True
                     if _empty_sessions >= EMPTY_SESSIONS_MAX:
                         await send_telegram("🚨 <b>Crawler khong thay bai nao</b> sau %d phien lien tiep (feed im).%sGroup: <code>%s</code>%sKiem tra da join group chua / cookies / giao dien FB." % (EMPTY_SESSIONS_MAX, chr(10), GROUP_URL, chr(10)))
                         print(f"⏹ {_empty_sessions} phien rong lien tiep — dung han (khong lap im lang).", flush=True)
@@ -833,6 +835,8 @@ async def run_session(conn, progress=None):
                     await diag(page, state, "khong_bai")
                     _from_top = _empty_sessions >= 2 or bool(progress is not None and saved_cursor and not made_progress)
                     await close_session("no_new_posts")
+                    if progress is not None and LOOP_FOREVER:
+                        return True
                     if _empty_sessions >= EMPTY_SESSIONS_MAX:
                         await send_telegram(f"🚨 <b>Crawler khong thay bai nao</b> sau {EMPTY_SESSIONS_MAX} phien lien tiep.\nGroup: <code>{GROUP_URL}</code>\nKiem tra da join group chua / cookies / giao dien FB.")
                         return True                    # dung han, khong lap im lang
@@ -859,7 +863,7 @@ async def run_session(conn, progress=None):
         if pending:
             await asyncio.wait(pending, timeout=state.post_timeout)
         await close_session()
-    if LOOP_FOREVER and not (TARGET_POSTS and state.total >= TARGET_POSTS):   # dung vi 300 bai trung
+    if progress is None and LOOP_FOREVER and not (TARGET_POSTS and state.total >= TARGET_POSTS):
         print(f"😴 Cham vung da cao — nghi {LOOP_SLEEP}s roi quet lai tu dau feed.", flush=True)
         _from_top = True
         await asyncio.sleep(LOOP_SLEEP)
@@ -868,6 +872,7 @@ async def run_session(conn, progress=None):
 
 
 async def main():
+    global _empty_sessions, _from_top
     conn = None
     try:
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -877,6 +882,10 @@ async def main():
             # Hold a process-wide writer lock; SQLite releases it on termination.
             conn.execute("BEGIN IMMEDIATE")
             progress = Progress(POSTS_JSONL, GROUP_URL, DRY_RUN)
+            history = os.getenv("YC2_HISTORY_DIR")
+            if history:
+                progress.known_ids = load_known_ids(Path(history), OUTPUT_DIR, progress.group_id)
+                print(f"Loaded {len(progress.known_ids):,} known YC2 post IDs", flush=True)
         restarts = 0
         while not (progress is not None and TARGET_POSTS and progress.total >= TARGET_POSTS):
             try:
@@ -889,7 +898,16 @@ async def main():
                 await send_error_telegram("run_session", e)
                 done = False
             if done:
-                break
+                if (not LOOP_FOREVER or progress is None
+                        or progress.stop_reason not in {"end_of_feed", "feed_silent", "no_new_posts"}
+                        or (TARGET_POSTS and progress.total >= TARGET_POSTS)):
+                    break
+                print(f"YC2: {progress.stop_reason}; saved: {progress.total}. Rescan in {LOOP_SLEEP}s.", flush=True)
+                _empty_sessions = 0
+                _from_top = True
+                restarts = 0
+                await asyncio.sleep(LOOP_SLEEP)
+                continue
             restarts += 1
             if MAX_RESTARTS and restarts > MAX_RESTARTS:
                 print(f"⏹ Da khoi dong lai {MAX_RESTARTS} lan — dung.", flush=True)

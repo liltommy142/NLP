@@ -1,0 +1,32 @@
+# Lấy từ khóa tìm kiếm từ caption YC2
+
+Chạy từ `projectCK/yc2` để xem tất cả cụm chữ Hán đủ điều kiện, theo số bài chứa cụm. Mỗi cụm được đếm tối đa một lần trên mỗi `post_id`. Mặc định một cụm phải xuất hiện trong ít nhất 20 bài.
+
+```powershell
+& .\.venv-yc2\Scripts\python.exe -X utf8 .\keyword\extract_keywords.py .\.runs\yc2_parallel_50000\posts.jsonl
+```
+
+Có thể nhập nhiều tệp JSONL trong cùng lệnh hoặc thêm `--output .\keyword\keywords.json` để lưu danh sách. Dùng `--limit` để đổi số cụm xuất ra và `--min-posts` để đặt số bài tối thiểu cho mỗi cụm.
+
+Các mục là cụm liên tiếp từ 2 đến 4 chữ Hán trong caption, dùng làm ứng viên thử tìm kiếm. Số bài phản ánh dữ liệu đã cào. Một cụm phổ biến trong kho hiện có vẫn có thể trả về ít bài mới khi tìm trên Facebook.
+
+## Cào theo danh sách từ khóa
+
+```powershell
+& .\.venv-yc2\Scripts\python.exe -X utf8 .\keyword\extract_keywords.py .\.runs\yc2_parallel_50000\posts.jsonl --output .\keyword\keywords.json
+& .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\crawl_keywords.py
+```
+
+Crawler mở tối đa 10 phiên đồng thời từ danh sách `keywords.json`. Mỗi phiên mở một Chromium riêng, giữ một từ khóa và quét từ năm hiện tại lùi về 2012. [Mục Giới thiệu của nhóm](https://www.facebook.com/groups/322453387859386/about/) ghi ngày tạo 29/11/2012. Khi xong một năm, crawler lưu `checkpoint.json` và `crawl.log`, kiểm định JSONL của năm đó rồi thêm bài mới vào `.runs/yc2_keyword_search/posts.jsonl`. Tệp gộp cũ được dùng làm nguồn và giữ nguyên. Dùng `--base` nếu muốn chỉ định tệp gốc khác, hoặc `--oldest-year` để đổi năm cũ nhất.
+
+Chạy lại cùng lệnh để bỏ qua các năm đã gộp. Năm dang dở được quét lại từ đầu kết quả tìm kiếm và lọc theo ID đã lưu. `--show` mở cửa sổ Chromium để quan sát.
+
+## Chạy lặp từ trích từ khóa đến gộp dữ liệu
+
+```powershell
+& .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_keyword_cycle.py
+```
+
+Mỗi vòng trích từ khóa đủ điều kiện từ `.runs/merged_posts.jsonl`, chọn tối đa 10 từ khóa chưa hoàn tất, cào song song rồi kiểm định và gộp lại toàn bộ `.runs`. Sau khi gộp thành công, lệnh đánh dấu các từ khóa của vòng đó trong `.runs/keyword_cycle.json`. Vòng sau bỏ qua các từ đã đánh dấu. Lệnh tự dừng khi không còn từ khóa đủ điều kiện chưa quét. Nếu chưa có bản gộp, lệnh tạo bản đầu tiên từ dữ liệu cũ trước khi trích từ khóa.
+
+Nhấn `Ctrl+C` để dừng. Chạy lại cùng lệnh để tiếp tục bước dang dở. Nếu một bước lỗi, lệnh báo lỗi và giữ trạng thái để chạy tiếp. Dùng `--limit`, `--oldest-year` và `--pause-minutes` để đổi số từ khóa, năm cũ nhất và thời gian nghỉ.

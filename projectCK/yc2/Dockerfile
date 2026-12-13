@@ -7,7 +7,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.txt
 
-COPY crawler.py login.py yc2_progress.py ./
+COPY code/crawler.py code/login.py code/yc2_progress.py ./
 
 # Trang thai + ket qua ghi ra /data (mount volume de song sot qua cac lan restart)
 ENV OUTPUT_DIR=/data \

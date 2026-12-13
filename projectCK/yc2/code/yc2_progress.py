@@ -37,6 +37,30 @@ def facebook_post_id(value):
     return match[1] if match else None
 
 
+def history_post_files(history):
+    paths = set(history.glob("yc2_*/posts.jsonl"))
+    paths.update(history.glob("yc2_search_pilot_*/trial_*.jsonl"))
+    for shards in history.glob("yc2_*/shards"):
+        paths.update(shards.rglob("posts.jsonl"))
+    return paths
+
+
+def load_known_ids(history, output, group_id):
+    paths = history_post_files(history)
+    paths.update(output.glob("shards/*/posts.jsonl"))
+    ids = set()
+    for path in paths:
+        with path.open("rb") as source:
+            for line in source:
+                if not line.endswith(b"\n"):
+                    break
+                row = json.loads(line)
+                pid = facebook_post_id(row["post_id"])
+                if pid and group_post_url_parts(row["url"]) == (group_id, pid):
+                    ids.add(pid)
+    return ids
+
+
 class Progress:
     def __init__(self, output, group_url, dry_run=False):
         self.output = output
@@ -45,6 +69,7 @@ class Progress:
         self.group_id = urlsplit(group_url).path.strip("/").split("/")[-1]
         self.dry_run = dry_run
         self.ids = set()
+        self.known_ids = set()
         self.counts = Counter()
         self.stop_reason = None
         self.load_records()
