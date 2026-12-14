@@ -41,3 +41,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($before -ne (Get-FileHash cookies.json).Hash) { throw 'Cookie file changed' }
           if (Test-Path .runs) { throw 'Diagnostic wrote to runs' }
+      - name: Check independent W1 and W2 with real offline Chromium pages
+        working-directory: projectCK/yc2
+        env:
+          YC2_REAL_BROWSER: "1"
+        run: python -X utf8 -m unittest discover -s tests -p test_workers.py -v

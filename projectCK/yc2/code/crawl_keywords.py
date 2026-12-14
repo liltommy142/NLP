@@ -8,7 +8,7 @@ import os
 import re
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, nullcontext
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -21,7 +21,7 @@ from yc2_browser import chromium, load_cookies, new_context
 from yc2_filter import post_issue
 from validate_yc2 import validate
 from search_stats import refresh
-from yc2_progress import (PHOTO_RUNS, Progress, facebook_post_id, check_cooldown, cooldown_until,
+from yc2_progress import (PHOTO_RUNS, Progress, accept_post, facebook_post_id, check_cooldown, cooldown_until,
                           is_rate_error, respect_retry_after)
 
 
@@ -269,8 +269,9 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
                 else:
                     if len(seen) >= getattr(progress, "target", DEFAULT_TARGET):
                         raise TargetReached
-                    progress.append(pid, f"{GROUP_URL}posts/{pid}/", caption, author=author, date=date)
-                    seen.add(pid)
+                    if not accept_post(progress, seen, pid, f"{GROUP_URL}posts/{pid}/", caption,
+                                       author=author, date=date):
+                        progress.counts["duplicates"] += 1
                     if len(seen) >= getattr(progress, "target", DEFAULT_TARGET):
                         raise TargetReached
 
@@ -422,6 +423,9 @@ async def collect_all(args, keywords):
         if previous.complete_total != previous.total:
             raise ValueError(f"Incomplete keyword shard: {path}")
         seen.update(previous.ids)
+    registry = getattr(args, "registry", None)
+    if registry is not None:
+        seen = registry
     if len(seen) >= target:
         for path in args.output.glob("shards/*/*/posts.jsonl"):
             append_unique(path, export)
@@ -482,7 +486,7 @@ async def collect_all(args, keywords):
         raise SystemExit(RATE_LIMIT_EXIT)
     check_cooldown(cooldown)
     cookies = load_cookies(args.cookies)
-    throttled = asyncio.Event()
+    throttled = registry.throttled if registry is not None else asyncio.Event()
     login_required = asyncio.Event()
     stalled = asyncio.Event()
     reached = asyncio.Event()
@@ -516,6 +520,8 @@ async def collect_all(args, keywords):
                 if state["status"] != "collected" or not state.get("verified_end"):
                     state.update(keyword=keyword, year=year, scrolls=0)
                     start = time.monotonic()
+                    if registry is not None:
+                        registry.log(f"Starting {keyword} {year}")
                     initial_posts = progress.total
                     state.update(status="crawling", verified_end=False, attempts=state.get("attempts", 0) + 1)
                     state.pop("retry_after", None)
@@ -615,9 +621,10 @@ async def collect_all(args, keywords):
         finally:
             await asyncio.wait_for(context.close(), 30)
 
-    async with async_playwright() as playwright:
+    # W1 owns one browser across batches. Standalone commands own their browser here.
+    shared_browser = registry.browser if registry is not None else None
+    async with (nullcontext() if shared_browser is not None else async_playwright()) as playwright:
         slots = asyncio.Semaphore(concurrency)
-        shared_browser = None
 
         async def with_slot(word, scheduled):
             async with slots:

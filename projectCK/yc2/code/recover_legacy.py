@@ -126,13 +126,17 @@ class UrlWorker:
                 await asyncio.wait_for(context.close(), 30)
 
 
-async def search_batch(root, output, plan, show, companion=None):
+async def search_batch(root, output, plan, show, companion=None, *, registry=None):
     schedule = {}
     for item in plan:
         schedule.setdefault(item["keyword"], []).append(item["year"])
     worker = SimpleNamespace(year_plan=schedule, new_only=True, cycle_worker=True, concurrency=1,
                              stop_on_limit=True, companion=companion, show=show, cookies=root / "cookies.json",
                              output=output, base=output.parent / "merged_posts.jsonl")
+    if registry is not None:
+        worker.registry = registry
+        worker.target = registry.target
+        worker.base = registry.folder / "base.jsonl"
     try:
         await search.run(worker)
     except SystemExit as exc:
@@ -148,24 +152,29 @@ async def search_batch(root, output, plan, show, companion=None):
         raise
 
 
-async def recover_searches(root, args):
-    runs = root / PHOTO_RUNS
+def prepare_archive(runs):
     output = runs / "yc2_recovery"
     base = runs / "merged_posts.jsonl"
     before = photo_ids(runs)
+    snapshot = output / "before_recovery.jsonl"
+    if before and not snapshot.exists():
+        output.mkdir(exist_ok=True)
+        temporary = snapshot.with_suffix(".tmp")
+        shutil.copyfile(base, temporary)
+        temporary.replace(snapshot)
+    if history_post_files(runs):
+        publish(runs, preserve=before)
+    elif before:
+        raise ValueError("Restore the source photo runs before merging. Existing file kept.")
+    else:
+        base.touch(exist_ok=True)
+
+
+async def recover_searches(root, args):
+    runs = root / PHOTO_RUNS
+    output = runs / "yc2_recovery"
     if not args.dry_run:
-        snapshot = output / "before_recovery.jsonl"
-        if before and not snapshot.exists():
-            output.mkdir(exist_ok=True)
-            temporary = snapshot.with_suffix(".tmp")
-            shutil.copyfile(base, temporary)
-            temporary.replace(snapshot)
-        if history_post_files(runs):
-            publish(runs, preserve=before)
-        elif before:
-            raise ValueError("Restore the source photo runs before merging. Existing file kept.")
-        else:
-            base.touch(exist_ok=True)
+        prepare_archive(runs)
     candidates = {}
     legacy = set()
     for pid, row, status in classified(root):

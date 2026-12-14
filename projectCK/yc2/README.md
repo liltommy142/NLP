@@ -148,6 +148,33 @@ Sau khi gộp dữ liệu mới, chạy lệnh chỉ đọc sau để phân lo�
 
 `seen_with_photo` đếm các ID cũ đã gặp lại trong bản gộp có ảnh. Với những ID còn lại, báo cáo liệt kê số caption ngắn, thuộc mẫu loại trừ, thiếu ngày hoặc tác giả, và số bài còn phải tra ảnh (`pending_photo_check`). Nếu chưa có bản gộp mới, chưa có ID nào được đối chiếu thành công. Không cộng số bài đang chờ vào mục tiêu.
 
+### Chạy song song trong các cửa sổ riêng trên Windows
+
+Dừng các lệnh cào trước đó. Từ `projectCK/yc2`, giữ nguyên `cookies.json`, kho cũ `.runs/merged_posts.jsonl` và toàn bộ thư mục nguồn `.runs/photos/yc2_*`. Chạy **một lệnh** để thử một cặp từ khóa–năm và tối đa 5 URL cũ.
+
+```powershell
+& .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_workers.py --show --max-pairs 1 --url-limit 5
+```
+
+Cửa sổ chính in PID từng tiến trình. Windows mở thêm ba cửa sổ console, mỗi cửa sổ tự đóng khi hết việc. Sau khi W3 tạo kế hoạch đầu tiên, W1 và W2 có thể mở hai Chromium riêng bằng cùng phiên Facebook đã lưu. Bỏ `--show` để ẩn trình duyệt. Nếu một hàng đợi đã hết, chỉ trình duyệt có việc mới mở.
+
+| Cửa sổ | Công việc |
+| --- | --- |
+| W1-search | Tìm bài theo từ khóa và năm. Nhận cả bài mới lẫn bài cũ vừa xác nhận đạt bộ lọc ảnh. Giữ checkpoint trong `.runs/photos/yc2_recovery/shards/`. |
+| W2-urls | Mở từng URL cũ chưa xác minh, kiểm tra ID, caption và bằng chứng ảnh. Bỏ qua ID đã nhận hoặc đã hoãn. Lưu trong `.runs/photos/yc2_legacy_verified/`. |
+| W3-plan | Xếp hạng cụm 2–4 chữ Hán theo năm trên caption hợp lệ của hai kho lúc bắt đầu. Chuẩn bị trước một lô, loại các cặp đã xong, chưa đến hạn hoặc cần duyệt. |
+| W4-merge | Cửa sổ chính. Báo tiến độ mỗi 10 giây, gộp khi có thay đổi mỗi 60 giây và gộp lần cuối khi dừng. Có thể đổi khoảng gộp bằng `--merge-every 120`. |
+
+W1 có thể sang lô kế tiếp khi W2 vẫn đang mở một URL. W2 tiếp tục khi W1 hết cặp tìm kiếm. Hai tiến trình dùng chung chỉ mục ID để cùng một bài chỉ được nhận một lần. `Search +N` và `URL +N` là số bài được mỗi tiến trình nhận trong phiên, có thể bao gồm bài cũ vừa xác nhận ảnh. Kiểm tra tổng `complete_posts` tại `.runs/photos/merged_validation.json` sau khi gộp.
+
+Khi lượt thử kết thúc và Facebook cho phép tiếp tục, chạy lệnh sau cho đến khi đạt 200.000 bài đủ trường, hết việc hoặc gặp điều kiện dừng.
+
+```powershell
+& .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_workers.py --show
+```
+
+Nhấn **Ctrl+C ở W4** rồi chờ `Final merge` nếu có dữ liệu. Khi gặp giới hạn Facebook hoặc yêu cầu đăng nhập, cả hai bên dừng. Chạy lại cùng lệnh sau thời gian chờ hoặc sau khi đăng nhập lại. Chương trình dựng lại chỉ mục từ JSONL đã lưu. Các URL hoãn cần xử lý riêng bằng `verify_legacy.py --retry`. Hai trình duyệt có thể chạm giới hạn chung sớm hơn. Chế độ cũ `recover_legacy.py --parallel` vẫn dùng một Chromium và đợi cả hai bên ở cuối mỗi lô.
+
 ### Phục hồi kho cũ theo từ khóa rồi kiểm tra URL
 
 Dừng các lượt cào khác. Giữ cả `.runs/merged_posts.jsonl` cũ, `.runs/photos/merged_posts.jsonl` và các thư mục nguồn `.runs/photos/yc2_*` trên máy. Chạy từ `projectCK/yc2` với phiên Facebook đã lưu ở mục 2. Lệnh sau tự chọn từ khóa, kiểm tra ảnh, gộp và chuyển sang các URL còn lại.
@@ -173,7 +200,7 @@ Nếu báo lỗi ngay sau `Parallel URL checks` và `urls_checked` bằng 0, th�
 
 `Offline check passed` xác nhận Chromium và các cookie cần thiết có trên máy. Chỉ Facebook mới xác nhận phiên còn đăng nhập và được phép tìm kiếm. Khi đã hết hạn chờ, chạy thử một lô nhỏ như bên dưới.
 
-#### Vừa tìm bài mới vừa xác minh URL cũ
+#### Tìm bài và xác minh URL theo lô trong cùng một Chromium
 
 Khi Facebook cho phép truy cập, có thể thử một lô nhỏ với một phiên tìm kiếm và một phiên kiểm tra URL. Chỉ chạy một lệnh trong một cửa sổ PowerShell.
 
