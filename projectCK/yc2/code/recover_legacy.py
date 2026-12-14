@@ -87,12 +87,52 @@ def show_plan(plan):
         print(f"  {item['keyword']} {item['year']}  +{item['extra']:,}")
 
 
-async def search_batch(root, output, plan, show):
+class UrlWorker:
+    """Bounded direct checks under the recovery lock. Only the parent merges."""
+
+    def __init__(self, runs, candidates, pending, covered, limit, show):
+        self.runs = runs
+        self.show = show
+        self.limit = limit
+        self.checked = self.accepted = 0
+        self.candidates = candidates
+        self.pending = pending
+        self.covered = covered
+
+    async def __call__(self, playwright, cookies, seen, stopped, target):
+        self.seen, self.stopped, self.target = seen, stopped, target
+        folder = self.runs / "yc2_legacy_verified"
+        folder.mkdir(exist_ok=True)
+        with closing(sqlite3.connect(folder / "review.sqlite3")) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS deferred(id TEXT PRIMARY KEY, reason TEXT, checked REAL)")
+            deferred = {pid for pid, in db.execute("SELECT id FROM deferred")}
+            tasks = []
+            for overlap in (False, True):
+                for pid, row in self.candidates.items():
+                    if len(tasks) >= self.limit:
+                        break
+                    if (pid in self.pending and pid not in seen and pid not in deferred
+                            and (pid in self.covered) == overlap):
+                        tasks.append((pid, row))
+            if not tasks or stopped():
+                return
+            progress = verify_legacy.Progress(folder / "posts.jsonl", search.GROUP_URL)
+            print(f"Parallel URL checks: up to {len(tasks)}.", flush=True)
+            browser = await playwright.chromium.launch(headless=not self.show, chromium_sandbox=True)
+            try:
+                context = await browser.new_context()
+                await context.add_cookies(cookies)
+                await verify_legacy.process(tasks, db, progress, context, self.runs, shared=self)
+            finally:
+                await browser.close()
+
+
+async def search_batch(root, output, plan, show, companion=None):
     schedule = {}
     for item in plan:
         schedule.setdefault(item["keyword"], []).append(item["year"])
     worker = SimpleNamespace(year_plan=schedule, new_only=True, cycle_worker=True, concurrency=1,
-                             stop_on_limit=True, show=show, cookies=root / "cookies.json",
+                             stop_on_limit=True, companion=companion, show=show, cookies=root / "cookies.json",
                              output=output, base=output.parent / "merged_posts.jsonl")
     try:
         await search.run(worker)
@@ -145,7 +185,8 @@ async def recover_searches(root, args):
     if empty_batches < 2:
         excluded = exclusions(runs)
         index = build_index(candidates, args.min_gain)
-    del candidates
+    urls_left = args.url_limit
+    parallel = getattr(args, "parallel", False)
     while pending and len(photos) < search.DEFAULT_TARGET and empty_batches < 2:
         size = min(args.batch_size, budget) if budget is not None else args.batch_size
         plan = rank(index, pending, excluded, size, args.min_gain)
@@ -159,8 +200,13 @@ async def recover_searches(root, args):
         output.mkdir(exist_ok=True)
         search.save_json(output / "plan.json", {"pending": len(pending), "pairs": plan})
         pairs = {(item["keyword"], item["year"]) for item in plan}
+        companion = None
+        if parallel and urls_left:
+            covered = set().union(*(index[pair] for pair in pairs))
+            companion = UrlWorker(runs, candidates, pending, covered,
+                                  min(args.urls_per_batch, urls_left), args.show)
         try:
-            await search_batch(root, output, plan, args.show)
+            await search_batch(root, output, plan, args.show, companion)
         finally:
             # Even an aborted page may already have committed complete rows.
             if history_post_files(runs):
@@ -172,25 +218,29 @@ async def recover_searches(root, args):
             photos = current
             completed = all(search.year_merged(search.load_year_checkpoint(
                 search.keyword_folder(output, word) / str(year) / "checkpoint.json")) for word, year in pairs)
-            empty_batches = empty_batches + 1 if completed and not recovered else 0
+            checked = companion.checked if companion else 0
+            direct = companion.accepted if companion else 0
+            urls_left -= checked
+            empty_batches = empty_batches + 1 if completed and len(recovered) == direct else 0
             summary = dict(empty_batches=empty_batches, recovered=len(recovered), new_posts=len(new),
+                           urls_checked=checked, recovered_by_url=direct,
                            pending_photo_check=len(pending), complete_posts=len(photos))
             search.save_json(output / "last_batch.json", summary)
             print(f"Batch: {summary}", flush=True)
 
         excluded.update(pairs)
-        if not completed and not recovered and not new:
+        if not completed and len(recovered) == direct and not new:
             raise verify_legacy.Pause("Incomplete search batch with no additions. Check retry_queue.json.")
         if budget is not None:
             budget -= len(plan)
             if budget == 0:
                 break
     if budget is not None:
-        print("Pilot finished. No individual URLs opened.")
+        print("Pilot finished. Skipping the final URL queue.")
         return 0
     if empty_batches >= 2:
         print("Two completed batches without recovered IDs. Switching to URL checks.")
-    limit = min(len(pending), args.url_limit, search.DEFAULT_TARGET - len(photos))
+    limit = min(len(pending), urls_left, search.DEFAULT_TARGET - len(photos))
     if args.dry_run:
         print(f"Would check up to {limit:,} unchecked URLs.")
         return 0
@@ -219,18 +269,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true", help="preview one batch offline without writing")
     parser.add_argument("--show", action="store_true", help="show Chromium")
-    parser.add_argument("--max-pairs", type=int, help="pilot only: cap keyword-year pairs and skip direct checks")
+    parser.add_argument("--parallel", action="store_true", help="check old URLs alongside each keyword batch")
+    parser.add_argument("--urls-per-batch", type=int, default=10, help="parallel URL checks per batch (default 10)")
+    parser.add_argument("--max-pairs", type=int, help="pilot: limit keyword-year pairs and skip final URL queue")
     parser.add_argument("--batch-size", type=int, default=5, help="re-rank after this many searches")
     parser.add_argument("--min-gain", type=int, default=20, help="minimum additional pending IDs per pair")
-    parser.add_argument("--url-limit", type=int, default=search.DEFAULT_TARGET, help="cap final direct checks")
+    parser.add_argument("--url-limit", type=int, default=search.DEFAULT_TARGET, help="total URL checks across parallel batches and the final queue")
     args = parser.parse_args()
-    if min(args.batch_size, args.min_gain, args.url_limit) < 1 or (
+    if min(args.batch_size, args.min_gain, args.url_limit, args.urls_per_batch) < 1 or (
             args.max_pairs is not None and args.max_pairs < 1):
         parser.error("limits must be positive")
     try:
         asyncio.run(recover(ROOT, args))
     except (verify_legacy.Pause, KeyboardInterrupt) as error:
-        print(f"PAUSED | {str(error) or 'Interrupted'}. Resume with the same command.")
+        reason = (str(error) or "Interrupted").rstrip(".")
+        print(f"PAUSED | {reason}. Resume with the same command.")
     except search.BrowserError:
         parser.exit(1, "Check Chromium and Facebook login. Saved rows are kept.\n")
     except (OSError, ValueError, sqlite3.Error) as error:

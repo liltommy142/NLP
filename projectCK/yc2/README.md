@@ -146,12 +146,28 @@ Dừng các lượt cào khác. Giữ cả `.runs/merged_posts.jsonl` cũ, `.run
 & .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\recover_legacy.py --show
 ```
 
-Để xem trước, thêm `--dry-run`. Lệnh này chỉ đọc hai bản gộp và checkpoint, không mở Facebook và không ghi tệp. Để thử tối đa 5 cặp từ khóa và năm với Facebook, thêm `--max-pairs 5` thay cho `--dry-run`. Lượt thử vẫn lưu bài đạt và bỏ qua bước mở từng URL. Sau đó chạy lệnh chính để tiếp tục.
+Để xem trước, thêm `--dry-run`. Lệnh này chỉ đọc hai bản gộp và checkpoint, không mở Facebook và không ghi tệp. Để thử tối đa 5 cặp từ khóa và năm với Facebook, thêm `--max-pairs 5` thay cho `--dry-run`. Lượt thử vẫn lưu bài đạt và bỏ qua hàng đợi URL cuối cùng. Sau đó chạy lệnh chính để tiếp tục.
+
+#### Vừa tìm bài mới vừa xác minh URL cũ
+
+Khi Facebook cho phép truy cập, có thể thử một lô nhỏ với một phiên tìm kiếm và một phiên kiểm tra URL. Chỉ chạy một lệnh trong một cửa sổ PowerShell.
+
+```powershell
+& .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\recover_legacy.py --parallel --max-pairs 1 --urls-per-batch 2 --show
+```
+
+Bỏ `--max-pairs 1` để tiếp tục các lô và xử lý hàng đợi cuối. Mặc định `--parallel` cho phép kiểm tra tối đa 10 URL mỗi lô. Bỏ `--parallel` để trở về tuần tự. Tăng số yêu cầu đồng thời có thể làm Facebook giới hạn sớm hơn.
+
+- Luồng URL ưu tiên ID ngoài dự đoán của lô, bỏ qua ID đã xác nhận hoặc hoãn. Cả hai luồng kiểm tra chung ID trước khi ghi. Mỗi luồng giữ tệp nguồn riêng, chương trình chỉ gộp sau khi cả hai đã đóng tệp.
+- `urls_checked` đếm lượt kiểm tra URL đã bắt đầu. `recovered_by_url` nằm trong `recovered`. Bài tìm được qua URL không làm tăng hiệu quả ước tính của luồng từ khóa.
+- Khi phát hiện giới hạn, chương trình dừng mở thêm trang, giữ các dòng đã ghi và áp dụng thời gian nghỉ chung. Chạy lại cùng lệnh khi hết hạn. Có thể dùng `--dry-run` để xem kế hoạch ngoại tuyến trong lúc chờ.
+
+#### Chọn từ khóa và gộp kết quả
 
 1. Lọc theo ID chuẩn, caption và metadata như `audit_legacy.py`. Chỉ dùng các bài còn chờ để chọn cụm 2–4 chữ Hán theo năm. Trong mỗi lô, mỗi ID chỉ đóng góp một lần vào độ phủ ước tính. `Projected coverage` là dự đoán từ caption.
 2. Mặc định chạy lần lượt 5 cặp mỗi lô, mỗi cặp cần phủ thêm ít nhất 20 ID trong lô. Có thể thay đổi bằng `--batch-size` và `--min-gain`. Bỏ qua cặp đã xác nhận hết trang trong kho ảnh. Chỉ lưu bài vượt bộ lọc ảnh và đủ năm trường theo dữ liệu Facebook hiện tại. Bài mới ngoài kho cũ cũng được nhận.
 3. Sau mỗi lô, gộp theo ID rồi xếp hạng lại dựa trên bài còn chờ. `recovered` đếm ID đang chờ đã tìm thấy ảnh trong lô, `new_posts` đếm bài mới ngoài kho cũ. `complete_posts` là tổng đã gộp. `pending_photo_check` vẫn bao gồm bài hoãn.
-4. Khi hết cặp đủ độ phủ hoặc hai lô hoàn tất liên tiếp không phục hồi thêm ID, chương trình chuyển sang `verify_legacy.py` để mở từng URL chưa kiểm tra. Dùng `--url-limit 100` nếu chỉ muốn mở tối đa 100 URL ở bước cuối. Để thử lại các URL đã hoãn, xem mục tiếp theo. Chương trình dừng khi đạt 200.000 bài đủ trường.
+4. Khi hết cặp đủ độ phủ hoặc hai lô hoàn tất liên tiếp không phục hồi thêm ID, chương trình chuyển sang `verify_legacy.py` để mở từng URL chưa kiểm tra. Dùng `--url-limit 100` để giới hạn tổng cộng 100 URL trong lần chạy, kể cả bước song song. Để thử lại các URL đã hoãn, xem mục tiếp theo. Chương trình dừng khi đạt 200.000 bài đủ trường.
 
 Chạy lại cùng lệnh sau Ctrl+C hoặc khi đã hết giới hạn và đăng nhập hợp lệ. Bước tìm kiếm dừng ngay khi Facebook báo giới hạn, tôn trọng `Retry-After` và đặt thời gian nghỉ một giờ nếu không có hạn chờ. Kết quả đã ghi trong từng thư mục năm vẫn được gộp khi chạy lại. Tìm kiếm dở có thể được xếp hạng lại và đọc từ đầu, các ID đã lưu được bỏ qua.
 
