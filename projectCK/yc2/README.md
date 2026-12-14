@@ -61,6 +61,16 @@ $env:COOKIES_OUT = Join-Path $PWD 'cookies.json'
 
 Sau khi đăng nhập trong Chromium, quay lại PowerShell và nhấn Enter để lưu phiên. `cookies.json` chỉ được cập nhật khi có cookie xác thực Facebook. Lệnh cào bảng tin đọc tệp này trực tiếp. Giữ tệp trên máy.
 
+YC2 cũng đọc được bản xuất JSON từ Cookie-Editor của phiên Facebook trên máy bạn. Lưu tệp tại `projectCK/yc2/cookies.json`. Bộ đọc chỉ nạp cookie thuộc Facebook, chuyển `sameSite` và `expirationDate` sang định dạng Playwright trong bộ nhớ và giữ nguyên tệp gốc. Nếu có lỗi dạng `Cookie #2: invalid sameSite`, số thứ tự tính từ 1 trong danh sách gốc. Chỉ chia sẻ thông báo lỗi, không gửi tệp hay giá trị cookie.
+
+Kiểm tra cả hai phiên Chromium ngoại tuyến trước khi chạy:
+
+```powershell
+& .\.venv-yc2\Scripts\python.exe -X utf8 .\code\recover_legacy.py --check-browser --parallel --show
+```
+
+Nếu vẫn báo lỗi cookie, dùng `code/login.py` như hướng dẫn ở trên để đăng nhập lại. Sao lưu tệp cũ ở nơi riêng tư trước khi thay. Đọc được cookie trên máy chưa xác nhận Facebook còn chấp nhận phiên.
+
 ## 3. Cào bảng tin cơ bản
 
 Chạy từ `projectCK/yc2`. Lệnh đầu đặt mục tiêu 200.000 bài. Lệnh thứ hai để thử nhanh 100 bài. Mỗi lệnh tạo một lượt mới và in log trong cửa sổ hiện tại.

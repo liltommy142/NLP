@@ -30,6 +30,7 @@ from pathlib import Path
 import aiohttp
 from playwright.async_api import async_playwright
 from dotenv import load_dotenv
+from yc2_browser import StartupError, add_cookies, load_cookies
 from yc2_filter import HAN, post_issue, caption_issue
 from yc2_progress import (Progress, complete_metadata, facebook_post_id, group_post_url_parts,
                           load_known_ids, save_session_cookies, is_rate_error, respect_retry_after, check_cooldown)
@@ -780,7 +781,7 @@ async def run_session(conn, progress=None):
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                        "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         if COOKIES_FILE.exists():
-            await context.add_cookies(json.loads(COOKIES_FILE.read_text(encoding="utf-8-sig")))
+            await add_cookies(context, load_cookies(COOKIES_FILE), "feed")
             print(f"🍪 Da nap cookies tu {COOKIES_FILE}", flush=True)
         page = await context.new_page()
 
@@ -971,6 +972,8 @@ async def main():
                     progress.stop_reason = None
                 done = await run_session(conn, progress)
                 failures = failures + 1 if progress and progress.stop_reason == "session_error" else 0
+            except StartupError as error:
+                raise SystemExit(str(error)) from None
             except Exception as e:
                 if progress is not None and isinstance(e, OSError):
                     print(f"YC2 result: storage_error; saved: {progress.total}", file=sys.stderr, flush=True)
