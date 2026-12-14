@@ -489,7 +489,7 @@ async def collect_all(args, keywords):
     consecutive_limits = 0
 
     def stopped():
-        return any(event.is_set() for event in (throttled, login_required, stalled, reached))
+        return len(seen) >= target or any(event.is_set() for event in (throttled, login_required, stalled, reached))
 
     async def keyword_session(browser, keyword, scheduled):
         nonlocal consecutive_errors, consecutive_limits
@@ -644,7 +644,7 @@ async def collect_all(args, keywords):
             # Both collectors share one event loop and canonical ID set. Wait
             # for both to close their writers before recovery publishes a batch.
             tasks = [asyncio.create_task(searches()), asyncio.create_task(
-                companion(playwright, cookies, seen, stopped, target))]
+                companion(playwright, cookies, seen, stopped, target, throttled))]
             try:
                 await asyncio.gather(*tasks)
             finally:

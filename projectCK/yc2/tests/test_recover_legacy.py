@@ -193,7 +193,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.enable_parallel()
         checking, written = asyncio.Event(), asyncio.Event()
 
-        async def check(ctx, pid, caption, runs):
+        async def check(ctx, pid, caption, runs, *, shared):
             self.assertEqual(pid, "4")  # outside the two predicted search hits
             checking.set()
             await asyncio.wait_for(written.wait(), 2)
@@ -219,8 +219,10 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.args.max_pairs = None
         self.args.min_gain = 2
         self.args.url_limit = 1
-
+        reports = []
         async def crawl(ctx, word, year, progress, checkpoint, state, seen, throttled):
+            if (self.output / "last_batch.json").exists():
+                reports.append(json.loads((self.output / "last_batch.json").read_text()))
             async def accepted():
                 while "4" not in seen:
                     await asyncio.sleep(0)
@@ -232,8 +234,9 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             await r.recover(self.root, self.args)
         self.assertEqual(check.await_count, 1)
         self.assertEqual(r.photo_ids(self.runs), {"1", "4"})
-        report = json.loads((self.output / "last_batch.json").read_text())
-        self.assertEqual((report["recovered"], report["recovered_by_url"], report["empty_batches"]), (1, 1, 1))
+        reports.append(json.loads((self.output / "last_batch.json").read_text()))
+        self.assertEqual([(item["recovered"], item["recovered_by_url"], item["empty_batches"])
+                          for item in reports], [(1, 1, 1), (0, 0, 2)])
         self.tail.assert_not_awaited()
 
     async def test_parallel_url_pause_cancels_search_and_publishes_committed_row(self):
@@ -249,7 +252,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 closed.set()
 
-        async def check(ctx, pid, caption, runs):
+        async def check(ctx, pid, caption, runs, *, shared):
             await asyncio.wait_for(written.wait(), 2)
             r.verify_legacy.note_limit(runs)
             raise r.verify_legacy.Pause("limit")
@@ -274,7 +277,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             stopped.set()
             raise k.BrowserError("limit")
 
-        async def check(ctx, pid, caption, runs):
+        async def check(ctx, pid, caption, runs, *, shared):
             checking.set()
             await asyncio.wait_for(stopped.wait(), 2)
             return "verified"
@@ -286,3 +289,25 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(checks.await_count, 1)
         self.assertEqual(r.photo_ids(self.runs), {"1", "4"})
         self.tail.assert_not_awaited()
+
+    async def test_rate_response_signals_sibling_before_page_close(self):
+        signal = asyncio.Event()
+        shared = NS(stopped=signal.is_set, seen=set(), throttled=signal)
+        page = AsyncMock()
+        response = NS(url=k.GROUP_URL, status=429, request=NS(resource_type="document"),
+                      headers={"retry-after": "120"})
+        handlers = {}
+        page.on = lambda name, callback: handlers.update({name: callback})
+        page.remove_listener = lambda *args: None
+
+        async def navigate(*args, **kwargs):
+            handlers["response"](response)
+            self.assertTrue(signal.is_set())
+            return response
+
+        page.goto.side_effect = navigate
+        with self.assertRaises(r.verify_legacy.Pause):
+            await r.verify_legacy.check_page(NS(new_page=AsyncMock(return_value=page)),
+                                             "4", "山高水長", self.runs, shared=shared)
+        self.assertGreater(r.cooldown_until(self.runs), 0)
+        page.close.assert_awaited_once()

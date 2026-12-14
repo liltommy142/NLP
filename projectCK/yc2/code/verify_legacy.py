@@ -48,7 +48,7 @@ def note_limit(runs):
         save_cooldown(runs, time.time() + LOCAL_COOLDOWN)
 
 
-async def check_page(context, pid, caption, runs):
+async def check_page(context, pid, caption, runs, *, shared=None):
     page = await context.new_page()
     responses = []
 
@@ -58,9 +58,14 @@ async def check_page(context, pid, caption, runs):
             return
         if "graphql" in parts.path or response.request.resource_type == "document":
             responses.append(response)
+            if shared and response.status in (429, 503):
+                shared.throttled.set()
+                respect_retry_after(runs, response)
 
     page.on("response", observe)
     try:
+        if shared and (shared.stopped() or pid in shared.seen):
+            return "skipped"
         nav = await page.goto(f"{GROUP_URL}posts/{pid}/", wait_until="domcontentloaded", timeout=30000)
         await page.wait_for_timeout(2000)
         page.remove_listener("response", observe)
@@ -87,6 +92,8 @@ async def check_page(context, pid, caption, runs):
             except (ValueError, RecursionError):
                 continue
             if is_rate_error(data):
+                if shared:
+                    shared.throttled.set()
                 note_limit(runs)
                 raise Pause("Facebook search limit. Resume when available.")
             payloads.append(data)
@@ -130,12 +137,13 @@ async def process(tasks, db, progress, context, runs, *, shared=None):
         else:
             check_cooldown(runs)
         try:
-            status = await asyncio.wait_for(check_page(context, pid, row["caption"], runs), 50)
+            options = {"shared": shared} if shared else {}
+            status = await asyncio.wait_for(check_page(context, pid, row["caption"], runs, **options), 50)
         except (BrowserError, TimeoutError):
             status = "page_error"
         # The other worker may have accepted this ID while the URL was loading.
         # Recheck and commit without yielding, just like the search collector.
-        if shared and (pid in shared.seen or len(shared.seen) >= shared.target):
+        if shared and (status == "skipped" or pid in shared.seen or len(shared.seen) >= shared.target):
             continue
         if status == "verified":
             progress.append(pid, f"{GROUP_URL}posts/{pid}/", row["caption"],

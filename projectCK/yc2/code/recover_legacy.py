@@ -99,7 +99,8 @@ class UrlWorker:
         self.pending = pending
         self.covered = covered
 
-    async def __call__(self, playwright, cookies, seen, stopped, target):
+    async def __call__(self, playwright, cookies, seen, stopped, target, throttled):
+        self.throttled = throttled
         self.seen, self.stopped, self.target = seen, stopped, target
         folder = self.runs / "yc2_legacy_verified"
         folder.mkdir(exist_ok=True)
