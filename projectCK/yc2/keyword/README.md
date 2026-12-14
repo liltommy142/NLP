@@ -34,3 +34,5 @@ Mỗi vòng trích từ khóa đủ điều kiện từ `.runs/merged_posts.json
 Nhấn `Ctrl+C` để dừng. Chạy lại cùng lệnh để tiếp tục bước dang dở. Nếu một bước lỗi, lệnh báo lỗi và giữ trạng thái để chạy tiếp. Dùng `--limit`, `--oldest-year` và `--pause-minutes` để đổi số từ khóa, năm cũ nhất và thời gian nghỉ.
 
 Khi chạy tiếp, crawler chỉ mở Chromium cho từ khóa còn năm chưa hoàn tất. Nếu bước cào bị gián đoạn, cycle thử kiểm định và gộp các bài đã lưu rồi giữ bước cào để tiếp tục. Dùng `--show` với `run_keyword_cycle.py` để quan sát Chromium. Nếu nút chọn ngày đăng không xuất hiện, crawler lưu `date_filter.png` cạnh checkpoint khi chụp được ảnh.
+
+Nếu crawler báo `Facebook requires login`, chạy `code/login.py` để đăng nhập lại trong Chromium và lưu phiên mới, rồi chạy lại cùng lệnh cycle. Các năm đang dở tiếp tục từ thư mục checkpoint hiện tại.

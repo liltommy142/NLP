@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 
 from playwright.async_api import Error as BrowserError, TimeoutError as BrowserTimeoutError, async_playwright
 
-from crawler import extract_yc2_metadata, nested_object
+from crawler import check_login_failed, extract_yc2_metadata, nested_object
 from validate_yc2 import validate
 from yc2_progress import Progress, facebook_post_id, group_post_url_parts
 
@@ -23,6 +23,11 @@ GROUP_ID = "322453387859386"
 GROUP_URL = f"https://www.facebook.com/groups/{GROUP_ID}/"
 DATE_LABEL = re.compile(r"^(Date posted|Ngày đăng)$", re.IGNORECASE)
 MAX_CONCURRENT_KEYWORDS = 10
+
+
+class FacebookLoginRequired(BrowserError):
+    def __init__(self):
+        super().__init__("Facebook requires login. Run code/login.py and resume with the same command.")
 
 
 def save_json(path, data):
@@ -162,9 +167,13 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
 
     try:
         await page.goto(f"{GROUP_URL}search/?{urlencode({'q': keyword})}", wait_until="domcontentloaded", timeout=45000)
+        if await check_login_failed(page):
+            raise FacebookLoginRequired()
         try:
             await page.get_by_text(DATE_LABEL).first.click(timeout=15000)
         except BrowserTimeoutError:
+            if await check_login_failed(page):
+                raise FacebookLoginRequired() from None
             screenshot = checkpoint.with_name("date_filter.png")
             try:
                 await page.screenshot(path=str(screenshot), timeout=5000)
@@ -191,6 +200,8 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
             save_progress()
         page.remove_listener("response", listen)
         await asyncio.gather(*pending)
+        if await check_login_failed(page):
+            raise FacebookLoginRequired()
         if throttled.is_set():
             raise BrowserError("Facebook rate limit exceeded. Wait before resuming this round.")
         if not responses:
@@ -247,6 +258,7 @@ async def collect_all(args, keywords):
           f"{concurrency} concurrent sessions.", flush=True)
     cookies = json.loads(args.cookies.read_text(encoding="utf-8-sig"))
     throttled = asyncio.Event()
+    login_required = asyncio.Event()
 
     async def keyword_session(browser, keyword):
         shard = keyword_folder(args.output, keyword)
@@ -254,7 +266,7 @@ async def collect_all(args, keywords):
         await context.add_cookies(cookies)
         try:
             for year in years:
-                if throttled.is_set():
+                if throttled.is_set() or login_required.is_set():
                     return False
                 folder = shard / str(year)
                 folder.mkdir(parents=True, exist_ok=True)
@@ -271,6 +283,10 @@ async def collect_all(args, keywords):
                     save_json(checkpoint, state)
                     try:
                         await crawl_year(context, keyword, year, progress, checkpoint, state, seen, throttled)
+                    except FacebookLoginRequired as error:
+                        login_required.set()
+                        log_year(folder, f"{keyword} {year}: {error}")
+                        return False
                     except (BrowserError, json.JSONDecodeError) as error:
                         log_year(folder, f"{keyword} {year}: stopped; resume with the same command: {error}")
                         return False
@@ -291,7 +307,7 @@ async def collect_all(args, keywords):
 
         async def with_slot(word):
             async with slots:
-                if throttled.is_set():
+                if throttled.is_set() or login_required.is_set():
                     return False
                 browser = await playwright.chromium.launch(headless=not args.show, chromium_sandbox=True)
                 try:
@@ -301,6 +317,8 @@ async def collect_all(args, keywords):
 
         finished = await asyncio.gather(*(with_slot(word) for word in pending_keywords))
     save_json(args.output / "validation.json", validate_complete(export.output))
+    if login_required.is_set():
+        raise SystemExit(str(FacebookLoginRequired()))
     if not all(finished):
         raise SystemExit("Some searches were interrupted. Run the same command to resume.")
 

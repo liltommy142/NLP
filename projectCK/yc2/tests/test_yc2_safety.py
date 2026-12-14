@@ -17,11 +17,14 @@ from yc2_progress import Progress, save_session_cookies
 
 
 class SafetyTests(unittest.IsolatedAsyncioTestCase):
-    async def crawl_year(self, payloads, state):
+    async def crawl_year(self, payloads, state, *, login_wall=False):
         page = SimpleNamespace(
             goto=AsyncMock(), close=AsyncMock(), wait_for_timeout=AsyncMock(), evaluate=AsyncMock(return_value=[0, 10]),
             mouse=SimpleNamespace(move=AsyncMock(), wheel=AsyncMock()),
             on=Mock(), remove_listener=Mock(),
+            url="https://www.facebook.com/groups/322453387859386/search/",
+            title=AsyncMock(return_value="Facebook"),
+            query_selector=AsyncMock(side_effect=[object(), None] if login_wall else None, return_value=None),
         )
 
         async def select_year(**kwargs):
@@ -33,8 +36,10 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
                     text=AsyncMock(return_value=json.dumps(payload)),
                 ))
 
-        page.get_by_text = lambda text, **kwargs: SimpleNamespace(first=SimpleNamespace(
-            click=select_year if text == "2026" else AsyncMock()))
+        page.get_by_text = Mock(side_effect=lambda text, **kwargs: SimpleNamespace(first=SimpleNamespace(
+            click=select_year if text == "2026" else AsyncMock())))
+        if login_wall:
+            self.addCleanup(page.get_by_text.assert_not_called)
         page.get_by_label = lambda label: SimpleNamespace(first=SimpleNamespace(wait_for=AsyncMock()))
         context = SimpleNamespace(new_page=AsyncMock(return_value=page))
         with tempfile.TemporaryDirectory() as temp:
@@ -165,3 +170,11 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
                     run_keyword_cycle.cycle(root, args)
             self.assertEqual(steps, ["code/crawl_keywords.py", "code/merge_runs.py"])
             self.assertEqual(json.loads(checkpoint.read_text(encoding="utf-8")), original)
+
+
+    async def test_login_form_on_search_page_keeps_year_incomplete(self):
+        state = {"status": "crawling", "scrolls": 0}
+        with self.assertRaisesRegex(crawl_keywords.FacebookLoginRequired, r"code/login\.py"):
+            await self.crawl_year([], state, login_wall=True)
+        self.assertEqual(state["status"], "crawling")
+        self.assertNotIn("verified_end", state)
