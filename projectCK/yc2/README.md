@@ -148,6 +148,21 @@ Dừng các lượt cào khác. Giữ cả `.runs/merged_posts.jsonl` cũ, `.run
 
 Để xem trước, thêm `--dry-run`. Lệnh này chỉ đọc hai bản gộp và checkpoint, không mở Facebook và không ghi tệp. Để thử tối đa 5 cặp từ khóa và năm với Facebook, thêm `--max-pairs 5` thay cho `--dry-run`. Lượt thử vẫn lưu bài đạt và bỏ qua hàng đợi URL cuối cùng. Sau đó chạy lệnh chính để tiếp tục.
 
+#### Kiểm tra Chromium khi chưa mở được URL
+
+Nếu báo lỗi ngay sau `Parallel URL checks` và `urls_checked` bằng 0, thử lệnh sau trong thư mục `yc2`. Lệnh mở hai trang trống ngoại tuyến trong hai phiên riêng của cùng một Chromium. Lệnh không truy cập Facebook, không đọc hoặc ghi `.runs` và không hiển thị giá trị cookie.
+
+```powershell
+& .\.venv-yc2\Scripts\python.exe -X utf8 .\code\recover_legacy.py --check-browser --parallel --show
+```
+
+- `[chromium/launch]` kèm `Missing Chromium` → chạy `& .\.venv-yc2\Scripts\python.exe -m playwright install chromium`.
+- Lỗi hiển thị hoặc cửa sổ tự đóng → thử lại lệnh kiểm tra sau khi bỏ `--show`.
+- `[cookies/read]`, `[search/cookies]` hoặc `[url/cookies]` → kiểm tra `cookies.json`. Nếu thiếu, sai định dạng hoặc hết hạn, dùng `code/login.py` ở mục 2.
+- `[search/context]`, `[url/context]` hoặc lỗi mở trang trống → kiểm tra cài đặt Playwright và Chromium ở mục 2.
+
+`Offline check passed` xác nhận Chromium và các cookie cần thiết có trên máy. Chỉ Facebook mới xác nhận phiên còn đăng nhập và được phép tìm kiếm. Khi đã hết hạn chờ, chạy thử một lô nhỏ như bên dưới.
+
 #### Vừa tìm bài mới vừa xác minh URL cũ
 
 Khi Facebook cho phép truy cập, có thể thử một lô nhỏ với một phiên tìm kiếm và một phiên kiểm tra URL. Chỉ chạy một lệnh trong một cửa sổ PowerShell.

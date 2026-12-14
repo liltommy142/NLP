@@ -17,6 +17,7 @@ from urllib.parse import urlencode
 from playwright.async_api import Error as BrowserError, TimeoutError as BrowserTimeoutError, async_playwright
 
 from crawler import check_login_failed, extract_yc2_metadata, nested_object, request_variables, yc2_post_id, yc2_caption
+from yc2_browser import chromium, load_cookies, new_context
 from yc2_filter import post_issue
 from validate_yc2 import validate
 from search_stats import refresh
@@ -480,7 +481,7 @@ async def collect_all(args, keywords):
     if getattr(args, "cycle_worker", False) and cooldown_until(cooldown) > time.time():
         raise SystemExit(RATE_LIMIT_EXIT)
     check_cooldown(cooldown)
-    cookies = json.loads(args.cookies.read_text(encoding="utf-8-sig"))
+    cookies = load_cookies(args.cookies)
     throttled = asyncio.Event()
     login_required = asyncio.Event()
     stalled = asyncio.Event()
@@ -495,8 +496,7 @@ async def collect_all(args, keywords):
         nonlocal consecutive_errors, consecutive_limits
         keyword_limits = 0
         shard = keyword_folder(args.output, keyword)
-        context = await browser.new_context(viewport={"width": 1280, "height": 800})
-        await context.add_cookies(cookies)
+        context = await new_context(browser, cookies, "search", viewport={"width": 1280, "height": 800})
         try:
             for index, year in enumerate(scheduled):
                 if stopped():
@@ -617,16 +617,16 @@ async def collect_all(args, keywords):
 
     async with async_playwright() as playwright:
         slots = asyncio.Semaphore(concurrency)
+        shared_browser = None
 
         async def with_slot(word, scheduled):
             async with slots:
                 if stopped():
                     return
-                browser = await playwright.chromium.launch(headless=not args.show, chromium_sandbox=True)
-                try:
+                if shared_browser is not None:
+                    return await keyword_session(shared_browser, word, scheduled)
+                async with chromium(playwright, args.show) as browser:
                     return await keyword_session(browser, word, scheduled)
-                finally:
-                    await asyncio.wait_for(browser.close(), 30)
 
         async def searches():
             for batch in batches:
@@ -643,14 +643,16 @@ async def collect_all(args, keywords):
         else:
             # Both collectors share one event loop and canonical ID set. Wait
             # for both to close their writers before recovery publishes a batch.
-            tasks = [asyncio.create_task(searches()), asyncio.create_task(
-                companion(playwright, cookies, seen, stopped, target, throttled))]
-            try:
-                await asyncio.gather(*tasks)
-            finally:
-                for task in tasks:
-                    task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
+            # One Chromium process, separate contexts. Neither worker closes the other's browser.
+            async with chromium(playwright, args.show) as shared_browser:
+                tasks = [asyncio.create_task(searches()), asyncio.create_task(
+                    companion(shared_browser, cookies, seen, stopped, target, throttled))]
+                try:
+                    await asyncio.gather(*tasks)
+                finally:
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
     deferred = save_retry_queue()
     if deferred:
         print(f"Saved {deferred} deferred keyword-years to {args.output / 'retry_queue.json'}.", flush=True)

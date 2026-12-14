@@ -15,6 +15,7 @@ import crawl_keywords as search
 import verify_legacy
 from audit_legacy import classified, records
 from merge_runs import ROOT, publish
+from yc2_browser import check_browser, new_context, startup_error
 from yc2_filter import caption_issue
 from yc2_progress import (PHOTO_RUNS, check_cooldown, complete_metadata, cooldown_until,
                           facebook_post_id, history_post_files, save_cooldown)
@@ -90,16 +91,15 @@ def show_plan(plan):
 class UrlWorker:
     """Bounded direct checks under the recovery lock. Only the parent merges."""
 
-    def __init__(self, runs, candidates, pending, covered, limit, show):
+    def __init__(self, runs, candidates, pending, covered, limit):
         self.runs = runs
-        self.show = show
         self.limit = limit
         self.checked = self.accepted = 0
         self.candidates = candidates
         self.pending = pending
         self.covered = covered
 
-    async def __call__(self, playwright, cookies, seen, stopped, target, throttled):
+    async def __call__(self, browser, cookies, seen, stopped, target, throttled):
         self.throttled = throttled
         self.seen, self.stopped, self.target = seen, stopped, target
         folder = self.runs / "yc2_legacy_verified"
@@ -119,13 +119,11 @@ class UrlWorker:
                 return
             progress = verify_legacy.Progress(folder / "posts.jsonl", search.GROUP_URL)
             print(f"Parallel URL checks: up to {len(tasks)}.", flush=True)
-            browser = await playwright.chromium.launch(headless=not self.show, chromium_sandbox=True)
+            context = await new_context(browser, cookies, "url")
             try:
-                context = await browser.new_context()
-                await context.add_cookies(cookies)
                 await verify_legacy.process(tasks, db, progress, context, self.runs, shared=self)
             finally:
-                await browser.close()
+                await asyncio.wait_for(context.close(), 30)
 
 
 async def search_batch(root, output, plan, show, companion=None):
@@ -205,7 +203,7 @@ async def recover_searches(root, args):
         if parallel and urls_left:
             covered = set().union(*(index[pair] for pair in pairs))
             companion = UrlWorker(runs, candidates, pending, covered,
-                                  min(args.urls_per_batch, urls_left), args.show)
+                                  min(args.urls_per_batch, urls_left))
         try:
             await search_batch(root, output, plan, args.show, companion)
         finally:
@@ -270,6 +268,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true", help="preview one batch offline without writing")
     parser.add_argument("--show", action="store_true", help="show Chromium")
+    parser.add_argument("--check-browser", action="store_true",
+                        help="check local Chromium and cookie loading offline, without reading or writing runs")
     parser.add_argument("--parallel", action="store_true", help="check old URLs alongside each keyword batch")
     parser.add_argument("--urls-per-batch", type=int, default=10, help="parallel URL checks per batch (default 10)")
     parser.add_argument("--max-pairs", type=int, help="pilot: limit keyword-year pairs and skip final URL queue")
@@ -281,12 +281,15 @@ def main():
             args.max_pairs is not None and args.max_pairs < 1):
         parser.error("limits must be positive")
     try:
-        asyncio.run(recover(ROOT, args))
+        if args.check_browser:
+            asyncio.run(check_browser(ROOT, args.show, args.parallel))
+        else:
+            asyncio.run(recover(ROOT, args))
     except (verify_legacy.Pause, KeyboardInterrupt) as error:
         reason = (str(error) or "Interrupted").rstrip(".")
         print(f"PAUSED | {reason}. Resume with the same command.")
-    except search.BrowserError:
-        parser.exit(1, "Check Chromium and Facebook login. Saved rows are kept.\n")
+    except search.BrowserError as error:
+        parser.exit(1, f"{startup_error('playwright/runtime', error)} Saved rows are kept.\n")
     except (OSError, ValueError, sqlite3.Error) as error:
         parser.exit(1, f"Cannot recover: {error}\n")
 

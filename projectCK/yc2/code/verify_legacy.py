@@ -15,6 +15,7 @@ from audit_legacy import classified
 from crawl_keywords import GROUP_URL, LOCAL_COOLDOWN, stories
 from crawler import check_login_failed, yc2_caption, yc2_post_id
 from merge_runs import GROUP_ID, ROOT, publish
+from yc2_browser import chromium, load_cookies, new_context, startup_error
 from yc2_filter import post_issue
 from yc2_progress import (PHOTO_RUNS, Progress, check_cooldown, group_post_url_parts,
                           history_post_files, is_rate_error, respect_retry_after, cooldown_until, save_cooldown)
@@ -182,17 +183,12 @@ async def verify(root, args, *, preserve=None):
             print("No eligible posts in this queue. Use --retry for previously deferred IDs.")
             return
         check_cooldown(runs)
-        cookies = json.loads((root / "cookies.json").read_text(encoding="utf-8-sig"))
+        cookies = load_cookies(root / "cookies.json")
         before = progress.total
         try:
-            async with async_playwright() as pw:
-                browser = await pw.chromium.launch(headless=not args.show, chromium_sandbox=True)
-                try:
-                    context = await browser.new_context()
-                    await context.add_cookies(cookies)
-                    await process(tasks, db, progress, context, runs)
-                finally:
-                    await browser.close()
+            async with async_playwright() as pw, chromium(pw, args.show) as browser:
+                context = await new_context(browser, cookies, "url")
+                await process(tasks, db, progress, context, runs)
         finally:
             if progress.total > before:
                 report = publish(runs, preserve=preserve)
@@ -211,8 +207,8 @@ def main():
         asyncio.run(verify(ROOT, args))
     except (Pause, KeyboardInterrupt) as exc:
         print(f"PAUSED | {str(exc) or 'Interrupted'}. Saved rows are kept.")
-    except BrowserError:
-        parser.exit(1, "Browser error. Check Chromium installation and refresh the session via code/login.py.\n")
+    except BrowserError as error:
+        parser.exit(1, f"{startup_error('playwright/runtime', error)}\n")
     except (ValueError, OSError, sqlite3.Error) as exc:
         parser.exit(1, f"Cannot verify: {exc}\n")
 
