@@ -25,18 +25,44 @@ Crawler chỉ đánh dấu hết một năm khi nhận được tín hiệu kế
 
 ## Chạy lặp từ trích từ khóa đến gộp dữ liệu
 
+Từ `projectCK/yc2` trên Windows, dùng lại lệnh này khi có checkpoint cũ.
+
 ```powershell
-& .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_keyword_cycle.py
+& .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_keyword_cycle.py --concurrency 1 --show
 ```
 
-Mỗi vòng trích từ khóa đủ điều kiện từ `.runs/merged_posts.jsonl`, chọn tối đa 10 từ khóa chưa hoàn tất, cào song song rồi kiểm định và gộp lại toàn bộ `.runs`. Sau khi gộp thành công, lệnh ghi phạm vi năm đã quét của từng từ khóa vào `.runs/keyword_cycle.json`. Vòng sau bỏ qua từ khóa đã quét đủ phạm vi mong muốn. Lệnh tự dừng khi không còn từ khóa đủ điều kiện chưa quét. Nếu chưa có bản gộp, lệnh tạo bản đầu tiên từ dữ liệu cũ trước khi trích từ khóa.
+- Mặc định dừng khi đủ **200.000 bài duy nhất có đủ năm trường**. Đặt `--target N` để thử một mốc tổng nhỏ hơn, tính cả lịch sử. Ví dụ, nếu đã đủ 48.263 bài, `--target 48363` yêu cầu thêm 100 bài đủ trường. Nếu đã đạt, lệnh kết thúc trước khi mở trình duyệt.
+- Mỗi vòng chọn tối đa 10 từ khóa. `--concurrency 1` mở lần lượt từng phiên. `--oldest-year 2012` đặt năm cuối, `--pause-minutes 5` đặt khoảng nghỉ giữa các vòng, `--limit N` chỉ xét N ứng viên đứng đầu bảng xếp hạng. Vòng đang dở giữ nguyên khoảng năm đã lưu.
+- Crawler lưu từng bài vào JSONL của cặp từ khóa và năm. Khi đạt mốc giữa trang, chương trình gộp và kiểm tra lại số bài đủ trường. Năm chưa xử lý hết vẫn có thể chạy tiếp khi nâng mục tiêu.
+- Chỉ xác nhận hết năm nếu phản hồi chính cho thấy chuỗi phân trang hợp lệ và trang cuối đã hết kết quả. Lần chạy tiếp sẽ quét lại năm dang dở từ đầu kết quả và bỏ ID đã lưu. Các năm đã hoàn thành từ phiên bản trước được giữ nguyên.
+- Trình trích từ khóa lưu danh sách ở `.runs/keyword_candidates.json` và chỉ mục ID, caption, số lần xuất hiện ở `.runs/keyword_cache.sqlite3`. Mỗi vòng vẫn đọc bản gộp để phát hiện dòng sửa hoặc xóa. Chỉ tách lại cụm chữ khi caption thay đổi, thêm hoặc bị xóa. Giữ các tệp này trên máy.
 
-Nhấn `Ctrl+C` để dừng. Chạy lại cùng lệnh để tiếp tục bước dang dở. Nếu một bước lỗi, lệnh báo lỗi và giữ trạng thái để chạy tiếp. Dùng `--limit`, `--oldest-year` và `--pause-minutes` để đổi số từ khóa, năm cũ nhất và thời gian nghỉ.
+### Khi có lỗi
 
-Khi chạy tiếp, crawler chỉ mở Chromium cho từ khóa còn năm chưa hoàn tất. Nếu bước cào bị gián đoạn, cycle thử kiểm định và gộp các bài đã lưu rồi giữ bước cào để tiếp tục. Dùng `--show` với `run_keyword_cycle.py` để quan sát Chromium. Nếu nút chọn ngày đăng không xuất hiện, crawler lưu `date_filter.png` cạnh checkpoint khi chụp được ảnh.
+| Tình huống | Hành vi |
+|---|---|
+| Một năm lỗi hoặc thiếu tín hiệu kết thúc | Đưa cặp đó vào hàng chờ. Tiếp tục các cặp chưa thử trong lô, sau đó chuyển vòng mới. |
+| Lỗi cục bộ lần 1 và 2 | Thử lại sau ít nhất 10 và 20 phút tương ứng khi cycle còn chạy và đến bước xét hàng đợi. |
+| Lỗi cục bộ lần 3 | Ghi `review_required`. Kiểm tra `crawl.log` và `date_filter.png` nếu có. Dùng thêm `--retry-review` sau khi đã xử lý nguyên nhân. |
+| 20 lần cuộn liên tiếp không có trang kết quả mới hoặc 15 phút cho một cặp | Hoãn cặp để tránh treo. |
+| 5 lỗi tìm kiếm liên tiếp | Dừng vòng để kiểm tra mạng hoặc thay đổi giao diện Facebook. |
+| Facebook yêu cầu đăng nhập | Chạy `code/login.py` theo [README YC2](../README.md) rồi chạy lại lệnh cycle. |
+| Facebook trả HTTP 429 hoặc GraphQL 1675004 | Lưu tiến độ và dừng mở phiên mới. Chờ truy cập được phép trở lại. Nếu có `Retry-After`, thời điểm được thử lại nằm trong `.runs/facebook_retry_after.txt`. |
 
-Nếu crawler báo `Facebook requires login`, chạy `code/login.py` để đăng nhập lại trong Chromium và lưu phiên mới, rồi chạy lại cùng lệnh cycle. Các năm đang dở tiếp tục từ thư mục checkpoint hiện tại.
+Khi không còn từ khóa mới hoặc cặp đến hạn, cycle in số cặp còn hoãn và thoát. Chạy lại lệnh sau khi đến hạn. Khi ngắt bằng Ctrl+C, giữ nguyên `.runs`. Trạng thái vòng nằm trong `keyword_cycle.json`, từng năm có `checkpoint.json` riêng. Không cần xóa checkpoint để nâng cấp.
 
-Nếu Facebook trả về giới hạn yêu cầu, chờ đến khi truy cập bình thường rồi chạy lại cycle với `--concurrency 1`. Tham số này chỉ giới hạn số phiên trình duyệt cùng lúc. Cycle tiếp tục dùng danh sách và checkpoint của vòng đang dở.
+### Xem hàng chờ và hiệu suất
 
-Một lỗi tìm kiếm riêng của một từ khóa và năm sẽ ghi lý do vào checkpoint của năm đó. Crawler tiếp tục các năm và từ khóa còn lại trong đợt hiện tại. Xem `retry_queue.json` trong thư mục lượt để biết các cặp cần thử lại. Khi chạy lại, các cặp chưa thử được ưu tiên trước cặp đã hoãn. Lượt chỉ được tính hoàn tất khi hết cặp dang dở. Nếu Facebook báo giới hạn yêu cầu, crawler lưu cặp đang xử lý và dừng lượt. Chạy lại sau khi Facebook cho tìm kiếm bình thường.
+Thay số vòng bằng vòng muốn xem. Tệp `keyword_stats.csv` và bảng `jobs` trong `jobs.sqlite3` được tạo từ checkpoint khi tiến trình tìm kiếm kết thúc. Có thể tạo lại báo cáo ngoại tuyến bằng lệnh sau.
+
+```powershell
+$run = '.\.runs\yc2_keyword_cycle_000004'
+& .\.venv-yc2\Scripts\python.exe -X utf8 .\code\search_stats.py $run
+Import-Csv "$run\keyword_stats.csv" |
+    Select-Object keyword, year, status, attempts, posts, posts_per_hour, duplicates, empty_caption, missing_author, missing_date
+(Get-Content "$run\retry_queue.json" -Encoding UTF8 -Raw | ConvertFrom-Json).deferred
+Get-Content .\.runs\merged_validation.json -Raw | ConvertFrom-Json |
+    Select-Object unique_posts, complete_posts, missing_author, missing_date, errors
+```
+
+`posts` là số bài trong tệp của từng cặp, `posts_per_hour` tính theo số bài mới và thời gian xử lý đo được từ phiên bản có thống kê. Các lượt cũ chưa đo thời gian để trống tốc độ. Bộ đếm bài trùng và lý do loại tính theo lượt gặp, có thể bao gồm các lần quét lại. Dùng `complete_posts` trong báo cáo gộp để theo dõi mục tiêu chung.

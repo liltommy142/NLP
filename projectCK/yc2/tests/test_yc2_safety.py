@@ -16,6 +16,17 @@ import run_keyword_cycle
 from yc2_progress import Progress, save_session_cookies
 
 
+def mark_batch_merged(command):
+    output = Path(command[command.index("--output") + 1])
+    items = json.loads(Path(command[command.index("--keywords") + 1]).read_text())["keywords"]
+    for item in items:
+        for year in range(int(command[command.index("--oldest-year") + 1]),
+                          int(command[command.index("--newest-year") + 1]) + 1):
+            folder = crawl_keywords.keyword_folder(output, item["keyword"]) / str(year)
+            folder.mkdir(parents=True, exist_ok=True)
+            crawl_keywords.save_json(folder / "checkpoint.json", {"status": "merged", "verified_end": True})
+
+
 class SafetyTests(unittest.IsolatedAsyncioTestCase):
     async def crawl_year(self, payloads, state, *, login_wall=False):
         page = SimpleNamespace(
@@ -91,8 +102,9 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
 
             def run(command, **options):
                 if command[4] == "keyword/extract_keywords.py":
-                    (root / "keyword" / "keywords.json").write_text(json.dumps({"keywords": [{"keyword": "term"}]}))
+                    Path(command[command.index("--output") + 1]).write_text(json.dumps({"keywords": [{"keyword": "term"}]}))
                 elif command[4] == "code/crawl_keywords.py":
+                    mark_batch_merged(command)
                     crawls.append(command)
 
             with patch.object(run_keyword_cycle.subprocess, "run", side_effect=run):
@@ -118,10 +130,11 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
 
             def run(command, **options):
                 if command[4] == "keyword/extract_keywords.py":
-                    (root / "keyword" / "keywords.json").write_text(json.dumps(saved))
+                    Path(command[command.index("--output") + 1]).write_text(json.dumps(saved))
                 elif command[4] == "code/crawl_keywords.py":
                     active = Path(command[command.index("--keywords") + 1])
                     self.assertEqual(active.parent, output)
+                    mark_batch_merged(command)
                     batches.append(json.loads(active.read_text())["keywords"])
 
             with patch.object(run_keyword_cycle.subprocess, "run", side_effect=run):

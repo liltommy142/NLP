@@ -11,23 +11,41 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from crawl_keywords import MAX_CONCURRENT_KEYWORDS, add_concurrency_option
+from validate_yc2 import validate
+from yc2_progress import history_post_files
+from crawl_keywords import (DEFAULT_TARGET, GROUP_ID, TARGET_EXIT, DEFERRED_EXIT, MAX_CONCURRENT_KEYWORDS, add_concurrency_option,
+                            keyword_folder, load_year_checkpoint, pending_years, save_json)
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def save_json(path, data):
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
-    temporary.replace(path)
+class GoalReached(Exception):
+    pass
 
 
 def cycle(root, args):
+    try:
+        run_cycle(root, args)
+    except GoalReached:
+        return
+
+
+def run_cycle(root, args):
     runs = root / ".runs"
     runs.mkdir(exist_ok=True)
     state_path = runs / "keyword_cycle.json"
     merged = runs / "merged_posts.jsonl"
-    keywords = root / "keyword" / "keywords.json"
+    keywords = runs / "keyword_candidates.json"
+    target = getattr(args, "target", DEFAULT_TARGET)
+
+    def verify_target():
+        report = validate(merged, GROUP_ID)
+        if report["errors"]:
+            raise ValueError(f"Invalid merged data: {report['examples']}")
+        if report["complete_posts"] >= target:
+            print(f"Target reached: {report['complete_posts']:,}/{target:,} complete posts.", flush=True)
+            raise GoalReached
+
     env = os.environ.copy()
     local = env.get("LOCALAPPDATA")
     if local and "PLAYWRIGHT_BROWSERS_PATH" not in env:
@@ -48,13 +66,83 @@ def cycle(root, args):
         completed = state.get("completed_ranges", {})
         period = state.get("period")
 
+        backlog = state.get("backlog", {})
+        reviewed = set()
+
         def checkpoint(next_stage):
-            save_json(state_path, dict(round=round_number, stage=next_stage, completed_ranges=completed, period=period))
+            save_json(state_path, dict(round=round_number, stage=next_stage, completed_ranges=completed,
+                                       period=period, backlog=backlog))
 
         def pending_keywords(items):
-            return [item for item in items
-                    if not any(oldest <= period[0] and newest >= period[1]
-                               for oldest, newest in completed.get(item["keyword"], []))]
+            parked = {word for entry in backlog.values() for word in entry["words"]}
+            return [item for item in items if item["keyword"] not in parked
+                    and not any(oldest <= period[0] and newest >= period[1]
+                                for oldest, newest in completed.get(item["keyword"], []))]
+
+        def search(folder, active_file, span):
+            options = ["--show"] if args.show else []
+            if getattr(args, "retry_review", False):
+                options.append("--retry-review")
+            try:
+                run("code/crawl_keywords.py", "--keywords", active_file, "--base", merged,
+                    "--output", folder, "--oldest-year", span[0], "--newest-year", span[1],
+                    "--new-only", "--cycle-worker", "--target", target, "--concurrency", args.concurrency, *options)
+            except subprocess.CalledProcessError as error:
+                if error.returncode == TARGET_EXIT:
+                    run("code/merge_runs.py")
+                    verify_target()
+                    raise ValueError("The worker count differs from the verified merge. Check the source files.")
+                if error.returncode == DEFERRED_EXIT and (folder / "retry_queue.json").is_file():
+                    return
+                print("Search interrupted. Merging saved posts without completing this round.", flush=True)
+                try:
+                    run("code/merge_runs.py")
+                except subprocess.CalledProcessError:
+                    print("Failed to merge saved progress. See the validation error above.", file=sys.stderr)
+                raise
+
+        def record_batch(folder, items, span):
+            # Reconstruct from durable per-year state, including after a crash during merge.
+            entry = backlog.setdefault(folder.name, {"period": span, "words": {}})
+            for item in items:
+                word = item["keyword"]
+                remaining = pending_years(folder, word, range(span[0], span[1] + 1))
+                if remaining:
+                    entry["words"][word] = list(remaining)
+                else:
+                    entry["words"].pop(word, None)
+                    completed.setdefault(word, []).append(span)
+            if not entry["words"]:
+                del backlog[folder.name]
+
+        def retry_due():
+            for name, entry in list(backlog.items()):
+                folder = runs / name
+                due = []
+                for word, years in entry["words"].items():
+                    for year in years:
+                        path = keyword_folder(folder, word) / str(year) / "checkpoint.json"
+                        saved = load_year_checkpoint(path)
+                        review = saved.get("deferred_reason") == "review_required"
+                        if review and (not getattr(args, "retry_review", False) or (name, word) in reviewed):
+                            continue
+                        if saved.get("retry_after", 0) <= time.time():
+                            due.append({"keyword": word})
+                            reviewed.add((name, word))
+                            break
+                    if len(due) == MAX_CONCURRENT_KEYWORDS:
+                        break
+                if due:
+                    retry_file = folder / "retry_keywords.json"
+                    save_json(retry_file, {"keywords": due})
+                    print(f"Retrying {len(due)} deferred keywords in {name}.", flush=True)
+                    search(folder, retry_file, entry["period"])
+                    run("code/merge_runs.py")
+                    verify_target()
+                    record_batch(folder, due, entry["period"])
+                    checkpoint("extract")
+                    return True
+            return False
 
         if stage not in {"extract", "crawl", "merge"}:
             raise ValueError(f"Invalid cycle stage: {stage}")
@@ -62,9 +150,12 @@ def cycle(root, args):
             period = [args.oldest_year, datetime.now().year]
             stage = "crawl"
             checkpoint(stage)
-        if not merged.is_file():
+        # A prior hard stop may have committed new rows without reaching the merge stage.
+        merged_time = merged.stat().st_mtime_ns if merged.is_file() else None
+        if merged_time is None or any(path.stat().st_mtime_ns > merged_time for path in history_post_files(runs)):
             run("code/merge_runs.py")
 
+        verify_target()
         while True:
             output = runs / f"yc2_keyword_cycle_{round_number:06}"
             snapshot = output / "keywords.json"
@@ -72,12 +163,16 @@ def cycle(root, args):
             if stage == "extract":
                 print(f"Round {round_number} | Extract keywords", flush=True)
                 limit = ("--limit", args.limit) if args.limit is not None else ()
-                run("keyword/extract_keywords.py", merged, "--output", keywords, *limit)
+                run("keyword/extract_keywords.py", merged, "--output", keywords, "--cache",
+                    runs / "keyword_cache.sqlite3", "--quiet", *limit)
                 candidates = json.loads(keywords.read_text(encoding="utf-8"))
                 period = [args.oldest_year, datetime.now().year]
                 pending = pending_keywords(candidates["keywords"])
                 if not pending:
-                    print(f"No uncrawled keywords remain. Completed: {len(completed):,}.", flush=True)
+                    if retry_due():
+                        continue
+                    waiting = sum(len(years) for entry in backlog.values() for years in entry["words"].values())
+                    print(f"No new keywords. Completed: {len(completed):,}. Deferred pairs: {waiting}.", flush=True)
                     return
                 output.mkdir(exist_ok=True)
                 save_json(snapshot, {**candidates, "keywords": pending[:MAX_CONCURRENT_KEYWORDS]})
@@ -90,29 +185,16 @@ def cycle(root, args):
                 batch = pending[:MAX_CONCURRENT_KEYWORDS]
                 save_json(active, {**saved, "keywords": batch})
                 print(f"Round {round_number} | Crawl {len(batch)} keywords ({len(pending)} pending in this round)", flush=True)
-                display = ("--show",) if args.show else ()
-                try:
-                    run("code/crawl_keywords.py", "--keywords", active, "--base", merged,
-                        "--output", output, "--oldest-year", period[0], "--newest-year", period[1],
-                        "--new-only", "--concurrency", args.concurrency, *display)
-                except subprocess.CalledProcessError:
-                    print("Search interrupted. Validating and merging saved posts without completing this round.",
-                          flush=True)
-                    try:
-                        run("code/merge_runs.py")
-                    except subprocess.CalledProcessError:
-                        print("The saved progress could not be merged. See the validation error above.",
-                              file=sys.stderr)
-                    raise
+                search(output, active, period)
                 checkpoint("merge")
                 stage = "merge"
             if stage == "merge":
                 print(f"Round {round_number} | Validate and merge all runs", flush=True)
                 run("code/merge_runs.py")
+                verify_target()
                 batch_file = active if active.is_file() else snapshot
                 batch = json.loads(batch_file.read_text(encoding="utf-8"))["keywords"]
-                for item in batch:
-                    completed.setdefault(item["keyword"], []).append(period)
+                record_batch(output, batch, period)
                 saved = json.loads(snapshot.read_text(encoding="utf-8"))["keywords"]
                 if pending_keywords(saved):
                     checkpoint("crawl")
@@ -125,17 +207,22 @@ def cycle(root, args):
                 if args.pause_minutes:
                     print(f"Next round in {args.pause_minutes} minutes.", flush=True)
                     time.sleep(args.pause_minutes * 60)
+                retry_due()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--target", type=int, default=DEFAULT_TARGET)
     parser.add_argument("--limit", type=int, help="maximum candidates to extract (default: all eligible keywords)")
     parser.add_argument("--oldest-year", type=int, default=2012,
                         help="last year to scan (default: 2012, the group's creation year)")
     parser.add_argument("--pause-minutes", type=int, default=0)
+    parser.add_argument("--retry-review", action="store_true", help="retry searches parked for review")
     add_concurrency_option(parser)
     parser.add_argument("--show", action="store_true", help="show Chromium for the crawl step")
     args = parser.parse_args()
+    if not 1 <= args.target <= DEFAULT_TARGET:
+        parser.error("--target must be between 1 and 200000")
     if (args.limit is not None and args.limit < 1) or args.pause_minutes < 0 or not 2004 <= args.oldest_year <= datetime.now().year:
         parser.error("invalid keyword limit, pause, or oldest year")
     try:

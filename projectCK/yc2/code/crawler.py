@@ -31,7 +31,7 @@ import aiohttp
 from playwright.async_api import async_playwright
 from dotenv import load_dotenv
 from yc2_progress import (Progress, complete_metadata, facebook_post_id, group_post_url_parts,
-                          load_known_ids, save_session_cookies)
+                          load_known_ids, save_session_cookies, is_rate_error, respect_retry_after, check_cooldown)
 # from ocr_api.clc_ocr import clc_ocr, clc_ocr_compare
 # from util.utils import update_data
 # from util.multiple_api import call_api
@@ -44,7 +44,7 @@ if getattr(sys.stdout, "encoding", "").lower() not in ("utf-8", "utf8"):
 
 # ---------------- Cau hinh ----------------
 GROUP_URL      = os.getenv("GROUP_URL",
-    "https://www.facebook.com/groups/1792625541124212?sorting_setting=CHRONOLOGICAL")
+    "https://www.facebook.com/groups/322453387859386/")
 TARGET_POSTS   = int(os.getenv("TARGET_POSTS", "0"))     # 0 = vo han
 OUTPUT_DIR     = Path(os.getenv("OUTPUT_DIR", "/data")).resolve()  # luon absolute
 HEADLESS       = os.getenv("HEADLESS", "1") != "0"
@@ -249,6 +249,14 @@ def post_date(value):
         return None
 
 
+def yc2_caption(node):
+    for source in (nested_object(node, "comet_sections", "content", "story"), node):
+        value = nested_object(source, "message").get("text")
+        if isinstance(value, str) and value.strip():
+            return value
+    return ""
+
+
 def extract_yc2_metadata(node):
     """Read the post's own actor and time, excluding attachments and comments."""
     content = nested_object(node, "comet_sections", "content", "story")
@@ -267,6 +275,8 @@ def extract_yc2_metadata(node):
             if isinstance(actors, list) and actors:
                 name = nested_object(actors[0]).get("name")
             else:
+                name = None
+            if not isinstance(name, str) or not name.strip():
                 name = nested_object(source, "author").get("name")
             if isinstance(name, str) and name.strip():
                 author = name.strip()
@@ -478,15 +488,40 @@ def request_variables(post_data):
     return json.loads(encoded)
 
 
-def yc2_post_id(node, raw_id, group_id):
-    decoded = facebook_post_id(raw_id)
+def yc2_post_id(node, raw_id, group_id, *, scoped_feed=False):
+    """Require consistent post and group evidence before constructing a URL."""
+    ids = {pid for pid in (facebook_post_id(raw_id), facebook_post_id(node.get("post_id"))) if pid}
+    groups = set()
     for source in (node, nested_object(node, "comet_sections", "content", "story")):
         for field in ("permalink_url", "url", "wwwURL"):
             parts = group_post_url_parts(source.get(field))
             if parts is not None:
-                group, pid = parts
-                return pid if group == group_id and decoded in (None, pid) else None
-    return decoded if group_id else None
+                groups.add(parts[0])
+                ids.add(parts[1])
+        if source.get("group_id") is not None:
+            groups.add(str(source["group_id"]))
+        for field in ("to", "group", "target", "owning_group"):
+            target = nested_object(source, field)
+            if target.get("id") and (field in ("group", "owning_group") or target.get("__typename") == "Group"):
+                groups.add(str(target["id"]))
+    if not group_id or len(ids) != 1 or (groups and groups != {group_id}):
+        return None
+    return next(iter(ids)) if groups or scoped_feed else None
+
+
+def feed_nodes(obj):
+    """Do not descend into attachments, recommendations or nested shared stories."""
+    if isinstance(obj, list):
+        for value in obj:
+            yield from feed_nodes(value)
+    elif isinstance(obj, dict):
+        node = obj.get("node")
+        if isinstance(node, dict) and "comet_sections" in node and node.get("id"):
+            yield node
+            return
+        for field in ("data", "node", "group", "group_feed", "feed", "edges", "items", "incremental"):
+            if field in obj:
+                yield from feed_nodes(obj[field])
 
 
 def target_count(progress):
@@ -496,22 +531,36 @@ def target_count(progress):
 def process_yc2_response(state, request, is_feed, parsed_lines, best_cursor, complete, empty_end):
     if state.stop:
         return
+    requested_group = None
+    if is_feed:
+        variables = request_variables(request.post_data or "")
+        requested_group = (variables.get("groupID") or variables.get("group_id")
+                           or variables.get("groupId") or variables.get("id"))
+        if requested_group and str(requested_group) != state.progress.group_id:
+            state.progress.counts["wrong_group"] += 1
+            return
     for obj in parsed_lines:
-        for raw_id in sorted(search_post_ids(obj)):
+        source = nested_object(obj, "data", "node")
+        source_group = source.get("id") if "group_feed" in source else None
+        if source_group and str(source_group) != state.progress.group_id:
+            state.progress.counts["wrong_group"] += 1
+            return
+        scoped_feed = is_feed and bool(requested_group or source_group)
+        for node in feed_nodes(obj):
+            raw_id = str(node["id"])
             state.n_ids += 1
             state.last_post_t = time.time()
             if state.stop:
                 return
-            node = get_node_from_id(obj, raw_id) or {}
             group_id = state.progress.group_id
-            pid = yc2_post_id(node, raw_id, group_id)
+            pid = yc2_post_id(node, raw_id, group_id, scoped_feed=scoped_feed)
             if pid is None:
                 state.progress.counts["invalid_identity"] += 1
                 continue
             if pid in state.progress.ids or pid in state.progress.known_ids:
                 state.progress.counts["duplicates"] += 1
                 continue
-            caption, _ = extract_post_info(node)
+            caption = yc2_caption(node)
             if not caption.strip():
                 state.progress.counts["empty_caption"] += 1
                 continue
@@ -540,10 +589,34 @@ def process_yc2_response(state, request, is_feed, parsed_lines, best_cursor, com
             state.feed_end = empty_end
 
 
+def feed_page_info(payload):
+    # Comments and suggestions may have independent pagination metadata.
+    for path in ((), ("data",), ("data", "node", "group_feed"), ("data", "group", "group_feed"),
+                 ("data", "group_feed"), ("data", "feed")):
+        info = nested_object(payload, *path, "page_info")
+        if info:
+            return info
+    return {}
+
+
+def cooldown_folder():
+    return OUTPUT_DIR.parent if OUTPUT_DIR.parent.name == ".runs" else OUTPUT_DIR
+
+
+def stop_for_limit(state, response):
+    state.stop = True
+    state.progress.stop_reason = "rate_limit"
+    respect_retry_after(cooldown_folder(), response)
+    print("Facebook rate limit. Saved progress. Wait before resuming.", flush=True)
+
+
 async def handle_response(response, state, conn):
     if state.stop:
         return
     req = response.request
+    if state.progress is not None and response.status == 429 and "graphql" in response.url:
+        stop_for_limit(state, response)
+        return
     if req.method != "POST" or "graphql" not in response.url or response.status != 200:
         return
     pd = req.post_data or ""
@@ -576,16 +649,23 @@ async def handle_response(response, state, conn):
         except ValueError:
             complete = False
             continue
+        if state.progress is not None and is_rate_error(obj):
+            stop_for_limit(state, response)
+            return
         if isinstance(obj, dict) and obj.get("errors"):
             complete = False
         parsed_lines.append(obj)
-        c = extract_cursor(obj)
+        c = feed_page_info(obj).get("end_cursor") if state.progress is not None else extract_cursor(obj)
         if c:
             best_cursor = c
 
     empty_end = False
     if not any(search_post_ids(o) for o in parsed_lines):     # response ve nhung khong parse ra bai nao
-        empty_end = find_has_next(next(iter(parsed_lines), {})) is False
+        if state.progress is not None:
+            flags = [feed_page_info(obj).get("has_next_page") for obj in parsed_lines]
+            empty_end = False in flags and True not in flags
+        else:
+            empty_end = find_has_next(next(iter(parsed_lines), {})) is False
         if state.progress is None and empty_end:
             state.feed_end = True
         if state.samples < 3:
@@ -709,7 +789,7 @@ async def run_session(conn, progress=None):
         async def close_session(reason=None):
             if progress is not None:
                 state.stop = True
-                if reason:
+                if reason and progress.stop_reason != "rate_limit":
                     progress.stop_reason = reason
             await safe_close(browser)
             if state.storage_error is not None:
@@ -759,7 +839,11 @@ async def run_session(conn, progress=None):
 
         print(f"🌐 Mo group: {GROUP_URL}", flush=True)
         try:
-            await page.goto(GROUP_URL, timeout=60000)
+            navigation = await page.goto(GROUP_URL, timeout=60000)
+            if progress is not None and navigation and navigation.status == 429:
+                stop_for_limit(state, navigation)
+                await close_session()
+                return True
         except Exception:
             await close_session("navigation_error")
             raise
@@ -899,16 +983,26 @@ async def main():
                                                     complete_only=REQUIRE_COMPLETE)
                 print(f"Loaded {len(progress.known_ids):,} known YC2 post IDs", flush=True)
         restarts = 0
+        failures = 0
         while not (progress is not None and TARGET_POSTS and target_count(progress) >= TARGET_POSTS):
             try:
+                if progress is not None:
+                    check_cooldown(cooldown_folder())
+                    progress.stop_reason = None
                 done = await run_session(conn, progress)
+                failures = failures + 1 if progress and progress.stop_reason == "session_error" else 0
             except Exception as e:
                 if progress is not None and isinstance(e, OSError):
                     print(f"YC2 result: storage_error; saved: {progress.total}", file=sys.stderr, flush=True)
                     raise
                 print(f"⚠ Lỗi run_session: {e}", flush=True)
                 await send_error_telegram("run_session", e)
+                failures += 1
                 done = False
+            if progress and progress.stop_reason == "rate_limit":
+                break
+            if progress and failures >= 3:
+                raise SystemExit("Three consecutive browser failures. Check connectivity and Chromium before resuming.")
             if done:
                 if (not LOOP_FOREVER or progress is None
                         or progress.stop_reason not in {"end_of_feed", "feed_silent", "no_new_posts"}
@@ -942,7 +1036,7 @@ async def main():
         print("=" * 50, flush=True)
         unit = "bai" if YC2_JSONL_ONLY else "anh"
         print(f"🛑 XONG — tong cong {total} dong (moi dong = 1 {unit}) -> {POSTS_JSONL}", flush=True)
-        if progress is not None and progress.stop_reason == "login_failed":
+        if progress is not None and progress.stop_reason in {"login_failed", "rate_limit"}:
             raise SystemExit(1)
         if progress is not None and TARGET_POSTS and target_count(progress) < TARGET_POSTS:
             print(f"Chua du muc tieu: {target_count(progress)}/{TARGET_POSTS} bai.", file=sys.stderr)

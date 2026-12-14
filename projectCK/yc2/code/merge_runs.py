@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from validate_yc2 import validate, validate_lines
-from yc2_progress import facebook_post_id, history_post_files
+from yc2_progress import committed_lines, facebook_post_id, history_post_files
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,11 +19,11 @@ def merge_history(sources, output):
     rows = {}
     input_rows = 0
     for source in sources:
-        with source.open(encoding="utf-8-sig") as stream:
-            lines = stream.readlines()
+        with source.open("rb") as stream:
+            lines = list(committed_lines(stream))
         report = validate_lines(lines, GROUP_ID)
         if report["errors"].keys() - {"duplicate_post"}:
-            raise ValueError(f"Invalid history file: {source}: {report['errors']}")
+            raise ValueError(f"Invalid history file: {source}: {report['examples']}")
         for line in lines:
             row = json.loads(line)
             input_rows += 1

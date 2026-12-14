@@ -5,6 +5,8 @@ import binascii
 import json
 import os
 import re
+import time
+from email.utils import parsedate_to_datetime
 from collections import Counter
 from datetime import date
 from pathlib import Path
@@ -85,15 +87,24 @@ def history_post_files(history):
     return paths
 
 
+def committed_lines(stream):
+    """Read a snapshot without modifying a potentially active writer's file."""
+    for line in stream:
+        if not line.endswith(b"\n"):
+            try:
+                json.loads(line)
+            except (UnicodeError, ValueError):
+                return
+        yield line.decode("utf-8-sig")
+
+
 def load_known_ids(history, output, group_id, *, complete_only=False):
     paths = history_post_files(history)
     paths.update(output.glob("shards/*/posts.jsonl"))
     ids = set()
     for path in paths:
         with path.open("rb") as source:
-            for line in source:
-                if not line.endswith(b"\n"):
-                    break
+            for line in committed_lines(source):
                 row = json.loads(line)
                 pid = facebook_post_id(row["post_id"])
                 if (pid and group_post_url_parts(row["url"]) == (group_id, pid)
@@ -121,15 +132,28 @@ class Progress:
             return
         with self.output.open("rb" if self.dry_run else "r+b") as source:
             while line := source.readline():
-                complete = line.endswith(b"\n")
-                if not complete:
-                    # A newline commits a record. Replay any interrupted append.
+                try:
+                    row = json.loads(line.decode("utf-8-sig"))
+                except (ValueError, UnicodeError):
+                    if line.endswith(b"\n"):
+                        raise ValueError(f"Invalid JSON in {self.output} at line {self.total + 1}") from None
                     if not self.dry_run:
+                        # Only the writer holding this run's lock may repair a torn append.
+                        with NamedTemporaryFile("wb", dir=self.output.parent, prefix="torn-", suffix=".bak",
+                                                delete=False) as backup:
+                            backup.write(line)
+                            backup.flush()
+                            os.fsync(backup.fileno())
                         source.truncate(source.tell() - len(line))
                         source.flush()
                         os.fsync(source.fileno())
+                        print(f"Recovered {self.output}. Interrupted tail saved to {backup.name}", flush=True)
                     break
-                row = json.loads(line.decode("utf-8-sig"))
+                if not line.endswith(b"\n") and not self.dry_run:
+                    source.seek(0, os.SEEK_END)
+                    source.write(b"\n")
+                    source.flush()
+                    os.fsync(source.fileno())
                 pid = facebook_post_id(row["post_id"])
                 if not pid or group_post_url_parts(row.get("url")) != (self.group_id, pid):
                     raise ValueError(f"Invalid post ID or URL in {self.output}: {row['post_id']!r}")
@@ -175,3 +199,35 @@ class Progress:
                 os.fsync(out.fileno())
         self.ids.add(pid)
         self.complete_total += complete_post(caption, author, date)
+
+
+def is_rate_error(payload):
+    return isinstance(payload, dict) and any(
+        isinstance(error, dict) and str(error.get("code")) == "1675004"
+        for error in (payload.get("errors") or [])
+    )
+
+
+def respect_retry_after(folder, response):
+    """Share server-provided cooldowns between basic and keyword runs."""
+    header = getattr(response, "headers", {}).get("retry-after")
+    if not header:
+        return
+    try:
+        until = time.time() + int(header) if header.isdecimal() else parsedate_to_datetime(header).timestamp()
+    except (ValueError, TypeError, OverflowError):
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "facebook_retry_after.txt"
+    if not path.exists() or float(path.read_text()) < until:
+        with NamedTemporaryFile("w", dir=folder, delete=False) as out:
+            out.write(str(until))
+        Path(out.name).replace(path)
+
+
+def check_cooldown(folder):
+    path = folder / "facebook_retry_after.txt"
+    if path.exists():
+        seconds = float(path.read_text()) - time.time()
+        if seconds > 0:
+            raise SystemExit(f"Facebook Retry-After active. Wait at least {int(seconds) + 1}s before resuming.")

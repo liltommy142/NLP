@@ -33,7 +33,7 @@ class Response:
     def __init__(self, cursor, next_cursor, *numbers, malformed=False):
         self.request = SimpleNamespace(method="POST", post_data=urlencode({
             "fb_api_req_friendly_name": "GroupsCometFeedRegularStoriesPaginationQuery",
-            "variables": json.dumps({"cursor": cursor}),
+            "variables": json.dumps({"cursor": cursor, "groupID": crawler.GROUP_ID}),
         }))
         self.body = json.dumps({
             "edges": [post(number) for number in numbers],

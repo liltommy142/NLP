@@ -4,13 +4,15 @@ import argparse
 import json
 import os
 import subprocess
+import sqlite3
+from contextlib import closing
 import sys
 from datetime import datetime
 from pathlib import Path
 
 from merge_runs import GROUP_ID, merge_history
 from validate_yc2 import validate
-from yc2_progress import history_post_files
+from yc2_progress import Progress, history_post_files
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,7 +70,9 @@ def main():
     sources = sorted(path for path in history_post_files(ROOT / ".runs") if path.resolve() != posts)
     run_crawler = True
     if args.include_history:
-        current = validate(posts, GROUP_ID)["complete_posts"] if posts.is_file() else 0
+        with closing(sqlite3.connect(run / "history.db", timeout=0)) as lock:
+            lock.execute("BEGIN IMMEDIATE")
+            current = Progress(posts, env["GROUP_URL"]).complete_total
         combined = merge_history([*sources, *([posts] if posts.is_file() else [])], merged)["complete_posts"]
         missing = max(0, target - combined)
         print(f"Validated history and this run: {combined:,} complete unique posts; remaining: {missing:,}", flush=True)

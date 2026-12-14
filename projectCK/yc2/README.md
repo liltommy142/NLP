@@ -4,7 +4,13 @@ Hướng dẫn Windows cho nhóm [322453387859386](https://www.facebook.com/grou
 
 Chạy `code/run_basic.py` để cào bảng tin, chạy tiếp từ checkpoint hoặc quét lại định kỳ qua đêm. Bộ kiểm thử nằm trong `tests/`.
 
-Xem [cách lấy từ khóa từ caption](keyword/README.md) nếu cần chuẩn bị danh sách tìm kiếm cho Facebook.
+Để tiếp tục cào theo từ khóa, xem [hướng dẫn keyword cycle](keyword/README.md). Chạy từ `projectCK/yc2` sau khi đã cài thư viện và lưu phiên Facebook. Giữ nguyên thư mục `.runs` của máy đang cào.
+
+```powershell
+& .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_keyword_cycle.py --concurrency 1 --show
+```
+
+Cả cycle và bảng tin có mục tiêu mặc định 200.000 bài duy nhất đủ trường. Cycle dùng bản gộp chung, còn bảng tin cần thêm `--include-history` để tính cả các lượt cũ. Khi Facebook báo giới hạn, dừng và chờ đến khi tìm kiếm hoạt động bình thường. Khi Facebook có gửi `Retry-After`, các lượt trong `.runs` sẽ dùng chung thời hạn này.
 
 ## 1. Cập nhật mã từ GitHub
 
@@ -68,6 +74,8 @@ $run = '.\.runs\yc2_basic_YYYYMMDD_HHMMSS_ffffff'
 
 Giữ nguyên thư mục chạy, đặc biệt là `posts.jsonl` và `yc2_checkpoint.json`. Crawler lưu checkpoint sau khi xử lý xong một trang. Nếu bị ngắt giữa trang, crawler có thể đọc lại trang đó và bỏ qua các bài đã ghi theo ID bài chuẩn. Crawler đọc được ID GraphQL cũ nếu ID khớp URL của bài trong đúng nhóm. Chẳng hạn, nếu đã lưu 3.200 bài, lượt tiếp theo chỉ cần thêm 6.800 bài duy nhất. Dùng thư mục chạy mới nếu lượt cũ được tạo trước khi có trường `date` và `author`.
 
+Nếu dòng cuối bị ghi dở, bước gộp đọc các dòng đã hoàn chỉnh và giữ nguyên tệp nguồn. Khi chạy tiếp, tiến trình đang giữ khóa ghi sẽ sao lưu phần dở vào `torn-*.bak` trước khi phục hồi. Dòng cuối là JSON hợp lệ chỉ thiếu ký tự xuống dòng sẽ được giữ. Nếu lỗi nằm giữa tệp, kiểm tra dòng được báo trước khi tiếp tục. Sau ba lỗi trình duyệt liên tiếp, bảng tin dừng để kiểm tra mạng và Chromium.
+
 ### Cào bảng tin qua đêm trên Windows
 
 Chạy từ thư mục `projectCK/yc2`. Thay đường dẫn bằng thư mục lượt cần tiếp tục.
@@ -101,7 +109,9 @@ $run = '.\.runs\yc2_trial_YYYYMMDD_HHMMSS_mmm'
 & .\.venv-yc2\Scripts\python.exe .\code\validate_yc2.py (Join-Path $run 'posts.jsonl') --report (Join-Path $run 'validation.json')
 ```
 
-Đối chiếu một số bài gốc ở đầu, giữa và cuối lượt với caption, ngày và tác giả. Sau khi `validation.json` có `target_reached: true`, dùng đúng đường dẫn lượt đó để kiểm tra mẫu và sao chép:
+Với keyword cycle, tệp kết quả chung là `.runs/merged_posts.jsonl` và báo cáo là `.runs/merged_validation.json`. Kiểm tra `complete_posts`, `missing_date`, `missing_author` và `errors`. Bản gộp có thể còn các dòng thiếu trường từ lượt cũ. Chỉ dùng những dòng đủ trường để nộp.
+
+Ví dụ sau dành riêng cho một lượt bảng tin. Đối chiếu một số bài gốc ở đầu, giữa và cuối lượt với caption, ngày và tác giả. Sau khi `validation.json` có `target_reached: true`, dùng đúng đường dẫn lượt đó để kiểm tra mẫu và sao chép:
 
 ```powershell
 $run = '.\.runs\yc2_trial_YYYYMMDD_HHMMSS_mmm'
