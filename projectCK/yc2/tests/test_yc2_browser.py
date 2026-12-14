@@ -67,3 +67,42 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
             b.load_cookies(self.path)
         self.assertNotIn(self.secret, str(caught.exception))
         self.assertEqual(self.path.read_text(), self.secret)
+
+    def test_cookie_editor_aliases_without_rewriting_source(self):
+        for raw, expected in (("no_restriction", "None"), ("none", "None"), ("lax", "Lax"),
+                              ("strict", "Strict"), ("unspecified", None), (None, None)):
+            with self.subTest(raw=raw):
+                item = dict(self.data[0], sameSite=raw, hostOnly=False, session=False,
+                            secure=True, httpOnly=True, storeId="0", expirationDate=1893456000.125)
+                self.path.write_text(json.dumps([item]), encoding="utf-8-sig")
+                original = self.path.read_bytes()
+                wanted = dict(self.data[0], secure=True, httpOnly=True, expires=1893456000.125)
+                if expected:
+                    wanted["sameSite"] = expected
+                self.assertEqual(b.load_cookies(self.path), [wanted])
+                self.assertEqual(self.path.read_bytes(), original)
+
+    def test_native_cookies_keep_scope_and_expiry(self):
+        cookies = [dict(self.data[0], sameSite="Strict", secure=True, expires=-1),
+                   dict(self.data[1], path="/groups", expires=100.25)]
+        self.path.write_text(json.dumps({"cookies": cookies, "origins": []}))
+        self.assertEqual(b.load_cookies(self.path), cookies)
+
+    def test_unrelated_domains_ignored_and_host_scope_preserved(self):
+        self.path.write_text(json.dumps([
+            dict(self.data[0], domain="notfacebook.com"),
+            dict(self.data[1], domain=".www.facebook.com", hostOnly=True, expirationDate=None),
+        ]))
+        self.assertEqual(b.load_cookies(self.path), [dict(self.data[1], domain="www.facebook.com")])
+
+    def test_invalid_fields_report_position_without_values(self):
+        for key, value in (("sameSite", self.secret), ("expirationDate", "nan"),
+                           ("expirationDate", 1893456000000), ("path", None),
+                           ("secure", "false"), ("partitionKey", self.secret)):
+            with self.subTest(field=key):
+                data = [self.data[0], dict(self.data[1], **{key: value})]
+                self.path.write_text(json.dumps(data))
+                with self.assertRaisesRegex(b.StartupError, "Cookie #2: invalid") as caught:
+                    b.load_cookies(self.path)
+                self.assertIn(key, str(caught.exception))
+                self.assertNotIn(self.secret, str(caught.exception))

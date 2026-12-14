@@ -3,12 +3,85 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager, suppress
+from urllib.parse import urlsplit
 
 from playwright.async_api import Error as BrowserError, async_playwright
 
 
 class StartupError(ValueError):
     """Safe for display even when Playwright includes cookie values in its error."""
+
+
+_SAME_SITE = {"strict": "Strict", "lax": "Lax", "none": "None", "no_restriction": "None",
+              "unspecified": None, "": None}
+
+
+def _normalize_cookie(item, position):
+    """Convert a Facebook Cookie-Editor or Playwright record without logging its contents."""
+    def invalid(field):
+        raise StartupError(f"[cookies/read] Cookie #{position}: invalid {field}. "
+                           "Export JSON again or run python code/login.py.")
+
+    if not isinstance(item, dict):
+        invalid("record")
+    domain = item.get("domain")
+    url = item.get("url")
+    if domain is not None:
+        if not isinstance(domain, str) or not domain or url is not None:
+            invalid("domain/url")
+        host = domain.removeprefix(".").lower()
+    elif isinstance(url, str):
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            invalid("url")
+        if parts.scheme != "https" or not parts.hostname or "path" in item:
+            invalid("url/path")
+        host = parts.hostname
+    else:
+        invalid("domain/url")
+    if host != "facebook.com" and not host.endswith(".facebook.com"):
+        return None
+    if item.get("partitionKey") or item.get("partitioned"):
+        invalid("partitionKey (unsupported)")
+    if not isinstance(item.get("name"), str) or not item["name"]:
+        invalid("name")
+    if not isinstance(item.get("value"), str):
+        invalid("value")
+    result = {"name": item["name"], "value": item["value"]}
+    if domain is not None:
+        if not isinstance(item.get("path"), str) or not item["path"].startswith("/"):
+            invalid("path")
+        result.update(domain=host if item.get("hostOnly") is True else domain, path=item["path"])
+    else:
+        result["url"] = url
+    for field in ("httpOnly", "secure"):
+        if field in item:
+            if not isinstance(item[field], bool):
+                invalid(field)
+            result[field] = item[field]
+
+    policy = item.get("sameSite")
+    if policy is not None:
+        if not isinstance(policy, str) or policy.lower() not in _SAME_SITE:
+            invalid("sameSite")
+        mapped = _SAME_SITE[policy.lower()]
+        if mapped:
+            result["sameSite"] = mapped
+
+    expiry = item.get("expires")
+    if expiry is None:
+        expiry = item.get("expirationDate")
+    if expiry is not None:
+        if isinstance(expiry, str):
+            try:
+                expiry = float(expiry)
+            except ValueError:
+                invalid("expires/expirationDate")
+        if type(expiry) not in (float, int) or not (expiry == -1 or 0 <= expiry <= 253402300799):
+            invalid("expires/expirationDate")
+        result["expires"] = expiry
+    return result
 
 
 def load_cookies(path):
@@ -18,9 +91,18 @@ def load_cookies(path):
         raise StartupError("[cookies/read] Missing cookies.json. Run python code/login.py.") from None
     except ValueError:
         raise StartupError("[cookies/read] Invalid JSON in cookies.json. Run python code/login.py.") from None
-    if not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
+    if isinstance(data, dict):
+        data = data.get("cookies")
+    if not isinstance(data, list):
         raise StartupError("[cookies/read] Expected a cookie list. Run python code/login.py.")
-    return data
+    cookies = []
+    for position, item in enumerate(data, 1):
+        cookie = _normalize_cookie(item, position)
+        if cookie is not None:
+            cookies.append(cookie)
+    if data and not cookies:
+        raise StartupError("[cookies/read] No Facebook cookies found. Run python code/login.py.")
+    return cookies
 
 
 def startup_error(stage, error):
@@ -62,11 +144,15 @@ async def new_context(browser, cookies, worker, **options):
         context = await browser.new_context(**options)
     except BrowserError as error:
         raise startup_error(f"{worker}/context", error) from None
+    await add_cookies(context, cookies, worker)
+    return context
+
+
+async def add_cookies(context, cookies, worker):
     try:
         await context.add_cookies(cookies)
     except (BrowserError, ValueError, TypeError, KeyError) as error:
         raise startup_error(f"{worker}/cookies", error) from None
-    return context
 
 
 async def check_browser(root, show, parallel):

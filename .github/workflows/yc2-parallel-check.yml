@@ -34,8 +34,10 @@ jobs:
         working-directory: projectCK/yc2
         shell: pwsh
         run: |
-          python -c "import json; from pathlib import Path; Path('cookies.json').write_text(json.dumps([dict(name=n,value='offline-only',domain='.facebook.com',path='/') for n in ('c_user','xs')]))"
+          python -c "import json,time; from pathlib import Path; Path('cookies.json').write_text(json.dumps([dict(name=n,value='offline-only',domain='.facebook.com',path='/',secure=True,httpOnly=True,sameSite=s,expirationDate=time.time()+3600,storeId='0',hostOnly=False) for n,s in [('c_user','no_restriction'),('xs','lax'),('test',None),('test2','unspecified')]]))"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $before = (Get-FileHash cookies.json).Hash
           python -X utf8 code/recover_legacy.py --check-browser --parallel --show
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($before -ne (Get-FileHash cookies.json).Hash) { throw 'Cookie file changed' }
           if (Test-Path .runs) { throw 'Diagnostic wrote to runs' }
