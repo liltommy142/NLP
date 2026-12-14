@@ -206,10 +206,54 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
 
             with patch.object(crawl_keywords, "async_playwright", return_value=manager), \
                  patch.object(crawl_keywords, "crawl_year", side_effect=rate_limit) as crawl_year:
-                with self.assertRaisesRegex(SystemExit, "interrupted"):
+                with self.assertRaisesRegex(SystemExit, "rate limit"):
                     await crawl_keywords.collect_all(args, ["first", "second"])
 
             chromium.launch.assert_awaited_once()
             crawl_year.assert_awaited_once()
             first = crawl_keywords.keyword_folder(output, "first") / "2026" / "checkpoint.json"
             self.assertEqual(crawl_keywords.load_year_checkpoint(first)["status"], "crawling")
+            report = json.loads((output / "retry_queue.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["deferred"], [{"keyword": "first", "year": 2026, "reason": "rate_limit"}])
+
+    async def test_local_search_failure_defers_only_one_year(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            base = root / "base.jsonl"
+            base.touch()
+            cookies = root / "cookies.json"
+            cookies.write_text("[]", encoding="utf-8")
+            output = root / "output"
+            output.mkdir()
+            args = SimpleNamespace(
+                output=output, base=base, new_only=True, oldest_year=2025, newest_year=2026,
+                concurrency=1, cookies=cookies, show=False,
+            )
+            context = SimpleNamespace(add_cookies=AsyncMock(), close=AsyncMock())
+            browser = SimpleNamespace(new_context=AsyncMock(return_value=context), close=AsyncMock())
+            manager = AsyncMock()
+            manager.__aenter__.return_value = SimpleNamespace(
+                chromium=SimpleNamespace(launch=AsyncMock(return_value=browser)),
+            )
+            attempted = []
+
+            async def crawl(context, keyword, year, progress, checkpoint, state, seen, throttled):
+                pair = (keyword, year)
+                first_attempt = pair not in attempted
+                attempted.append(pair)
+                if pair == ("first", 2026) and first_attempt:
+                    raise crawl_keywords.BrowserTimeoutError("Filter did not load")
+                state.update(status="collected", verified_end=True)
+
+            with patch.object(crawl_keywords, "async_playwright", return_value=manager), \
+                 patch.object(crawl_keywords, "crawl_year", side_effect=crawl):
+                with self.assertRaisesRegex(SystemExit, "interrupted"):
+                    await crawl_keywords.collect_all(args, ["first", "second"])
+                self.assertEqual(attempted, [("first", 2026), ("first", 2025), ("second", 2026), ("second", 2025)])
+                queue = output / "retry_queue.json"
+                self.assertEqual(json.loads(queue.read_text())["deferred"], [
+                    {"keyword": "first", "year": 2026, "reason": "search_error"},
+                ])
+                await crawl_keywords.collect_all(args, ["first", "second"])
+                self.assertEqual(attempted[-2:], [("second", 2025), ("first", 2026)])
+                self.assertEqual(json.loads(queue.read_text())["deferred"], [])

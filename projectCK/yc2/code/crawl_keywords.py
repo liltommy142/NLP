@@ -116,6 +116,16 @@ def year_merged(state):
     return state.get("status") == "merged" and state.get("verified_end") is True
 
 
+def pending_years(output, keyword, years):
+    folder = keyword_folder(output, keyword)
+    pending = {}
+    for year in years:
+        state = load_year_checkpoint(folder / str(year) / "checkpoint.json")
+        if not year_merged(state):
+            pending[year] = state.get("deferred_reason")
+    return pending
+
+
 async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, throttled):
     page = await context.new_page()
     pending = set()
@@ -252,13 +262,24 @@ async def collect_all(args, keywords):
     for path in args.output.glob("shards/*/*/posts.jsonl"):
         seen.update(Progress(path, GROUP_URL).ids)
     years = range(args.newest_year, args.oldest_year - 1, -1)
-    pending_keywords = [
-        keyword for keyword in keywords
-        if any(not year_merged(load_year_checkpoint(keyword_folder(args.output, keyword) / str(year) / "checkpoint.json"))
-               for year in years)
-    ]
+    work = {keyword: pending_years(args.output, keyword, years) for keyword in keywords}
+
+    def save_retry_queue():
+        deferred = []
+        for keyword in keywords:
+            for year, reason in pending_years(args.output, keyword, years).items():
+                if reason:
+                    deferred.append({"keyword": keyword, "year": year, "reason": reason})
+        save_json(args.output / "retry_queue.json", {"deferred": deferred})
+        return len(deferred)
+
+    pending_keywords = sorted(
+        (keyword for keyword in keywords if work[keyword]),
+        key=lambda keyword: all(work[keyword].values()),
+    )
     if not pending_keywords:
         print("All keyword-years already verified and merged.", flush=True)
+        save_retry_queue()
         save_json(args.output / "validation.json", validate_complete(export.output))
         return
 
@@ -273,8 +294,10 @@ async def collect_all(args, keywords):
         shard = keyword_folder(args.output, keyword)
         context = await browser.new_context(viewport={"width": 1280, "height": 800})
         await context.add_cookies(cookies)
+        finished_keyword = True
         try:
-            for year in years:
+            # During a resume, give untried years precedence over previously deferred years.
+            for year in sorted(work[keyword], key=lambda year: bool(work[keyword][year])):
                 if throttled.is_set() or login_required.is_set():
                     return False
                 folder = shard / str(year)
@@ -297,19 +320,26 @@ async def collect_all(args, keywords):
                         log_year(folder, f"{keyword} {year}: {error}")
                         return False
                     except (BrowserError, json.JSONDecodeError) as error:
-                        log_year(folder, f"{keyword} {year}: stopped; resume with the same command: {error}")
-                        return False
+                        reason = "rate_limit" if throttled.is_set() else "search_error"
+                        state.update(status="crawling", posts=progress.total, deferred_reason=reason)
+                        save_json(checkpoint, state)
+                        log_year(folder, f"{keyword} {year}: deferred ({reason}): {error}")
+                        if throttled.is_set() or login_required.is_set():
+                            return False
+                        finished_keyword = False
+                        continue
                 progress.output.touch(exist_ok=True)
                 log_year(folder, f"{keyword} {year}: checkpoint saved; {progress.total} new posts; validating.")
                 report = validate_complete(progress.output)
                 save_json(folder / "validation.json", report)
                 added = append_unique(progress.output, export)
                 state.update(status="merged", merged_total=export.total)
+                state.pop("deferred_reason", None)
                 save_json(checkpoint, state)
                 log_year(folder, f"{keyword} {year}: merged +{added}; total {export.total:,}.")
         finally:
             await context.close()
-        return True
+        return finished_keyword
 
     async with async_playwright() as playwright:
         slots = asyncio.Semaphore(concurrency)
@@ -325,9 +355,14 @@ async def collect_all(args, keywords):
                     await browser.close()
 
         finished = await asyncio.gather(*(with_slot(word) for word in pending_keywords))
+    deferred = save_retry_queue()
+    if deferred:
+        print(f"Saved {deferred} deferred keyword-years to {args.output / 'retry_queue.json'}.", flush=True)
     save_json(args.output / "validation.json", validate_complete(export.output))
     if login_required.is_set():
         raise SystemExit(str(FacebookLoginRequired()))
+    if throttled.is_set():
+        raise SystemExit("Facebook rate limit exceeded. Wait before resuming the saved round.")
     if not all(finished):
         raise SystemExit("Some searches were interrupted. Run the same command to resume.")
 

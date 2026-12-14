@@ -38,3 +38,5 @@ Khi chạy tiếp, crawler chỉ mở Chromium cho từ khóa còn năm chưa ho
 Nếu crawler báo `Facebook requires login`, chạy `code/login.py` để đăng nhập lại trong Chromium và lưu phiên mới, rồi chạy lại cùng lệnh cycle. Các năm đang dở tiếp tục từ thư mục checkpoint hiện tại.
 
 Nếu Facebook trả về giới hạn yêu cầu, chờ đến khi truy cập bình thường rồi chạy lại cycle với `--concurrency 1`. Tham số này chỉ giới hạn số phiên trình duyệt cùng lúc. Cycle tiếp tục dùng danh sách và checkpoint của vòng đang dở.
+
+Một lỗi tìm kiếm riêng của một từ khóa và năm sẽ ghi lý do vào checkpoint của năm đó. Crawler tiếp tục các năm và từ khóa còn lại trong đợt hiện tại. Xem `retry_queue.json` trong thư mục lượt để biết các cặp cần thử lại. Khi chạy lại, các cặp chưa thử được ưu tiên trước cặp đã hoãn. Lượt chỉ được tính hoàn tất khi hết cặp dang dở. Nếu Facebook báo giới hạn yêu cầu, crawler lưu cặp đang xử lý và dừng lượt. Chạy lại sau khi Facebook cho tìm kiếm bình thường.
