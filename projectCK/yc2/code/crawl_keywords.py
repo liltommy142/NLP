@@ -20,7 +20,7 @@ from crawler import check_login_failed, extract_yc2_metadata, nested_object, req
 from validate_yc2 import validate
 from search_stats import refresh
 from yc2_progress import (Progress, facebook_post_id, check_cooldown, cooldown_until,
-                          is_rate_error, respect_retry_after, save_cooldown)
+                          is_rate_error, respect_retry_after)
 
 
 GROUP_ID = "322453387859386"
@@ -32,6 +32,7 @@ DEFERRED_EXIT = 3
 TARGET_EXIT = 4
 RATE_LIMIT_EXIT = 5
 LOCAL_COOLDOWN = 3600
+MAX_CONSECUTIVE_LIMITS = 3
 DEFAULT_TARGET = 200_000
 MAX_LOCAL_FAILURES = 3
 YEAR_TIMEOUT = 900
@@ -171,12 +172,16 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
     initial_requests = []
     cooldown = getattr(progress, "cooldown_dir", checkpoint.parent)
 
-    def rate_limited(response, signal):
-        throttled.set()
+    def rate_limited(response, signal, *, selected=False):
         respect_retry_after(cooldown, response)
-        if cooldown_until(cooldown) <= time.time():
-            save_cooldown(cooldown, time.time() + LOCAL_COOLDOWN)
         state["limit_signal"] = signal
+        # Before the year filter there is no individual year to defer.
+        # An explicit Retry-After applies to all sessions sharing this crawler.
+        if not selected or cooldown_until(cooldown) > time.time():
+            throttled.set()
+
+    def limited():
+        return throttled.is_set() or bool(state.get("limit_signal"))
 
     def observe_request(request):
         if not filtered and "graphql" in request.url:
@@ -221,7 +226,7 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
                 damaged = True
                 continue
             if is_rate_error(item):
-                rate_limited(response, "GraphQL 1675004")
+                rate_limited(response, "GraphQL 1675004", selected=selected)
             if item.get("errors"):
                 damaged = True
             payloads.append(item)
@@ -269,10 +274,14 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
     def listen(response):
         if "graphql" not in response.url:
             return
+        search = "SearchCometResults" in (response.request.post_data or "")
+        selected = search and filtered and response.request not in initial_requests
         if response.status == 429:
-            rate_limited(response, "HTTP 429 (GraphQL)")
-        elif "SearchCometResults" in (response.request.post_data or ""):
-            pending.add(asyncio.create_task(capture(response, filtered and response.request not in initial_requests)))
+            rate_limited(response, "HTTP 429 (GraphQL)", selected=selected)
+        elif response.status == 503 and getattr(response, "headers", {}).get("retry-after"):
+            rate_limited(response, "HTTP 503 (GraphQL)")
+        if search:
+            pending.add(asyncio.create_task(capture(response, selected)))
 
     def save_progress():
         state["posts"] = progress.total
@@ -285,7 +294,9 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
         navigation = await page.goto(f"{GROUP_URL}search/?{urlencode({'q': keyword})}", wait_until="domcontentloaded", timeout=45000)
         if navigation and navigation.status == 429:
             rate_limited(navigation, "HTTP 429 (navigation)")
-        if throttled.is_set():
+        elif navigation and navigation.status == 503 and getattr(navigation, "headers", {}).get("retry-after"):
+            rate_limited(navigation, "HTTP 503 (navigation)")
+        if limited():
             raise BrowserError("Facebook rate limit while opening search")
         if await check_login_failed(page):
             raise FacebookLoginRequired()
@@ -303,7 +314,7 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
             except BrowserError:
                 pass
             raise
-        if throttled.is_set():
+        if limited():
             raise BrowserError("Facebook rate limit before year selection")
         filtered = True
         await page.get_by_text(str(year), exact=True).first.click(timeout=5000)
@@ -311,7 +322,7 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
         await page.wait_for_timeout(3500)
         idle = stale = 0
         last_count = 0
-        while idle < 5 and not throttled.is_set() and not failed_pages:
+        while idle < 5 and not limited() and not failed_pages:
             before = await page.evaluate("[window.scrollY, document.documentElement.scrollHeight]")
             await page.mouse.move(780, 540)
             await page.mouse.wheel(0, 2800)
@@ -333,8 +344,8 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
         await asyncio.gather(*pending)
         if await check_login_failed(page):
             raise FacebookLoginRequired()
-        if throttled.is_set():
-            raise BrowserError("Facebook rate limit exceeded. Wait before resuming this round.")
+        if limited():
+            raise BrowserError("Facebook rate limit on search.")
         if not responses and not failed_pages:
             raise BrowserError("No successful search response after setting the year filter")
         if failed_pages or not verified_search_end(pages):
@@ -467,19 +478,21 @@ async def collect_all(args, keywords):
     stalled = asyncio.Event()
     reached = asyncio.Event()
     consecutive_errors = 0
+    consecutive_limits = 0
 
     def stopped():
         return any(event.is_set() for event in (throttled, login_required, stalled, reached))
 
     async def keyword_session(browser, keyword, scheduled):
-        nonlocal consecutive_errors
+        nonlocal consecutive_errors, consecutive_limits
+        keyword_limits = 0
         shard = keyword_folder(args.output, keyword)
         context = await browser.new_context(viewport={"width": 1280, "height": 800})
         await context.add_cookies(cookies)
         try:
-            for year in scheduled:
+            for index, year in enumerate(scheduled):
                 if stopped():
-                    return False
+                    return
                 folder = shard / str(year)
                 folder.mkdir(parents=True, exist_ok=True)
                 checkpoint = folder / "checkpoint.json"
@@ -504,12 +517,12 @@ async def collect_all(args, keywords):
                             crawl_year(context, keyword, year, progress, checkpoint, state, seen, throttled),
                             YEAR_TIMEOUT,
                         )
-                        consecutive_errors = 0
+                        consecutive_errors = consecutive_limits = keyword_limits = 0
                     except TargetReached:
                         reached.set()
                         state.update(posts=progress.total, status="crawling", verified_end=False)
                         save_json(checkpoint, state)
-                        return False
+                        return
                     except FacebookLoginRequired as error:
                         login_required.set()
                         work[keyword][year] = "login_required"
@@ -517,18 +530,27 @@ async def collect_all(args, keywords):
                         save_json(checkpoint, state)
                         save_retry_queue()
                         log_year(folder, f"{keyword} {year}: {error}")
-                        return False
+                        return
                     except (BrowserError, json.JSONDecodeError, TimeoutError) as error:
                         gained = progress.total - initial_posts
-                        if throttled.is_set():
+                        if throttled.is_set() or state.get("limit_signal"):
                             reason = "rate_limit"
+                            consecutive_limits = 0 if gained else consecutive_limits + 1
+                            keyword_limits += 1
+                            deadline = cooldown_until(cooldown)
+                            state["retry_after"] = deadline if deadline > time.time() else time.time() + LOCAL_COOLDOWN
+                            if consecutive_limits >= MAX_CONSECUTIVE_LIMITS:
+                                print("Repeated rate limits across searches. Saving the batch.", flush=True)
+                                throttled.set()
                         elif gained:
+                            consecutive_limits = keyword_limits = 0
                             reason = "partial_search"
                             consecutive_errors = 0
                             state["local_failures"] = 0
                             if getattr(args, "cycle_worker", False):
                                 state["retry_after"] = int(time.time()) + 600
                         else:
+                            consecutive_limits = keyword_limits = 0
                             reason = "search_error"
                             consecutive_errors += 1
                             if consecutive_errors >= 5:
@@ -548,10 +570,16 @@ async def collect_all(args, keywords):
                             validate_complete(progress.output)
                             append_unique(progress.output, export)
                         detail = state.get("limit_signal", str(error) or type(error).__name__)
+                        if state.get("retry_after"):
+                            due = datetime.fromtimestamp(state["retry_after"]).astimezone().isoformat(timespec="seconds")
+                            detail += f" (retry after {due})"
                         log_year(folder, f"{keyword} {year}: saved +{gained} ({progress.total} total), "
                                          f"deferred ({reason}): {detail}")
                         if stopped():
-                            return False
+                            return
+                        if keyword_limits >= 2 and index + 1 < len(scheduled):
+                            # Give other keywords a turn before the remaining untried years.
+                            return scheduled[index + 1:]
                         continue
                     finally:
                         state["seconds"] = round(state.get("seconds", 0) + time.monotonic() - start, 3)
@@ -582,7 +610,7 @@ async def collect_all(args, keywords):
         async def with_slot(word, scheduled):
             async with slots:
                 if stopped():
-                    return False
+                    return
                 browser = await playwright.chromium.launch(headless=not args.show, chromium_sandbox=True)
                 try:
                     return await keyword_session(browser, word, scheduled)
@@ -590,9 +618,9 @@ async def collect_all(args, keywords):
                     await asyncio.wait_for(browser.close(), 30)
 
         for batch in batches:
-            await asyncio.gather(*(with_slot(word, scheduled) for word, scheduled in batch.items()))
-            if stopped():
-                break
+            while batch and not stopped():
+                remaining = await asyncio.gather(*(with_slot(word, years) for word, years in batch.items()))
+                batch = {word: years for word, years in zip(batch, remaining) if years}
     deferred = save_retry_queue()
     if deferred:
         print(f"Saved {deferred} deferred keyword-years to {args.output / 'retry_queue.json'}.", flush=True)

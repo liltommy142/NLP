@@ -25,7 +25,7 @@ import run_keyword_cycle as cycle
 import search_stats
 import test_yc2_safety
 from test_yc2_resume import Response, post
-from yc2_progress import Progress, check_cooldown, respect_retry_after
+from yc2_progress import Progress, check_cooldown, respect_retry_after, save_cooldown
 
 
 class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
@@ -316,33 +316,31 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
         k.save_json(self.out / "keywords.json", {"keywords": [{"keyword": "各位"}]})
         return state
 
-    def test_cycle_waits_once_then_pauses_without_losing_round(self):
+    def test_shared_limit_merges_and_pauses_without_waiting_or_restarting(self):
         state = self.saved_round()
-        clock = [10000]
         calls = []
 
         def run(cmd, **opts):
-            calls.append((cmd[4], clock[0]))
+            calls.append(cmd[4])
             if cmd[4] == "code/crawl_keywords.py":
+                save_cooldown(self.runs, 13600)
                 raise subprocess.CalledProcessError(k.RATE_LIMIT_EXIT, cmd)
 
-        def sleep(seconds):
-            clock[0] += seconds
-
         with patch.object(cycle.subprocess, "run", side_effect=run), \
-             patch.object(cycle.time, "time", side_effect=lambda: clock[0]), \
-             patch.object(cycle.time, "sleep", side_effect=sleep), patch("builtins.print") as log:
+             patch.object(cycle.time, "time", return_value=10000), \
+             patch.object(cycle.time, "sleep") as sleep, patch("builtins.print") as log:
             cycle.cycle(self.root, self.args)
+            cycle.cycle(self.root, self.args)
+        sleep.assert_not_called()
         messages = " ".join(str(c.args[0]) for c in log.call_args_list)
-        self.assertIn("WAITING", messages)
+        self.assertNotIn("WAITING", messages)
         self.assertIn("PAUSED", messages)
         self.assertNotIn("Step failed", messages)
-        self.assertEqual(calls, [("code/crawl_keywords.py", 10000), ("code/merge_runs.py", 10000),
-                                 ("code/crawl_keywords.py", 13600), ("code/merge_runs.py", 13600)])
+        self.assertEqual(calls, ["code/crawl_keywords.py", "code/merge_runs.py"])
         self.assertEqual(json.loads((self.runs / "keyword_cycle.json").read_text()), state)
-        self.assertEqual(k.cooldown_until(self.runs), 17200)
+        self.assertEqual(k.cooldown_until(self.runs), 13600)
 
-    def test_previous_rate_queue_preserves_existing_checkpoint_time(self):
+    def test_previous_rate_queue_migrates_only_known_local_deadline(self):
         self.saved_round()
         folder = k.keyword_folder(self.out, "各位") / "2024"
         folder.mkdir(parents=True)
@@ -350,12 +348,15 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
         k.save_json(path, {"deferred_reason": "rate_limit"})
         k.save_json(self.out / "retry_queue.json", {"deferred": [
             {"keyword": "各位", "year": 2024, "reason": "rate_limit"}]})
-        self.args.no_wait = True
-        with patch.object(cycle.subprocess, "run") as runner, patch.object(cycle.time, "sleep") as sleep:
-            cycle.cycle(self.root, self.args)
-            runner.assert_not_called()
-            sleep.assert_not_called()
-        self.assertEqual(k.cooldown_until(self.runs), path.stat().st_mtime + 3600)
+        deadline = path.stat().st_mtime + 3600
+        save_cooldown(self.runs, deadline)
+        cycle.migrate_local_deadline(self.runs, self.out)
+        self.assertEqual(k.cooldown_until(self.runs), 0)
+        self.assertEqual(k.load_year_checkpoint(path)["retry_after"], deadline)
+        k.save_json(path, {"deferred_reason": "rate_limit"})
+        save_cooldown(self.runs, deadline + 500)
+        cycle.migrate_local_deadline(self.runs, self.out)
+        self.assertEqual(k.cooldown_until(self.runs), deadline + 500)
 
     def test_merge_error_during_pause_remains_an_error(self):
         self.saved_round()
@@ -382,6 +383,17 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
             browser.assert_not_called()
             self.assertEqual(stop.exception.code, k.RATE_LIMIT_EXIT)
 
+    async def test_unavailable_search_with_retry_after_pauses_before_filtering(self):
+        page = self.page(503)
+        page.goto.return_value.headers = {"retry-after": "180"}
+        event = asyncio.Event()
+        with patch.object(k.time, "time", return_value=1000), self.assertRaisesRegex(k.BrowserError, "rate limit"):
+            await k.crawl_year(NS(new_page=AsyncMock(return_value=page)), "A", 2025, self.progress,
+                               self.runs / "checkpoint.json", {"scrolls": 0}, set(), event)
+        self.assertTrue(event.is_set())
+        self.assertEqual(k.cooldown_until(self.runs), 1180)
+        page.get_by_text.assert_not_called()
+
     @staticmethod
     def result_body(year, ids, error=None):
         stories = [{"__typename": "Story", "post_id": pid, "group_id": k.GROUP_ID,
@@ -392,11 +404,11 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
             payload["errors"] = [{"code": error}]
         return json.dumps(payload)
 
-    def search_page(self, year, body, status=200):
+    def search_page(self, year, body, status=200, headers=None):
         page = self.page(200)
         page.evaluate = AsyncMock(return_value=[0, 1])
         async def click(**kwargs):
-            response = NS(status=status, url="/graphql", request=NS(post_data="SearchCometResults"),
+            response = NS(status=status, url="/graphql", headers=headers or {}, request=NS(post_data="SearchCometResults"),
                           text=AsyncMock(return_value=body))
             page.on.call_args.args[1](response)
         page.get_by_text.side_effect = lambda label, **kwargs: NS(first=NS(
@@ -438,20 +450,80 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(k.validate_complete(self.progress.output)["complete_posts"], 4)
         self.assertEqual(json.loads(queue.read_text())["deferred"], [])
 
-    async def test_partial_data_with_rate_error_still_pauses(self):
-        page = self.search_page(2026, self.result_body(2026, ["11"], error=1675004) + '\n{')
+    async def test_filtered_rate_error_preserves_rows_and_advances_without_global_wait(self):
+        pages = [
+            self.search_page(2026, self.result_body(2026, ["11"], error=1675004) + '\n{'),
+            self.search_page(2025, self.result_body(2025, ["12"])),
+        ]
         self.args.cycle_worker = True
         with self.browser() as browser, patch.object(k, "check_login_failed", AsyncMock(return_value=False)):
             context = browser.return_value.__aenter__.return_value.chromium.launch.return_value.new_context.return_value
-            context.new_page = AsyncMock(return_value=page)
+            context.new_page = AsyncMock(side_effect=pages)
+            with patch.object(k.time, "time", return_value=1000), self.assertRaises(SystemExit) as stop:
+                await k.collect_all(self.args, ["A"])
+            self.assertEqual(stop.exception.code, k.DEFERRED_EXIT)
+            self.assertEqual(context.new_page.await_count, 2)
+            self.assertEqual(Progress(self.progress.output, k.GROUP_URL).ids, {"11", "12"})
+            saved = k.load_year_checkpoint(k.keyword_folder(self.out, "A") / "2026" / "checkpoint.json")
+            self.assertEqual(saved["deferred_reason"], "rate_limit")
+            self.assertEqual(saved["retry_after"], 4600)
+            self.assertFalse(saved["verified_end"])
+            self.assertEqual(k.cooldown_until(self.runs), 0)
+            context.new_page = AsyncMock(return_value=self.search_page(2026, self.result_body(2026, ["11", "13"])))
+            with patch.object(k.time, "time", return_value=4600):
+                await k.collect_all(self.args, ["A"])
+            context.new_page.assert_awaited_once()
+            self.assertEqual(Progress(self.progress.output, k.GROUP_URL).ids, {"11", "12", "13"})
+            self.assertEqual(json.loads((self.out / "retry_queue.json").read_text())["deferred"], [])
+
+    async def test_two_filtered_429s_yield_to_next_keyword_then_finish_unused_year(self):
+        self.args.oldest_year = 2024
+        self.args.cycle_worker = True
+        order = []
+        original = k.crawl_year
+
+        async def crawl(ctx, word, year, *args):
+            order.append((word, year))
+            status = 429 if word == "A" and year >= 2025 else 200
+            ctx.new_page = AsyncMock(return_value=self.search_page(year, self.result_body(year, []), status))
+            await original(ctx, word, year, *args)
+
+        with self.browser(), patch.object(k, "check_login_failed", AsyncMock(return_value=False)), \
+             patch.object(k, "crawl_year", side_effect=crawl), self.assertRaises(SystemExit) as stop:
+            await k.collect_all(self.args, ["A", "B"])
+        self.assertEqual(stop.exception.code, k.DEFERRED_EXIT)
+        self.assertEqual(order, [("A", 2026), ("A", 2025), ("B", 2026), ("B", 2025), ("B", 2024), ("A", 2024)])
+        self.assertEqual(k.cooldown_until(self.runs), 0)
+        self.assertEqual(len(json.loads((self.out / "retry_queue.json").read_text())["deferred"]), 2)
+
+    async def test_repeated_limits_pause_before_more_searches(self):
+        self.args.cycle_worker = True
+        pages = [self.search_page(year, "", 429) for year in (2026, 2025, 2026)]
+        with self.browser() as browser, patch.object(k, "check_login_failed", AsyncMock(return_value=False)):
+            context = browser.return_value.__aenter__.return_value.chromium.launch.return_value.new_context.return_value
+            context.new_page = AsyncMock(side_effect=pages)
             with self.assertRaises(SystemExit) as stop:
+                await k.collect_all(self.args, ["A", "B", "C"])
+        self.assertEqual(stop.exception.code, k.RATE_LIMIT_EXIT)
+        self.assertEqual(context.new_page.await_count, 3)
+        self.assertEqual(k.cooldown_until(self.runs), 0)
+        self.assertEqual(len(json.loads((self.out / "retry_queue.json").read_text())["deferred"]), 3)
+
+    async def test_filtered_retry_after_preserves_partial_rows_and_stops_other_searches(self):
+        self.args.cycle_worker = True
+        page = self.search_page(2026, self.result_body(2026, ["21"]), 429, {"retry-after": "120"})
+        with self.browser() as browser, patch.object(k, "check_login_failed", AsyncMock(return_value=False)):
+            context = browser.return_value.__aenter__.return_value.chromium.launch.return_value.new_context.return_value
+            context.new_page = AsyncMock(return_value=page)
+            with patch.object(k.time, "time", return_value=1000), self.assertRaises(SystemExit) as stop:
                 await k.collect_all(self.args, ["A", "B"])
         self.assertEqual(stop.exception.code, k.RATE_LIMIT_EXIT)
         context.new_page.assert_awaited_once()
-        self.assertEqual(Progress(self.progress.output, k.GROUP_URL).ids, {"11"})
+        self.assertEqual(k.cooldown_until(self.runs), 1120)
+        self.assertEqual(Progress(self.progress.output, k.GROUP_URL).ids, {"21"})
         saved = k.load_year_checkpoint(k.keyword_folder(self.out, "A") / "2026" / "checkpoint.json")
-        self.assertEqual(saved["deferred_reason"], "rate_limit")
         self.assertFalse(saved["verified_end"])
+        self.assertEqual(saved["retry_after"], 1120)
 
     async def test_partial_503_keeps_valid_records_without_marking_end(self):
         page = self.search_page(2026, self.result_body(2026, ["10"]), status=503)

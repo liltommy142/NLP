@@ -17,7 +17,7 @@ Các mục là cụm liên tiếp từ 2 đến 4 chữ Hán trong caption, dùn
 & .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\crawl_keywords.py
 ```
 
-Crawler mặc định mở một phiên Chromium. Dùng `--concurrency N` để đặt số phiên đồng thời, với `N` từ 1 đến 10. Mỗi phiên mở một Chromium riêng, giữ một từ khóa và quét từ năm hiện tại lùi về 2012. [Mục Giới thiệu của nhóm](https://www.facebook.com/groups/322453387859386/about/) ghi ngày tạo 29/11/2012. Khi xong một năm, crawler lưu `checkpoint.json` và `crawl.log`, kiểm định JSONL của năm đó rồi thêm bài mới vào `.runs/yc2_keyword_search/posts.jsonl`. Tệp gộp cũ được dùng làm nguồn và giữ nguyên. Dùng `--base` nếu muốn chỉ định tệp gốc khác, hoặc `--oldest-year` để đổi năm cũ nhất.
+Crawler mặc định mở một phiên Chromium. Dùng `--concurrency N` để đặt số phiên đồng thời, với `N` từ 1 đến 10. Mỗi phiên mở một Chromium riêng để quét các năm của một từ khóa theo thứ tự từ năm hiện tại lùi về 2012. [Mục Giới thiệu của nhóm](https://www.facebook.com/groups/322453387859386/about/) ghi ngày tạo 29/11/2012. Khi xong một năm, crawler lưu `checkpoint.json` và `crawl.log`, kiểm định JSONL của năm đó rồi thêm bài mới vào `.runs/yc2_keyword_search/posts.jsonl`. Tệp gộp cũ được dùng làm nguồn và giữ nguyên. Dùng `--base` nếu muốn chỉ định tệp gốc khác, hoặc `--oldest-year` để đổi năm cũ nhất.
 
 Chạy lại cùng lệnh để bỏ qua các năm đã gộp. Năm dang dở được quét lại từ đầu kết quả tìm kiếm và lọc theo ID đã lưu. `--show` mở cửa sổ Chromium để quan sát.
 
@@ -48,16 +48,16 @@ Từ `projectCK/yc2` trên Windows, dùng lại lệnh này khi có checkpoint c
 | 20 lần cuộn liên tiếp không có trang kết quả mới hoặc 15 phút cho một cặp | Hoãn cặp để tránh treo. |
 | 5 lỗi tìm kiếm liên tiếp không có bài mới | Dừng vòng để kiểm tra mạng hoặc thay đổi giao diện Facebook. |
 | Facebook yêu cầu đăng nhập | Chạy `code/login.py` theo [README YC2](../README.md) rồi chạy lại lệnh cycle. |
-| Facebook trả HTTP 429 hoặc GraphQL 1675004 | Lưu tiến độ, gộp và kiểm định. Dừng mở phiên mới trong thời gian chờ. Xem các trạng thái dưới đây. |
+| Facebook trả HTTP 429 hoặc GraphQL 1675004 | Giữ bài hợp lệ và ghi checkpoint. Xem bên dưới để phân biệt hoãn một cặp với dừng cả phiên. |
 
-Nếu phản hồi có dòng JSON hỏng, lỗi GraphQL cục bộ, hoặc tải quá 15 giây khi đọc nội dung phản hồi, crawler giữ các bài đã đọc được và đủ trường. Mỗi bài phải thuộc đúng nhóm và năm. Dòng `saved +2 (2 total), deferred (partial_search)` nghĩa là đã lưu thêm hai bài, năm này vẫn chưa hoàn tất. Lần sau crawler quét lại năm đó và lọc trùng theo ID. Thời gian chờ của từng cặp chỉ áp dụng trong keyword cycle. Khi có tín hiệu giới hạn của Facebook, crawler vẫn giữ các bài hợp lệ đã đọc và tạm dừng cả phiên.
+Nếu phản hồi có dòng JSON hỏng, lỗi GraphQL cục bộ, hoặc tải quá 15 giây khi đọc nội dung phản hồi, crawler giữ các bài đã đọc được và đủ trường. Mỗi bài phải thuộc đúng nhóm và năm. Dòng `saved +2 (2 total), deferred (partial_search)` nghĩa là đã lưu thêm hai bài, năm này vẫn chưa hoàn tất. Lần sau crawler quét lại năm đó và lọc trùng theo ID.
 
-### Chờ Facebook cho tìm kiếm lại
+### Khi Facebook giới hạn tìm kiếm
 
-- `RATE LIMIT` cho biết crawler đã dừng truy vấn và đang gộp các bài đã lưu. Xem `limit_signal` trong checkpoint của năm hoặc `crawl.log` để biết HTTP 429 hay GraphQL 1675004.
-- `WAITING` kèm giờ địa phương cho biết chương trình đang chờ. Giữ máy hoạt động và để PowerShell mở. Trong thời gian này cycle không gửi truy vấn Facebook. Nếu đã có `Retry-After`, cycle tôn trọng mốc đó. Nếu thiếu mốc hợp lệ, chương trình chọn nghỉ 60 phút. Đây là thời gian chờ cục bộ, Facebook có thể vẫn hạn chế sau mốc này.
-- `RESUMING` cho biết cycle đang tiếp tục lô cũ. Mỗi lần chạy chỉ tự chờ thử một lần. Nếu tiếp tục bị giới hạn, cycle in `PAUSED` và trả về PowerShell, giữ vòng đang dở. Có thể dùng `--no-wait` để dừng ngay khi gặp giới hạn. Chỉ chạy lại khi tìm kiếm hoạt động bình thường.
-- Mốc chờ được lưu trong `.runs/facebook_retry_after.txt` và dùng chung với bảng tin. Nếu nâng cấp từ bản cũ chưa có tệp này, cycle đọc thời điểm ghi checkpoint gần nhất có lý do `rate_limit` trong hàng đợi và chỉ chờ phần còn lại của 60 phút. Nhấn Ctrl+C hoặc mở lại chương trình không làm mất mốc chờ.
+- Sau khi chọn năm, nếu truy vấn tìm kiếm trả HTTP 429 hoặc GraphQL 1675004 mà thiếu `Retry-After`, crawler ghi `deferred (rate_limit)`, hoãn riêng cặp đó 60 phút rồi chuyển năm. Đây là khoảng nghỉ do chương trình đặt. Xem `retry_after` trong checkpoint hoặc giờ địa phương trong `crawl.log`.
+- Sau hai năm liên tiếp bị giới hạn cùng một từ khóa, crawler chuyển các năm chưa thử của từ khóa đó xuống cuối lượt. Ví dụ với một phiên, nếu A năm 2026 và 2025 bị hoãn thì đến lượt B, sau đó mới quay lại A năm 2024. Các cặp đã hoãn nằm trong `retry_queue.json`. Cycle xét lại khi đến hạn ở cuối vòng hoặc khi hết từ khóa mới.
+- Crawler dừng cả phiên khi Facebook yêu cầu chờ qua `Retry-After`, khi giới hạn xuất hiện trước lúc lọc năm hoặc ở truy vấn khác, hoặc khi ba lượt liên tiếp báo giới hạn mà không có bài mới. `RATE LIMIT` báo đang gộp và kiểm định bài đã lưu. `PAUSED` trả về PowerShell và giữ vòng đang dở. Chạy lại cùng lệnh khi tìm kiếm hoạt động và đã qua hạn chung, nếu có.
+- Hạn chung nằm trong `.runs/facebook_retry_after.txt` và áp dụng cả cho bảng tin. Khi nâng cấp, nhấn Ctrl+C nếu bản cũ đang in `WAITING`. Cycle tự chuyển mốc 60 phút cũ về từng cặp nếu xác định được mốc đó do bản cũ tính từ thời điểm ghi checkpoint. Các mốc chưa rõ nguồn được giữ nguyên.
 - `Step failed` vẫn được dùng cho lỗi thực thi, chẳng hạn gộp dữ liệu thất bại. Kiểm tra thông báo lỗi ngay phía trên.
 
 Khi không còn từ khóa mới hoặc cặp đến hạn, cycle in số cặp còn hoãn và thoát. Chạy lại lệnh sau khi đến hạn. Khi ngắt bằng Ctrl+C, giữ nguyên `.runs`. Trạng thái vòng nằm trong `keyword_cycle.json`, từng năm có `checkpoint.json` riêng. Không cần xóa checkpoint để nâng cấp.

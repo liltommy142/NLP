@@ -10,7 +10,11 @@ Chạy `code/run_basic.py` để cào bảng tin, chạy tiếp từ checkpoint 
 & .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_keyword_cycle.py --concurrency 1 --show
 ```
 
-Cả cycle và bảng tin có mục tiêu mặc định 200.000 bài duy nhất đủ trường. Cycle dùng bản gộp chung, còn bảng tin cần thêm `--include-history` để tính cả các lượt cũ. Khi Facebook báo giới hạn, keyword cycle giữ checkpoint, gộp bài đã lưu và in `WAITING` kèm giờ thử lại. Mỗi lần chạy có tối đa một lượt tự thử sau thời gian chờ. Nếu Facebook không cho biết thời gian qua `Retry-After`, cycle dùng khoảng nghỉ cục bộ 60 phút. Facebook có thể giới hạn lâu hơn. Khi thấy `PAUSED`, chạy lại sau khi Facebook cho tìm kiếm bình thường. Dùng `--no-wait` nếu muốn thoát ngay sau khi lưu thay vì giữ cửa sổ PowerShell chờ.
+Cả cycle và bảng tin có mục tiêu mặc định 200.000 bài duy nhất đủ trường. Cycle dùng bản gộp chung, còn bảng tin cần thêm `--include-history` để tính cả các lượt cũ.
+
+Khi một cặp từ khóa và năm tải dở, crawler giữ các bài hợp lệ và chuyển sang việc tiếp theo. Nếu riêng truy vấn đã lọc năm báo giới hạn và không có `Retry-After`, chỉ cặp đó được hoãn 60 phút. Sau hai năm liên tiếp bị giới hạn, crawler nhường lượt cho từ khóa khác. Xem [cách xử lý giới hạn và hàng chờ](keyword/README.md#khi-facebook-giới-hạn-tìm-kiếm).
+
+Khi có hạn chờ chung, lỗi giới hạn trước khi chọn năm hoặc ba lượt liên tiếp bị giới hạn mà không thêm được bài, cycle lưu vòng, in `PAUSED` và trả về PowerShell. Chạy lại cùng lệnh khi tìm kiếm hoạt động và đã qua mốc Facebook yêu cầu, nếu có. Nếu bản cũ đang in `WAITING`, nhấn Ctrl+C trước khi cập nhật.
 
 ## 1. Cập nhật mã từ GitHub
 
