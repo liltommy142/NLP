@@ -17,9 +17,10 @@ from urllib.parse import urlencode
 from playwright.async_api import Error as BrowserError, TimeoutError as BrowserTimeoutError, async_playwright
 
 from crawler import check_login_failed, extract_yc2_metadata, nested_object, request_variables, yc2_post_id, yc2_caption
+from yc2_filter import post_issue
 from validate_yc2 import validate
 from search_stats import refresh
-from yc2_progress import (Progress, facebook_post_id, check_cooldown, cooldown_until,
+from yc2_progress import (PHOTO_RUNS, Progress, facebook_post_id, check_cooldown, cooldown_until,
                           is_rate_error, respect_retry_after)
 
 
@@ -256,8 +257,9 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
                     continue
                 author, date = extract_yc2_metadata(story)
                 caption = yc2_caption(story)
-                if not caption:
-                    progress.counts["empty_caption"] += 1
+                reason = post_issue(story, caption)
+                if reason:
+                    progress.counts[reason] += 1
                 elif not author or not date:
                     progress.counts["missing_author"] += int(not author)
                     progress.counts["missing_date"] += int(not date)
@@ -468,7 +470,7 @@ async def collect_all(args, keywords):
     concurrency = min(len(pending_keywords), args.concurrency)
     print(f"Loaded {len(seen):,} known posts; {len(pending_keywords)} unfinished of {len(keywords)} keywords; "
           f"concurrent search limit: {concurrency}.", flush=True)
-    cooldown = args.output.parent if args.output.parent.name == ".runs" else args.output
+    cooldown = args.output.parent if args.output.parent.name in (".runs", "photos") else args.output
     if getattr(args, "cycle_worker", False) and cooldown_until(cooldown) > time.time():
         raise SystemExit(RATE_LIMIT_EXIT)
     check_cooldown(cooldown)
@@ -648,11 +650,12 @@ async def collect_all(args, keywords):
 
 
 def main():
+    photos = (Path(__file__).resolve().parents[1] / PHOTO_RUNS).resolve()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", type=int, default=DEFAULT_TARGET)
     parser.add_argument("--keywords", type=Path, default=Path("keyword/keywords.json"))
-    parser.add_argument("--base", type=Path, default=Path(".runs/yc2_parallel_50000/posts.jsonl"))
-    parser.add_argument("--output", type=Path, default=Path(".runs/yc2_keyword_search"))
+    parser.add_argument("--base", type=Path, default=photos / "merged_posts.jsonl")
+    parser.add_argument("--output", type=Path, default=photos / "yc2_keyword_search")
     parser.add_argument("--cookies", type=Path, default=Path("cookies.json"))
     parser.add_argument("--oldest-year", "--start-year", type=int, default=2012,
                         help="last year to scan (default: 2012, the group's creation year)")
@@ -668,6 +671,11 @@ def main():
         parser.error("--target must be between 1 and 200000")
     if not 2004 <= args.oldest_year <= args.newest_year <= datetime.now().year:
         parser.error("years must satisfy 2004 <= oldest <= newest <= current year")
+    if not args.base.resolve().is_relative_to(photos) or args.output.resolve().parent != photos:
+        parser.error("Use a base and run directory under .runs/photos to keep legacy posts separate.")
+    if args.base.resolve() == photos / "merged_posts.jsonl" and not args.base.exists():
+        photos.mkdir(parents=True, exist_ok=True)
+        args.base.touch()
     asyncio.run(run(args))
 
 

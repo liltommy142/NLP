@@ -12,7 +12,7 @@ from pathlib import Path
 
 from merge_runs import GROUP_ID, merge_history
 from validate_yc2 import validate
-from yc2_progress import Progress, history_post_files
+from yc2_progress import PHOTO_RUNS, Progress, history_post_files
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +25,7 @@ def main():
     parser.add_argument("--target", type=int,
                         help=f"total complete unique posts (default: {DEFAULT_TARGET_POSTS})")
     parser.add_argument("--overnight", action="store_true", help="rescan every 10 minutes without a post target")
-    parser.add_argument("--include-history", action="store_true", help="validate and count older YC2 runs toward the target")
+    parser.add_argument("--include-history", action="store_true", help="count only photo-filtered runs toward the target")
     parser.add_argument("--show", action="store_true", help="show Chromium and load media")
     args = parser.parse_args()
     if args.target is not None and not 1 <= args.target <= 200000:
@@ -38,18 +38,20 @@ def main():
     run = args.run_directory
     if run is not None and not run.is_dir():
         parser.error(f"run directory does not exist: {run}")
+    if run is not None and run.resolve().parent != (ROOT / PHOTO_RUNS).resolve():
+        parser.error("Use a run from .runs/photos or omit the run directory to start a new photo crawl.")
     cookies = ROOT / "cookies.json"
     if not cookies.is_file():
         parser.error("missing cookies.json; run code/login.py first")
     if run is None:
-        run = ROOT / ".runs" / datetime.now().strftime("yc2_basic_%Y%m%d_%H%M%S_%f")
+        run = ROOT / PHOTO_RUNS / datetime.now().strftime("yc2_basic_%Y%m%d_%H%M%S_%f")
         run.mkdir(parents=True)
     run = run.resolve()
 
     env = os.environ.copy()
     env.pop("YC2_HISTORY_DIR", None)
     if args.overnight or args.include_history:
-        env["YC2_HISTORY_DIR"] = str(ROOT / ".runs")
+        env["YC2_HISTORY_DIR"] = str(ROOT / PHOTO_RUNS)
     local_app_data = env.get("LOCALAPPDATA")
     if local_app_data and "PLAYWRIGHT_BROWSERS_PATH" not in env:
         browsers = Path(local_app_data) / "ms-playwright"
@@ -67,7 +69,7 @@ def main():
     print(f"Target: {target:,} unique posts" if target else "Overnight: rescan every 10 minutes", flush=True)
     posts = run / "posts.jsonl"
     merged = run / "merged_posts.jsonl"
-    sources = sorted(path for path in history_post_files(ROOT / ".runs") if path.resolve() != posts)
+    sources = sorted(path for path in history_post_files(ROOT / PHOTO_RUNS) if path.resolve() != posts)
     run_crawler = True
     if args.include_history:
         with closing(sqlite3.connect(run / "history.db", timeout=0)) as lock:

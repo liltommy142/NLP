@@ -92,8 +92,8 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "keyword").mkdir()
-            runs = root / ".runs"
-            runs.mkdir()
+            runs = root / ".runs" / "photos"
+            runs.mkdir(parents=True)
             (runs / "merged_posts.jsonl").touch()
             year = datetime.now().year
             state = {"round": 1, "stage": "extract", "completed_ranges": {"term": [[2020, year]]}}
@@ -118,7 +118,7 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "keyword").mkdir()
-            runs = root / ".runs"
+            runs = root / ".runs" / "photos"
             output = runs / "yc2_keyword_cycle_000001"
             output.mkdir(parents=True)
             (runs / "merged_posts.jsonl").touch()
@@ -161,7 +161,7 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
     def test_interrupted_cycle_merges_saved_posts_and_retains_crawl_step(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            runs = root / ".runs"
+            runs = root / ".runs" / "photos"
             output = runs / "yc2_keyword_cycle_000003"
             output.mkdir(parents=True)
             (runs / "merged_posts.jsonl").touch()

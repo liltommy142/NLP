@@ -33,8 +33,8 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        self.runs = self.root / ".runs"
-        self.runs.mkdir()
+        self.runs = self.root / ".runs" / "photos"
+        self.runs.mkdir(parents=True)
         self.base = self.runs / "merged_posts.jsonl"
         self.base.touch()
         self.out = self.runs / "yc2_keyword_cycle_000004"
@@ -202,7 +202,8 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
         def send(*args, **kwargs):
             if args[0] == "2026":
                 stories = [{"__typename": "Story", "post_id": n, "group_id": k.GROUP_ID,
-                            "message": {"text": "abc"}, "author": {"name": "A"}, "creation_time": "2026-03-01"}
+                            "attachments": [{"media": {"__typename": "Photo", "id": n}}],
+                            "message": {"text": "書法練習"}, "author": {"name": "A"}, "creation_time": "2026-03-01"}
                            for n in ("1", "2")]
                 payload = {"data": {"results": {"edges": stories, "page_info": {"has_next_page": False}}}}
                 page.on.call_args.args[1](NS(status=200, url="/graphql", text=AsyncMock(return_value=json.dumps(payload)),
@@ -264,11 +265,12 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
         folder.mkdir(parents=True)
         k.save_json(folder / "checkpoint.json", {"keyword": "書法", "year": 2026, "attempts": 2,
                                                  "posts": 2, "seconds": 60, "measured_posts": 2,
-                                                 "counts": {"duplicates": 9}, "deferred_reason": "search_error"})
+                                                 "counts": {"duplicates": 9, "no_photo_evidence": 12}, "deferred_reason": "search_error"})
         for _ in range(2):
             self.assertEqual(search_stats.refresh(self.out), 1)
         with (self.out / "keyword_stats.csv").open(encoding="utf-8-sig") as src:
             row = next(csv.DictReader(src))
+        self.assertEqual(row["no_photo_evidence"], "12")
         self.assertEqual((row["posts_per_hour"], row["duplicates"]), ("120.0", "9"))
         with sqlite3.connect(self.out / "jobs.sqlite3") as db:
             self.assertEqual(db.execute("SELECT status FROM jobs").fetchone()[0], "search_error")
@@ -397,7 +399,8 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
     @staticmethod
     def result_body(year, ids, error=None):
         stories = [{"__typename": "Story", "post_id": pid, "group_id": k.GROUP_ID,
-                    "author": {"name": "A"}, "message": {"text": "書法"},
+                    "author": {"name": "A"}, "message": {"text": "書法練習"},
+                    "attachments": [{"media": {"__typename": "Photo", "id": pid}}],
                     "creation_time": f"{year}-01-02"} for pid in ids]
         payload = {"data": {"results": {"edges": stories, "page_info": {"has_next_page": False}}}}
         if error:
@@ -414,6 +417,47 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
         page.get_by_text.side_effect = lambda label, **kwargs: NS(first=NS(
             click=click if label == str(year) else AsyncMock()))
         return page
+
+    async def test_search_only_saves_eligible_captioned_photos(self):
+        payload = json.loads(self.result_body(2026, ["1", "2", "3", "4", "5"]))
+        items = payload["data"]["results"]["edges"]
+        items[0].pop("attachments")
+        items[1]["message"]["text"] = "書法"
+        items[2]["message"]["text"] = "每日一字"
+        items[3]["attachments"] = [{"media": {"__typename": "Video", "id": "99"}}]
+        page = self.search_page(2026, json.dumps(payload))
+        with patch.object(k, "check_login_failed", AsyncMock(return_value=False)):
+            await k.crawl_year(NS(new_page=AsyncMock(return_value=page)), "A", 2026, self.progress,
+                               self.out / "checkpoint.json", {"scrolls": 0}, set(), asyncio.Event())
+        self.assertEqual(self.progress.ids, {"5"})
+        self.assertEqual(self.progress.counts["no_photo_evidence"], 2)
+        self.assertEqual(self.progress.counts["blacklist"], 1)
+        self.assertEqual(self.progress.counts["too_few_han"], 1)
+
+    def test_legacy_captions_are_only_seeds_and_leave_old_cycle_intact(self):
+        old = self.runs.parent / "merged_posts.jsonl"
+        self.add(Progress(old, k.GROUP_URL), "1")
+        old_state = self.runs.parent / "keyword_cycle.json"
+        old_state.write_text('{"round": 4, "stage": "crawl"}')
+        self.base.unlink()
+        self.args.target = 1
+        commands = []
+
+        def run(cmd, **opts):
+            commands.append(cmd[4])
+            if cmd[4] == "keyword/extract_keywords.py":
+                self.assertEqual(cmd[5:7], [str(self.base), str(old)])
+                k.save_json(self.runs / "keyword_candidates.json", {"keywords": [{"keyword": "A"}]})
+            if cmd[4] == "code/crawl_keywords.py":
+                self.assertEqual(cmd[cmd.index("--base") + 1], str(self.base))
+                self.assertEqual(self.base.read_bytes(), b"")
+                self.add(Progress(self.base, k.GROUP_URL), "1")
+
+        with patch.object(cycle.subprocess, "run", side_effect=run):
+            cycle.cycle(self.root, self.args)
+        self.assertEqual(commands, ["keyword/extract_keywords.py", "code/crawl_keywords.py", "code/merge_runs.py"])
+        self.assertEqual(json.loads(old_state.read_text()), {"round": 4, "stage": "crawl"})
+        self.assertEqual(Progress(old, k.GROUP_URL).ids, {"1"})
 
     async def test_partial_search_moves_on_and_replays_only_missing_year(self):
         pages = [

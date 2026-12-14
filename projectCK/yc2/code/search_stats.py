@@ -10,7 +10,8 @@ from pathlib import Path
 
 def refresh(output):
     fields = ("keyword", "year", "status", "attempts", "posts", "seconds", "posts_per_hour",
-              "stories", "duplicates", "empty_caption", "invalid_identity", "missing_author",
+              "stories", "duplicates", "empty_caption", "too_few_han", "blacklist", "no_photo_evidence",
+              "invalid_identity", "missing_author",
               "missing_date", "wrong_year", "retry_after")
     rows = []
     for path in output.glob("shards/*/*/checkpoint.json"):
@@ -28,8 +29,9 @@ def refresh(output):
                      *(counts.get(name, 0) for name in fields[7:-1]), state.get("retry_after")))
     # Rebuildable index. The per-year checkpoint always wins after a crash.
     with closing(sqlite3.connect(output / "jobs.sqlite3")) as db, db:
-        db.execute(f"CREATE TABLE IF NOT EXISTS jobs ({','.join(fields)}, PRIMARY KEY(keyword, year))")
-        db.execute("DELETE FROM jobs")
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("DROP TABLE IF EXISTS jobs")
+        db.execute(f"CREATE TABLE jobs ({','.join(fields)}, PRIMARY KEY(keyword, year))")
         db.executemany(f"INSERT INTO jobs VALUES ({','.join('?' for _ in fields)})", rows)
         report = output / "keyword_stats.csv"
         tmp = report.with_suffix(".csv.tmp")

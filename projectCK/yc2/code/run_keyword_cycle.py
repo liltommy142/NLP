@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 from validate_yc2 import validate
-from yc2_progress import cooldown_until, history_post_files
+from yc2_progress import PHOTO_RUNS, shared_limits, cooldown_until, history_post_files
 from crawl_keywords import (DEFAULT_TARGET, GROUP_ID, TARGET_EXIT, DEFERRED_EXIT, RATE_LIMIT_EXIT,
                             LOCAL_COOLDOWN, MAX_CONCURRENT_KEYWORDS, add_concurrency_option,
                             keyword_folder, load_year_checkpoint, pending_years, save_json)
@@ -33,6 +33,7 @@ def migrate_local_deadline(runs, folder):
     queue = folder / "retry_queue.json"
     if not queue.is_file():
         return
+    runs = shared_limits(runs)
     shared = cooldown_until(runs)
     local = False
     for item in json.loads(queue.read_text(encoding="utf-8")).get("deferred", []):
@@ -61,8 +62,9 @@ def cycle(root, args):
 
 
 def run_cycle(root, args):
-    runs = root / ".runs"
-    runs.mkdir(exist_ok=True)
+    runs = root / PHOTO_RUNS
+    runs.mkdir(parents=True, exist_ok=True)
+    legacy = runs.parent / "merged_posts.jsonl"
     state_path = runs / "keyword_cycle.json"
     merged = runs / "merged_posts.jsonl"
     keywords = runs / "keyword_candidates.json"
@@ -72,6 +74,7 @@ def run_cycle(root, args):
         report = validate(merged, GROUP_ID)
         if report["errors"]:
             raise ValueError(f"Invalid merged data: {report['examples']}")
+        print(f"Photo-filtered posts: {report['complete_posts']:,}/{target:,}", flush=True)
         if report["complete_posts"] >= target:
             print(f"Target reached: {report['complete_posts']:,}/{target:,} complete posts.", flush=True)
             raise GoalReached
@@ -199,8 +202,13 @@ def run_cycle(root, args):
             checkpoint(stage)
         # A prior hard stop may have committed new rows without reaching the merge stage.
         merged_time = merged.stat().st_mtime_ns if merged.is_file() else None
-        if merged_time is None or any(path.stat().st_mtime_ns > merged_time for path in history_post_files(runs)):
+        sources = history_post_files(runs)
+        if sources and (merged_time is None or any(path.stat().st_mtime_ns > merged_time for path in sources)):
             run("code/merge_runs.py")
+        elif merged_time is None:
+            merged.touch()
+        if legacy.is_file():
+            print("Using legacy captions for keyword extraction only. Photo results: " + str(runs), flush=True)
 
         verify_target()
         while True:
@@ -210,7 +218,9 @@ def run_cycle(root, args):
             if stage == "extract":
                 print(f"Round {round_number} | Extract keywords", flush=True)
                 limit = ("--limit", args.limit) if args.limit is not None else ()
-                run("keyword/extract_keywords.py", merged, "--output", keywords, "--cache",
+                # A legacy ID must not block a new observation with a photo.
+                seeds = [merged, legacy] if legacy.is_file() else [merged]
+                run("keyword/extract_keywords.py", *seeds, "--output", keywords, "--cache",
                     runs / "keyword_cache.sqlite3", "--quiet", *limit)
                 candidates = json.loads(keywords.read_text(encoding="utf-8"))
                 period = [args.oldest_year, datetime.now().year]

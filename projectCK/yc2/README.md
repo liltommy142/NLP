@@ -4,13 +4,26 @@ Hướng dẫn Windows cho nhóm [322453387859386](https://www.facebook.com/grou
 
 Chạy `code/run_basic.py` để cào bảng tin, chạy tiếp từ checkpoint hoặc quét lại định kỳ qua đêm. Bộ kiểm thử nằm trong `tests/`.
 
+## Tiêu chí nhận bài
+
+Cả bảng tin và tìm theo từ khóa dùng chung [bộ lọc YC2](code/yc2_filter.py). Mỗi bài phải thuộc đúng nhóm, có ID khớp URL, có tác giả, có ngày đăng và thỏa cả hai điều kiện sau.
+
+- Caption gốc chứa ít nhất **4 chữ Hán–Nôm** và không thuộc các mẫu loại trừ trong code tham khảo của thầy (ví dụ `每日一字`, `讀字時光`). Dấu câu và chữ Latin không được tính vào ngưỡng. Giữ nguyên caption khi xuất.
+- Có dấu hiệu ảnh trong phần đính kèm của chính bài hoặc album. Chấp nhận đối tượng `Photo` có ID, hoặc trường ảnh có URL CDN Facebook hợp lệ rộng trên 400 px khi thiếu ID. Không tìm ảnh trong bình luận, tác giả hoặc bài chia sẻ lồng bên trong. Ảnh đại diện và ảnh xem trước video không đáp ứng điều kiện.
+
+YC2 kiểm tra thông tin đính kèm Facebook trả về, không tải tệp để OCR. Một bài nhiều ảnh vẫn tính một lần theo ID. Nếu Facebook thiếu thông tin ảnh, bài bị bỏ qua với lý do `no_photo_evidence`. Kết quả không bảo đảm ảnh còn truy cập được hay chữ trên ảnh khớp caption.
+
+### Sau khi cập nhật
+
+Dừng tiến trình cũ bằng Ctrl+C rồi cập nhật Git. **Giữ nguyên `.runs`**. Dữ liệu, checkpoint và bộ đếm mới nằm trong `.runs/photos/`. Lần đầu chạy bộ lọc ảnh, cycle tạo vòng 1 riêng. Caption trong `.runs/merged_posts.jsonl` cũ chỉ giúp tạo từ khóa. Một ID cũ có thể được nhận lại khi đạt bộ lọc mới. Không chép JSONL cũ sang thư mục mới vì năm trường cũ không cho biết bài có ảnh hay không.
+
 Để tiếp tục cào theo từ khóa, xem [hướng dẫn keyword cycle](keyword/README.md). Chạy từ `projectCK/yc2` sau khi đã cài thư viện và lưu phiên Facebook. Giữ nguyên thư mục `.runs` của máy đang cào.
 
 ```powershell
 & .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_keyword_cycle.py --concurrency 1 --show
 ```
 
-Cả cycle và bảng tin có mục tiêu mặc định 200.000 bài duy nhất đủ trường. Cycle dùng bản gộp chung, còn bảng tin cần thêm `--include-history` để tính cả các lượt cũ.
+Cả cycle và bảng tin có mục tiêu mặc định 200.000 bài duy nhất đủ trường. Cycle dùng bản gộp chung, còn bảng tin cần thêm `--include-history` để tính cả các lượt đã lọc ảnh. Để thử trước, thêm `--target 10` vào lệnh cycle. Đây là tổng số bài đã lọc ảnh, gồm cả lịch sử mới.
 
 Khi một cặp từ khóa và năm tải dở, crawler giữ các bài hợp lệ và chuyển sang việc tiếp theo. Nếu riêng truy vấn đã lọc năm báo giới hạn và không có `Retry-After`, chỉ cặp đó được hoãn 60 phút. Sau hai năm liên tiếp bị giới hạn, crawler nhường lượt cho từ khóa khác. Xem [cách xử lý giới hạn và hàng chờ](keyword/README.md#khi-facebook-giới-hạn-tìm-kiếm).
 
@@ -65,14 +78,14 @@ Crawler cuộn bảng tin và lọc trùng `post_id` trong cùng lượt. Lệnh
 & .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_basic.py --include-history
 ```
 
-Lệnh kiểm định các JSONL đã lưu trong `.runs`, kể cả dữ liệu parallel, pilot và các tệp theo từ khóa. Chỉ tính các bài đủ trường vào mục tiêu chung và cào thêm phần còn thiếu. Kết quả lọc trùng theo `post_id` nằm trong `merged_posts.jsonl` và báo cáo nằm trong `merged_validation.json` của lượt này. Các tệp nguồn được giữ nguyên.
+Lệnh kiểm định các JSONL trong `.runs/photos/`, kể cả các lượt theo từ khóa. Chỉ tính các bài đủ trường vào mục tiêu chung và cào thêm phần còn thiếu. Kết quả lọc trùng theo `post_id` nằm trong `merged_posts.jsonl` và báo cáo nằm trong `merged_validation.json` của lượt này. Các tệp nguồn được giữ nguyên.
 
 ## 4. Tiếp tục sau khi dừng hoặc crash
 
 Thay đường dẫn mẫu bằng đúng thư mục ở dòng `Run directory:` của lượt trước. Mục tiêu vẫn là tổng số bài của cả lượt.
 
 ```powershell
-$run = '.\.runs\yc2_basic_YYYYMMDD_HHMMSS_ffffff'
+$run = '.\.runs\photos\yc2_basic_YYYYMMDD_HHMMSS_ffffff'
 & .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_basic.py $run
 ```
 
@@ -85,22 +98,22 @@ Nếu dòng cuối bị ghi dở, bước gộp đọc các dòng đã hoàn ch�
 Chạy từ thư mục `projectCK/yc2`. Thay đường dẫn bằng thư mục lượt cần tiếp tục.
 
 ```powershell
-& .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_basic.py '.\.runs\yc2_basic_YYYYMMDD_HHMMSS_ffffff' --overnight
+& .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_basic.py '.\.runs\photos\yc2_basic_YYYYMMDD_HHMMSS_ffffff' --overnight
 ```
 
-Lệnh dùng checkpoint hiện có, đối chiếu `post_id` với dữ liệu trong `.runs` và chỉ lưu bài mới. Console in `[+]` khi ghi bài. Khi bảng tin hết bài mới hoặc ngừng phản hồi, crawler nghỉ 10 phút rồi quét lại. Thêm `--show` nếu muốn thấy Chromium và tải ảnh. Nhấn `Ctrl+C` để dừng.
+Lệnh dùng checkpoint hiện có, đối chiếu `post_id` với dữ liệu trong `.runs/photos/` và chỉ lưu bài mới. Console in `[+]` khi ghi bài. Khi bảng tin hết bài mới hoặc ngừng phản hồi, crawler nghỉ 10 phút rồi quét lại. Thêm `--show` nếu muốn thấy Chromium và tải ảnh. Nhấn `Ctrl+C` để dừng.
 
 ## 5. Kiểm tra và sao chép file nộp
 
-Để kiểm định và gộp các lượt đã lưu trong `.runs` mà không mở Facebook, chạy:
+Để kiểm định và gộp các lượt đã lưu trong `.runs/photos/` mà không mở Facebook, chạy:
 
 ```powershell
 & .\.venv-yc2\Scripts\python.exe -X utf8 .\code\merge_runs.py
 ```
 
-Lệnh ghi `.runs/merged_posts.jsonl` và `.runs/merged_validation.json`. Báo cáo ghi số tệp nguồn, số dòng đã đọc, số bản ghi trùng bị bỏ và số bài duy nhất đủ trường.
+Lệnh ghi `.runs/photos/merged_posts.jsonl` và `.runs/photos/merged_validation.json`. Báo cáo ghi số tệp nguồn, số dòng đã đọc, số bản ghi trùng bị bỏ và số bài duy nhất đủ trường.
 
-Mỗi dòng là một bài, với năm trường theo thứ tự sau. Ngày dùng định dạng `YYYY/MM/DD` theo giờ Việt Nam. Nếu Facebook thiếu ngày hoặc tác giả, trường tương ứng nhận `null`.
+Mỗi dòng là một bài, với năm trường theo thứ tự sau. Ngày dùng định dạng `YYYY/MM/DD` theo giờ Việt Nam. Bài thiếu tác giả hoặc ngày đăng bị bỏ qua.
 
 ```json
 {"post_id":"123456789","url":"https://www.facebook.com/groups/322453387859386/posts/123456789/","caption":"至是書成宋濂為序以進賜名曰昭鑑錄以頒賜諸","date":"2026/12/10","author":"ABC"}
@@ -109,16 +122,26 @@ Mỗi dòng là một bài, với năm trường theo thứ tự sau. Ngày dùn
 Script lưu `validation.json` cạnh `posts.jsonl`. Xem `unique_posts` để biết số bài duy nhất và `complete_posts` để biết số bài có đủ dữ liệu cả năm trường. Báo cáo cũng ghi số ngày, tác giả thiếu và số dòng có lỗi. Có thể chạy kiểm định riêng trên một lượt đã dừng:
 
 ```powershell
-$run = '.\.runs\yc2_trial_YYYYMMDD_HHMMSS_mmm'
+$run = '.\.runs\photos\yc2_basic_YYYYMMDD_HHMMSS_ffffff'
 & .\.venv-yc2\Scripts\python.exe .\code\validate_yc2.py (Join-Path $run 'posts.jsonl') --report (Join-Path $run 'validation.json')
 ```
 
-Với keyword cycle, tệp kết quả chung là `.runs/merged_posts.jsonl` và báo cáo là `.runs/merged_validation.json`. Kiểm tra `complete_posts`, `missing_date`, `missing_author` và `errors`. Bản gộp có thể còn các dòng thiếu trường từ lượt cũ. Chỉ dùng những dòng đủ trường để nộp.
+Với keyword cycle, tệp kết quả chung là `.runs/photos/merged_posts.jsonl` và báo cáo là `.runs/photos/merged_validation.json`. Kiểm tra `complete_posts`, `missing_date`, `missing_author` và `errors`. Kiểm định JSONL chỉ xét các trường đã lưu. Thông tin ảnh được kiểm tra khi cào.
+
+### Đối chiếu kho cũ khi cần
+
+Sau khi gộp dữ liệu mới, chạy lệnh chỉ đọc sau để phân loại kho cũ theo caption và đối chiếu ID. Lệnh không truy cập Facebook và không thay đổi hai kho.
+
+```powershell
+& .\.venv-yc2\Scripts\python.exe -X utf8 .\code\audit_legacy.py
+```
+
+`seen_with_photo` đếm các ID cũ đã gặp lại trong bản gộp có ảnh. Với những ID còn lại, báo cáo liệt kê số caption ngắn, thuộc mẫu loại trừ, thiếu ngày hoặc tác giả, và số bài còn phải tra ảnh (`pending_photo_check`). Nếu chưa có bản gộp mới, chưa có ID nào được đối chiếu thành công. Không cộng số bài đang chờ vào mục tiêu.
 
 Ví dụ sau dành riêng cho một lượt bảng tin. Đối chiếu một số bài gốc ở đầu, giữa và cuối lượt với caption, ngày và tác giả. Sau khi `validation.json` có `target_reached: true`, dùng đúng đường dẫn lượt đó để kiểm tra mẫu và sao chép:
 
 ```powershell
-$run = '.\.runs\yc2_trial_YYYYMMDD_HHMMSS_mmm'
+$run = '.\.runs\photos\yc2_basic_YYYYMMDD_HHMMSS_ffffff'
 $source = Join-Path $run 'posts.jsonl'
 Get-Content -LiteralPath $source -Encoding UTF8 -TotalCount 1 | ConvertFrom-Json
 New-Item -ItemType Directory -Path '.\output' -Force | Out-Null
@@ -147,4 +170,4 @@ docker run --rm --init --ipc=host --security-opt seccomp=seccomp_profile.json \
   -e YC2_JSONL_ONLY=1 -e TARGET_POSTS=10000 projectck-yc2
 ```
 
-Kết quả nằm ở `data/posts.jsonl` và checkpoint ở `data/yc2_checkpoint.json`. Mã crawler mẫu của thầy nằm trong [code.zip](../reference/code.zip).
+Kết quả nằm ở `data/photos/posts.jsonl` và checkpoint ở `data/photos/yc2_checkpoint.json`. Mã crawler mẫu của thầy nằm trong [code.zip](../reference/code.zip).

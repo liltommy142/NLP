@@ -14,6 +14,17 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
 
+# Five-field legacy rows have no proof of a photo. Keep data and cursors separate.
+PHOTO_RUNS = Path(".runs") / "photos"
+
+
+def shared_limits(folder):
+    """Both generations of the crawler use the original .runs rate-limit file."""
+    if folder.name == "photos" and folder.parent.name == ".runs":
+        return folder.parent
+    return folder
+
+
 def group_post_url_parts(url):
     if not isinstance(url, str):
         return None
@@ -221,13 +232,13 @@ def respect_retry_after(folder, response):
 
 
 def cooldown_until(folder):
-    path = folder / "facebook_retry_after.txt"
+    path = shared_limits(folder) / "facebook_retry_after.txt"
     return float(path.read_text()) if path.exists() else 0.0
 
 
 def save_cooldown(folder, until):
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / "facebook_retry_after.txt"
+    path = shared_limits(folder) / "facebook_retry_after.txt"
     if cooldown_until(folder) < until:
         with NamedTemporaryFile("w", dir=folder, delete=False) as out:
             out.write(str(until))

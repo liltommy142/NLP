@@ -7,10 +7,12 @@ WORKDIR /app
 COPY requirements.txt .
 RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.txt
 
-COPY code/crawler.py code/login.py code/yc2_progress.py ./
+COPY code/crawler.py code/login.py code/yc2_progress.py code/yc2_filter.py ./
 
 # Trang thai + ket qua ghi ra /data (mount volume de song sot qua cac lan restart)
-ENV OUTPUT_DIR=/data \
+ENV OUTPUT_DIR=/data/photos \
+    YC2_JSONL_ONLY=1 \
+    YC2_COOKIES_FILE=/data/cookies.json \
     TARGET_POSTS=0 \
     HEADLESS=1 \
     YC2_REQUIRE_COMPLETE=1 \

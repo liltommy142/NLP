@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from validate_yc2 import validate, validate_lines
-from yc2_progress import committed_lines, facebook_post_id, history_post_files
+from yc2_progress import PHOTO_RUNS, committed_lines, facebook_post_id, history_post_files
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,7 +56,7 @@ def merge_history(sources, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runs", type=Path, default=ROOT / ".runs", help="directory containing saved YC2 runs")
+    parser.add_argument("--runs", type=Path, default=ROOT / PHOTO_RUNS, help="directory containing saved YC2 runs")
     args = parser.parse_args()
     runs = args.runs.resolve()
     sources = sorted(history_post_files(runs))

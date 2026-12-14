@@ -19,7 +19,8 @@ from validate_yc2 import validate
 def post(number):
     pid = base64.b64encode(f"Post:{1000000000 + number}".encode()).decode()
     return {"node": {"id": pid, "comet_sections": {"content": {
-        "story": {"message": {"text": f"Nội dung {number}"}}
+        "story": {"message": {"text": f"書法練習 {number}"},
+                  "attachments": [{"media": {"__typename": "Photo", "id": str(number)}}]}
     }, "context_layout": {"story": {"comet_sections": {
         "actor_photo": {"story": {"actors": [{"name": f"Người viết {number}"}]}},
         "metadata": [{"story": {"creation_time": 1704065400}}],
@@ -78,7 +79,7 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((third.total, reopened.load_cursor()), (5, "page4"))
         rows = [json.loads(line) for line in self.output.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len({row["post_id"] for row in rows}), 5)
-        self.assertEqual({row["caption"] for row in rows}, {f"Nội dung {n}" for n in range(1, 6)})
+        self.assertEqual({row["caption"] for row in rows}, {f"書法練習 {n}" for n in range(1, 6)})
         self.assertEqual({row["author"] for row in rows}, {f"Người viết {n}" for n in range(1, 6)})
         self.assertEqual({row["date"] for row in rows}, {"2024/01/01"})
 
@@ -117,7 +118,8 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_main_skips_browser_if_existing_output_reaches_target(self):
         progress = self.progress()
-        progress.append("123", f"https://www.facebook.com/groups/{progress.group_id}/posts/123/", "caption")
+        progress.append("123", f"https://www.facebook.com/groups/{progress.group_id}/posts/123/",
+                        "書法練習", author="A", date="2025/01/01")
         with patch.multiple(crawler, OUTPUT_DIR=self.output.parent, POSTS_JSONL=self.output,
                             DB_PATH=self.output.with_name("history.db"), TARGET_POSTS=1,
                             YC2_JSONL_ONLY=True, DRY_RUN=False), patch.object(crawler, "run_session") as session:

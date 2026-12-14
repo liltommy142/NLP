@@ -30,6 +30,7 @@ from pathlib import Path
 import aiohttp
 from playwright.async_api import async_playwright
 from dotenv import load_dotenv
+from yc2_filter import HAN, post_issue, caption_issue
 from yc2_progress import (Progress, complete_metadata, facebook_post_id, group_post_url_parts,
                           load_known_ids, save_session_cookies, is_rate_error, respect_retry_after, check_cooldown)
 # from ocr_api.clc_ocr import clc_ocr, clc_ocr_compare
@@ -61,7 +62,7 @@ DB_PATH           = OUTPUT_DIR / "history.db"
 CHECKPOINT_FILE   = OUTPUT_DIR / "checkpoint.txt"
 POSTS_JSONL       = OUTPUT_DIR / "posts.jsonl"
 YC2_JSONL_ONLY    = os.getenv("YC2_JSONL_ONLY", "0") == "1"
-REQUIRE_COMPLETE  = os.getenv("YC2_REQUIRE_COMPLETE", "0") == "1"
+REQUIRE_COMPLETE  = os.getenv("YC2_REQUIRE_COMPLETE", "1") == "1"
 
 SCROLL_PAUSE      = 3.0
 SCROLL_PAUSE_FAST = 0.8
@@ -71,7 +72,6 @@ EMPTY_SESSIONS_MAX = int(os.getenv("EMPTY_SESSIONS_MAX", "3"))     # N phien lie
 DRY_RUN           = os.getenv("DRY_RUN", "0") == "1"               # chi dem bai: khong tai anh, khong luu, khong danh dau da cao, khong ghi checkpoint
 INJECT_WAIT       = int(os.getenv("INJECT_WAIT", "60"))                # cho toi da N giay de chen cursor; qua han thi bo
 _empty_sessions = 0
-MIN_CHINESE_CHARS = 4
 DOM_PRUNE_EVERY   = 50      # don DOM moi N buoc cuon
 CALL_TIMEOUT      = int(os.getenv("CALL_TIMEOUT", "90"))    # 1 lan goi OCR/phonetic (blocking) toi da N giay
 POST_TIMEOUT      = int(os.getenv("POST_TIMEOUT", "600"))    # deadline toi thieu cho xu ly mot bai
@@ -97,15 +97,6 @@ async def blocking(fn, *args):
             err = e if str(e) else TimeoutError(f"{fn.__name__} qua {CALL_TIMEOUT}s")
             await asyncio.sleep(2 * (a + 1))
     return None, err
-
-# Blacklist caption: loai bai tap dinh ky / quang cao (giong he thong chinh)
-SKIP_PATTERNS = [
-    r"週[一二三四五六日末].{0,6}[課練]",
-    r"毎日一字",
-    r"每日一字",
-    r"老師.*作品|國畫.*詩意|買鴻鈞",
-    r"讀字時光",
-]
 
 GROUP_ID = re.search(r"/groups/(\d+)", GROUP_URL)
 GROUP_ID = GROUP_ID.group(1) if GROUP_ID else ""
@@ -182,18 +173,6 @@ def unmark_scraped(conn, pid):
 
 
 # ---------------- Trich xuat ----------------
-def filter_chinese(text):
-    return "".join(re.findall(r"[一-鿿㐀-䶿]+", text or ""))
-
-def should_skip_caption(caption):
-    """Tra ve ly do bo qua, hoac None neu caption dat (giong he thong chinh)."""
-    if len(filter_chinese(caption)) < MIN_CHINESE_CHARS:
-        return "thieu chu Han"
-    for pat in SKIP_PATTERNS:
-        if re.search(pat, caption):
-            return "blacklist"
-    return None
-
 def extract_post_info(node):
     caption = ""
     try:
@@ -477,7 +456,7 @@ async def save_post(conn, pid, caption, image_urls, state):
 
     state.total += 1
     print(f"  [+] {state.total}  {pid}  | {len(files)} anh | "
-          f"{filter_chinese(caption)[:20]!r}", flush=True)
+          f"{''.join(HAN.findall(caption))[:20]!r}", flush=True)
     if TARGET_POSTS and state.total >= TARGET_POSTS:
         print(f"🎯 Du {TARGET_POSTS} bai — dung.", flush=True)
         state.stop = True
@@ -561,8 +540,9 @@ def process_yc2_response(state, request, is_feed, parsed_lines, best_cursor, com
                 state.progress.counts["duplicates"] += 1
                 continue
             caption = yc2_caption(node)
-            if not caption.strip():
-                state.progress.counts["empty_caption"] += 1
+            reason = post_issue(node, caption)
+            if reason:
+                state.progress.counts[reason] += 1
                 continue
             url = f"https://www.facebook.com/groups/{group_id}/posts/{pid}/"
             author, date = extract_yc2_metadata(node)
@@ -600,7 +580,7 @@ def feed_page_info(payload):
 
 
 def cooldown_folder():
-    return OUTPUT_DIR.parent if OUTPUT_DIR.parent.name == ".runs" else OUTPUT_DIR
+    return OUTPUT_DIR.parent if OUTPUT_DIR.parent.name in (".runs", "photos") else OUTPUT_DIR
 
 
 def stop_for_limit(state, response):
@@ -701,7 +681,7 @@ async def handle_response(response, state, conn):
             node = get_node_from_id(obj, pid) or {}
             caption, images = extract_post_info(node)
             if not DRY_RUN: mark_scraped(conn, pid)
-            if not images or should_skip_caption(caption):
+            if not images or caption_issue(caption):
                 continue
             if DRY_RUN:
                 state.total += 1
