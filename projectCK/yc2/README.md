@@ -138,6 +138,20 @@ Sau khi gộp dữ liệu mới, chạy lệnh chỉ đọc sau để phân lo�
 
 `seen_with_photo` đếm các ID cũ đã gặp lại trong bản gộp có ảnh. Với những ID còn lại, báo cáo liệt kê số caption ngắn, thuộc mẫu loại trừ, thiếu ngày hoặc tác giả, và số bài còn phải tra ảnh (`pending_photo_check`). Nếu chưa có bản gộp mới, chưa có ID nào được đối chiếu thành công. Không cộng số bài đang chờ vào mục tiêu.
 
+### Mở lại bài cũ để xác minh ảnh
+
+Dừng cycle trước khi đối chiếu. Lệnh sau dùng phiên Facebook trên máy trong `cookies.json`, mở lần lượt tối đa 10 bài chưa kiểm tra. Khi hết phiên, chạy lại `code/login.py` theo mục 2. Không gửi cookie vào chat, Git hoặc dịch vụ chuyển đổi.
+
+```powershell
+& .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\verify_legacy.py --limit 10 --show
+& .\.venv-yc2\Scripts\python.exe -X utf8 .\code\audit_legacy.py
+```
+
+- `--limit` giới hạn số link mở trong một lần. Chạy lại để xem lô mới. Thêm `--retry` để chỉ kiểm tra bài đã hoãn, theo thứ tự từ lần kiểm tra cũ nhất.
+- Crawler kiểm tra đúng URL nhóm và ID bài, caption hiện tại khớp caption cũ sau khi chuẩn hóa khoảng trắng và có thông tin ảnh. Bản ghi giữ caption, tác giả và ngày từ kho cũ. Lệnh không dùng OCR.
+- Mỗi bài đạt được ghi vào `.runs/photos/yc2_legacy_verified/posts.jsonl`. Lệnh gộp lại kho ảnh sau khi có bài mới và khôi phục các bài đã ghi khi chạy tiếp. Không di chuyển tệp nguồn khỏi thư mục chạy.
+- Bài đổi caption, thiếu bằng chứng ảnh hoặc không đọc được sẽ có lý do lưu trong `review.sqlite3`. Các bài này vẫn thuộc `pending_photo_check` cho đến khi có bằng chứng. Chương trình dừng nếu gặp giới hạn, yêu cầu đăng nhập hoặc ba trang liên tiếp không đọc được. Chạy lại khi đã có quyền truy cập và hết thời gian chờ.
+
 Ví dụ sau dành riêng cho một lượt bảng tin. Đối chiếu một số bài gốc ở đầu, giữa và cuối lượt với caption, ngày và tác giả. Sau khi `validation.json` có `target_reached: true`, dùng đúng đường dẫn lượt đó để kiểm tra mẫu và sao chép:
 
 ```powershell

@@ -15,7 +15,14 @@ __pycache__/
 .env
 .env.*
 !.env.example
+secrets.toml
+secrets.toml.*
+!secrets.toml.example
 cookies.json
+*cookies*.json
+*cookies*.txt
+*facebook.com*.json
+*facebook.com*.txt
 .runs/
 
 # Generated output and archives

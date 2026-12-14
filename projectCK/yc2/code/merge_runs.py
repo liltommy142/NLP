@@ -54,27 +54,32 @@ def merge_history(sources, output):
     }
 
 
+def publish(runs):
+    output = runs / "merged_posts.jsonl"
+    validation = runs / "merged_validation.json"
+    with closing(sqlite3.connect(runs / "merge_writer.sqlite3", timeout=0)) as lock:
+        lock.execute("BEGIN IMMEDIATE")
+        sources = sorted(history_post_files(runs))
+        if not sources:
+            raise ValueError(f"No YC2 JSONL files found in {runs}")
+        report = merge_history(sources, output)
+        temporary = validation.with_suffix(".tmp")
+        temporary.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(validation)
+        return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=Path, default=ROOT / PHOTO_RUNS, help="directory containing saved YC2 runs")
     args = parser.parse_args()
     runs = args.runs.resolve()
-    sources = sorted(history_post_files(runs))
-    if not sources:
-        parser.exit(1, f"No YC2 JSONL files found in {runs}\n")
-    output = runs / "merged_posts.jsonl"
-    validation = runs / "merged_validation.json"
     try:
-        with closing(sqlite3.connect(runs / "merge_writer.sqlite3", timeout=0)) as lock:
-            lock.execute("BEGIN IMMEDIATE")
-            report = merge_history(sources, output)
-            temporary = validation.with_suffix(".tmp")
-            temporary.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-            temporary.replace(validation)
+        report = publish(runs)
     except (OSError, ValueError, sqlite3.Error) as error:
         parser.exit(1, f"{error}\n")
     print(json.dumps(report, indent=2))
-    print(f"Merged data: {output}\nValidation: {validation}")
+    print(f"Merged data: {runs / 'merged_posts.jsonl'}\nValidation: {runs / 'merged_validation.json'}")
 
 
 if __name__ == "__main__":

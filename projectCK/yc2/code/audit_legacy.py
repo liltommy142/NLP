@@ -19,26 +19,32 @@ def records(path):
             yield json.loads(line)
 
 
-def audit(root):
+def classified(root):
     photos = root / PHOTO_RUNS / "merged_posts.jsonl"
     old = photos.parent.parent / "merged_posts.jsonl"
     verified = set()
     if photos.is_file():
         verified = {facebook_post_id(row["post_id"]) for row in records(photos)
                     if complete_metadata(row["author"], row["date"]) and not caption_issue(row["caption"])}
+    for row in records(old):
+        pid = facebook_post_id(row["post_id"])
+        if pid in verified:
+            status = "seen_with_photo"
+        elif issue := caption_issue(row["caption"]):
+            status = issue
+        elif not complete_metadata(row["author"], row["date"]):
+            status = "incomplete_metadata"
+        else:
+            status = "pending_photo_check"
+        yield pid, row, status
+
+
+def audit(root):
     counts = Counter(legacy_posts=0, seen_with_photo=0, too_few_han=0, blacklist=0,
                      incomplete_metadata=0, pending_photo_check=0)
-    for row in records(old):
+    for _, _, status in classified(root):
         counts["legacy_posts"] += 1
-        if facebook_post_id(row["post_id"]) in verified:
-            counts["seen_with_photo"] += 1
-        elif issue := caption_issue(row["caption"]):
-            counts[issue] += 1
-        elif not complete_metadata(row["author"], row["date"]):
-            counts["incomplete_metadata"] += 1
-        else:
-            # The old five fields alone cannot prove either presence or absence.
-            counts["pending_photo_check"] += 1
+        counts[status] += 1
     return counts
 
 
