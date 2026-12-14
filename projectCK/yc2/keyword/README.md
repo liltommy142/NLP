@@ -47,7 +47,15 @@ Từ `projectCK/yc2` trên Windows, dùng lại lệnh này khi có checkpoint c
 | 20 lần cuộn liên tiếp không có trang kết quả mới hoặc 15 phút cho một cặp | Hoãn cặp để tránh treo. |
 | 5 lỗi tìm kiếm liên tiếp | Dừng vòng để kiểm tra mạng hoặc thay đổi giao diện Facebook. |
 | Facebook yêu cầu đăng nhập | Chạy `code/login.py` theo [README YC2](../README.md) rồi chạy lại lệnh cycle. |
-| Facebook trả HTTP 429 hoặc GraphQL 1675004 | Lưu tiến độ và dừng mở phiên mới. Chờ truy cập được phép trở lại. Nếu có `Retry-After`, thời điểm được thử lại nằm trong `.runs/facebook_retry_after.txt`. |
+| Facebook trả HTTP 429 hoặc GraphQL 1675004 | Lưu tiến độ, gộp và kiểm định. Dừng mở phiên mới trong thời gian chờ. Xem các trạng thái dưới đây. |
+
+### Chờ Facebook cho tìm kiếm lại
+
+- `RATE LIMIT` cho biết crawler đã dừng truy vấn và đang gộp các bài đã lưu. Xem `limit_signal` trong checkpoint của năm hoặc `crawl.log` để biết HTTP 429 hay GraphQL 1675004.
+- `WAITING` kèm giờ địa phương cho biết chương trình đang chờ. Giữ máy hoạt động và để PowerShell mở. Trong thời gian này cycle không gửi truy vấn Facebook. Nếu đã có `Retry-After`, cycle tôn trọng mốc đó. Nếu thiếu mốc hợp lệ, chương trình chọn nghỉ 60 phút. Đây là thời gian chờ cục bộ, Facebook có thể vẫn hạn chế sau mốc này.
+- `RESUMING` cho biết cycle đang tiếp tục lô cũ. Mỗi lần chạy chỉ tự chờ thử một lần. Nếu tiếp tục bị giới hạn, cycle in `PAUSED` và trả về PowerShell, giữ vòng đang dở. Có thể dùng `--no-wait` để dừng ngay khi gặp giới hạn. Chỉ chạy lại khi tìm kiếm hoạt động bình thường.
+- Mốc chờ được lưu trong `.runs/facebook_retry_after.txt` và dùng chung với bảng tin. Nếu nâng cấp từ bản cũ chưa có tệp này, cycle đọc thời điểm ghi checkpoint gần nhất có lý do `rate_limit` trong hàng đợi và chỉ chờ phần còn lại của 60 phút. Nhấn Ctrl+C hoặc mở lại chương trình không làm mất mốc chờ.
+- `Step failed` vẫn được dùng cho lỗi thực thi, chẳng hạn gộp dữ liệu thất bại. Kiểm tra thông báo lỗi ngay phía trên.
 
 Khi không còn từ khóa mới hoặc cặp đến hạn, cycle in số cặp còn hoãn và thoát. Chạy lại lệnh sau khi đến hạn. Khi ngắt bằng Ctrl+C, giữ nguyên `.runs`. Trạng thái vòng nằm trong `keyword_cycle.json`, từng năm có `checkpoint.json` riêng. Không cần xóa checkpoint để nâng cấp.
 

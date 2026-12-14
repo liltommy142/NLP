@@ -10,7 +10,7 @@ Chạy `code/run_basic.py` để cào bảng tin, chạy tiếp từ checkpoint 
 & .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_keyword_cycle.py --concurrency 1 --show
 ```
 
-Cả cycle và bảng tin có mục tiêu mặc định 200.000 bài duy nhất đủ trường. Cycle dùng bản gộp chung, còn bảng tin cần thêm `--include-history` để tính cả các lượt cũ. Khi Facebook báo giới hạn, dừng và chờ đến khi tìm kiếm hoạt động bình thường. Khi Facebook có gửi `Retry-After`, các lượt trong `.runs` sẽ dùng chung thời hạn này.
+Cả cycle và bảng tin có mục tiêu mặc định 200.000 bài duy nhất đủ trường. Cycle dùng bản gộp chung, còn bảng tin cần thêm `--include-history` để tính cả các lượt cũ. Khi Facebook báo giới hạn, keyword cycle giữ checkpoint, gộp bài đã lưu và in `WAITING` kèm giờ thử lại. Mỗi lần chạy có tối đa một lượt tự thử sau thời gian chờ. Nếu Facebook không cho biết thời gian qua `Retry-After`, cycle dùng khoảng nghỉ cục bộ 60 phút. Facebook có thể giới hạn lâu hơn. Khi thấy `PAUSED`, chạy lại sau khi Facebook cho tìm kiếm bình thường. Dùng `--no-wait` nếu muốn thoát ngay sau khi lưu thay vì giữ cửa sổ PowerShell chờ.
 
 ## 1. Cập nhật mã từ GitHub
 

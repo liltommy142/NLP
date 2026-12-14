@@ -12,8 +12,9 @@ from datetime import datetime
 from pathlib import Path
 
 from validate_yc2 import validate
-from yc2_progress import history_post_files
-from crawl_keywords import (DEFAULT_TARGET, GROUP_ID, TARGET_EXIT, DEFERRED_EXIT, MAX_CONCURRENT_KEYWORDS, add_concurrency_option,
+from yc2_progress import cooldown_until, history_post_files, save_cooldown
+from crawl_keywords import (DEFAULT_TARGET, GROUP_ID, TARGET_EXIT, DEFERRED_EXIT, RATE_LIMIT_EXIT,
+                            LOCAL_COOLDOWN, MAX_CONCURRENT_KEYWORDS, add_concurrency_option,
                             keyword_folder, load_year_checkpoint, pending_years, save_json)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,11 +24,32 @@ class GoalReached(Exception):
     pass
 
 
+class CyclePaused(Exception):
+    """A deliberate stop with the current round still open."""
+
+
+def restore_previous_limit(runs, folder):
+    """Older workers recorded the limit only in the year checkpoint and retry queue."""
+    queue = folder / "retry_queue.json"
+    if cooldown_until(runs) or not queue.is_file():
+        return
+    for item in json.loads(queue.read_text(encoding="utf-8")).get("deferred", []):
+        if item.get("reason") != "rate_limit":
+            continue
+        path = keyword_folder(folder, item["keyword"]) / str(item["year"]) / "checkpoint.json"
+        if load_year_checkpoint(path).get("deferred_reason") == "rate_limit":
+            until = path.stat().st_mtime + LOCAL_COOLDOWN
+            if until > time.time():
+                save_cooldown(runs, until)
+
+
 def cycle(root, args):
     try:
         run_cycle(root, args)
     except GoalReached:
         return
+    except CyclePaused as pause:
+        print(f"PAUSED | {pause}", flush=True)
 
 
 def run_cycle(root, args):
@@ -68,6 +90,7 @@ def run_cycle(root, args):
 
         backlog = state.get("backlog", {})
         reviewed = set()
+        waited_for_limit = False
 
         def checkpoint(next_stage):
             save_json(state_path, dict(round=round_number, stage=next_stage, completed_ranges=completed,
@@ -79,27 +102,55 @@ def run_cycle(root, args):
                     and not any(oldest <= period[0] and newest >= period[1]
                                 for oldest, newest in completed.get(item["keyword"], []))]
 
+        def wait_for_limit(after_limit=False):
+            nonlocal waited_for_limit
+            until = cooldown_until(runs)
+            if not after_limit and until <= time.time():
+                return
+            deadline = datetime.fromtimestamp(until).astimezone().isoformat(timespec="seconds")
+            if waited_for_limit or getattr(args, "no_wait", False):
+                raise CyclePaused(f"Facebook rate limit. Round {round_number} saved. "
+                                  f"Resume manually after {deadline} when search is available.")
+            waited_for_limit = True
+            print(f"WAITING | Facebook rate limit. Round {round_number} saved. "
+                  f"One automatic retry after {deadline}. Ctrl+C to stop.", flush=True)
+            while (remaining := cooldown_until(runs) - time.time()) > 0:
+                time.sleep(min(remaining, 60))
+            print("RESUMING | Checking the same batch from saved checkpoints.", flush=True)
+
         def search(folder, active_file, span):
             options = ["--show"] if args.show else []
             if getattr(args, "retry_review", False):
                 options.append("--retry-review")
-            try:
-                run("code/crawl_keywords.py", "--keywords", active_file, "--base", merged,
-                    "--output", folder, "--oldest-year", span[0], "--newest-year", span[1],
-                    "--new-only", "--cycle-worker", "--target", target, "--concurrency", args.concurrency, *options)
-            except subprocess.CalledProcessError as error:
-                if error.returncode == TARGET_EXIT:
-                    run("code/merge_runs.py")
-                    verify_target()
-                    raise ValueError("The worker count differs from the verified merge. Check the source files.")
-                if error.returncode == DEFERRED_EXIT and (folder / "retry_queue.json").is_file():
-                    return
-                print("Search interrupted. Merging saved posts without completing this round.", flush=True)
+            restore_previous_limit(runs, folder)
+            wait_for_limit()
+            while True:
                 try:
-                    run("code/merge_runs.py")
-                except subprocess.CalledProcessError:
-                    print("Failed to merge saved progress. See the validation error above.", file=sys.stderr)
-                raise
+                    run("code/crawl_keywords.py", "--keywords", active_file, "--base", merged,
+                        "--output", folder, "--oldest-year", span[0], "--newest-year", span[1],
+                        "--new-only", "--cycle-worker", "--target", target, "--concurrency", args.concurrency, *options)
+                    return
+                except subprocess.CalledProcessError as error:
+                    if error.returncode == RATE_LIMIT_EXIT:
+                        if cooldown_until(runs) <= time.time():
+                            save_cooldown(runs, time.time() + LOCAL_COOLDOWN)
+                        print("RATE LIMIT | Validating saved posts and keeping the round open.", flush=True)
+                        run("code/merge_runs.py")
+                        verify_target()
+                        wait_for_limit(after_limit=True)
+                        continue
+                    if error.returncode == TARGET_EXIT:
+                        run("code/merge_runs.py")
+                        verify_target()
+                        raise ValueError("The worker count differs from the verified merge. Check the source files.")
+                    if error.returncode == DEFERRED_EXIT and (folder / "retry_queue.json").is_file():
+                        return
+                    print("Search interrupted. Merging saved posts without completing this round.", flush=True)
+                    try:
+                        run("code/merge_runs.py")
+                    except subprocess.CalledProcessError:
+                        print("Failed to merge saved progress. See the validation error above.", file=sys.stderr)
+                    raise
 
         def record_batch(folder, items, span):
             # Reconstruct from durable per-year state, including after a crash during merge.
@@ -217,6 +268,7 @@ def main():
     parser.add_argument("--oldest-year", type=int, default=2012,
                         help="last year to scan (default: 2012, the group's creation year)")
     parser.add_argument("--pause-minutes", type=int, default=0)
+    parser.add_argument("--no-wait", action="store_true", help="pause immediately instead of waiting once for Facebook")
     parser.add_argument("--retry-review", action="store_true", help="retry searches parked for review")
     add_concurrency_option(parser)
     parser.add_argument("--show", action="store_true", help="show Chromium for the crawl step")

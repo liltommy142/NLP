@@ -309,3 +309,75 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(SystemExit, "Three consecutive"):
                 await crawler.main()
         self.assertEqual(session.await_count, 3)
+
+    def saved_round(self):
+        state = {"round": 4, "stage": "crawl", "period": [2024, 2026], "completed_ranges": {}}
+        k.save_json(self.runs / "keyword_cycle.json", state)
+        k.save_json(self.out / "keywords.json", {"keywords": [{"keyword": "各位"}]})
+        return state
+
+    def test_cycle_waits_once_then_pauses_without_losing_round(self):
+        state = self.saved_round()
+        clock = [10000]
+        calls = []
+
+        def run(cmd, **opts):
+            calls.append((cmd[4], clock[0]))
+            if cmd[4] == "code/crawl_keywords.py":
+                raise subprocess.CalledProcessError(k.RATE_LIMIT_EXIT, cmd)
+
+        def sleep(seconds):
+            clock[0] += seconds
+
+        with patch.object(cycle.subprocess, "run", side_effect=run), \
+             patch.object(cycle.time, "time", side_effect=lambda: clock[0]), \
+             patch.object(cycle.time, "sleep", side_effect=sleep), patch("builtins.print") as log:
+            cycle.cycle(self.root, self.args)
+        messages = " ".join(str(c.args[0]) for c in log.call_args_list)
+        self.assertIn("WAITING", messages)
+        self.assertIn("PAUSED", messages)
+        self.assertNotIn("Step failed", messages)
+        self.assertEqual(calls, [("code/crawl_keywords.py", 10000), ("code/merge_runs.py", 10000),
+                                 ("code/crawl_keywords.py", 13600), ("code/merge_runs.py", 13600)])
+        self.assertEqual(json.loads((self.runs / "keyword_cycle.json").read_text()), state)
+        self.assertEqual(k.cooldown_until(self.runs), 17200)
+
+    def test_previous_rate_queue_preserves_existing_checkpoint_time(self):
+        self.saved_round()
+        folder = k.keyword_folder(self.out, "各位") / "2024"
+        folder.mkdir(parents=True)
+        path = folder / "checkpoint.json"
+        k.save_json(path, {"deferred_reason": "rate_limit"})
+        k.save_json(self.out / "retry_queue.json", {"deferred": [
+            {"keyword": "各位", "year": 2024, "reason": "rate_limit"}]})
+        self.args.no_wait = True
+        with patch.object(cycle.subprocess, "run") as runner, patch.object(cycle.time, "sleep") as sleep:
+            cycle.cycle(self.root, self.args)
+            runner.assert_not_called()
+            sleep.assert_not_called()
+        self.assertEqual(k.cooldown_until(self.runs), path.stat().st_mtime + 3600)
+
+    def test_merge_error_during_pause_remains_an_error(self):
+        self.saved_round()
+        with patch.object(cycle.subprocess, "run", side_effect=[
+                subprocess.CalledProcessError(k.RATE_LIMIT_EXIT, ["worker"]),
+                subprocess.CalledProcessError(1, ["merge"])]), self.assertRaises(subprocess.CalledProcessError) as error:
+            cycle.cycle(self.root, self.args)
+        self.assertEqual(error.exception.cmd, ["merge"])
+
+    async def test_worker_rate_signal_and_longer_server_deadline(self):
+        page = self.page(429)
+        page.goto.return_value.headers = {"retry-after": "7200"}
+        state = {"scrolls": 0}
+        event = asyncio.Event()
+        with patch.object(k.time, "time", return_value=10000):
+            with self.assertRaisesRegex(k.BrowserError, "rate limit"):
+                await k.crawl_year(NS(new_page=AsyncMock(return_value=page)), "各位", 2024, self.progress,
+                                   self.runs / "checkpoint.json", state, set(), event)
+            self.assertEqual(state["limit_signal"], "HTTP 429 (navigation)")
+            self.assertEqual(k.cooldown_until(self.runs), 17200)
+            self.args.cycle_worker = True
+            with patch.object(k, "async_playwright") as browser, self.assertRaises(SystemExit) as stop:
+                await k.collect_all(self.args, ["各位"])
+            browser.assert_not_called()
+            self.assertEqual(stop.exception.code, k.RATE_LIMIT_EXIT)

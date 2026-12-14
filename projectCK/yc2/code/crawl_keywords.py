@@ -19,7 +19,8 @@ from playwright.async_api import Error as BrowserError, TimeoutError as BrowserT
 from crawler import check_login_failed, extract_yc2_metadata, nested_object, request_variables, yc2_post_id, yc2_caption
 from validate_yc2 import validate
 from search_stats import refresh
-from yc2_progress import Progress, facebook_post_id, check_cooldown, is_rate_error, respect_retry_after
+from yc2_progress import (Progress, facebook_post_id, check_cooldown, cooldown_until,
+                          is_rate_error, respect_retry_after, save_cooldown)
 
 
 GROUP_ID = "322453387859386"
@@ -29,6 +30,8 @@ MAX_CONCURRENT_KEYWORDS = 10
 DEFAULT_CONCURRENCY = 1
 DEFERRED_EXIT = 3
 TARGET_EXIT = 4
+RATE_LIMIT_EXIT = 5
+LOCAL_COOLDOWN = 3600
 DEFAULT_TARGET = 200_000
 MAX_LOCAL_FAILURES = 3
 YEAR_TIMEOUT = 900
@@ -167,6 +170,13 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
     initial_requests = []
     cooldown = getattr(progress, "cooldown_dir", checkpoint.parent)
 
+    def rate_limited(response, signal):
+        throttled.set()
+        respect_retry_after(cooldown, response)
+        if cooldown_until(cooldown) <= time.time():
+            save_cooldown(cooldown, time.time() + LOCAL_COOLDOWN)
+        state["limit_signal"] = signal
+
     def observe_request(request):
         if not filtered and "graphql" in request.url:
             initial_requests.append(request)
@@ -199,8 +209,7 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
             failed_pages += int(selected)
             return
         if any(is_rate_error(item) for item in payloads):
-            throttled.set()
-            respect_retry_after(cooldown, response)
+            rate_limited(response, "GraphQL 1675004")
             return
         if not selected:
             return
@@ -246,8 +255,7 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
         if "graphql" not in response.url:
             return
         if response.status == 429:
-            throttled.set()
-            respect_retry_after(cooldown, response)
+            rate_limited(response, "HTTP 429 (GraphQL)")
         elif "SearchCometResults" in (response.request.post_data or ""):
             pending.add(asyncio.create_task(capture(response, filtered and response.request not in initial_requests)))
 
@@ -260,8 +268,7 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
     try:
         navigation = await page.goto(f"{GROUP_URL}search/?{urlencode({'q': keyword})}", wait_until="domcontentloaded", timeout=45000)
         if navigation and navigation.status == 429:
-            throttled.set()
-            respect_retry_after(cooldown, navigation)
+            rate_limited(navigation, "HTTP 429 (navigation)")
         if throttled.is_set():
             raise BrowserError("Facebook rate limit while opening search")
         if await check_login_failed(page):
@@ -422,6 +429,8 @@ async def collect_all(args, keywords):
     print(f"Loaded {len(seen):,} known posts; {len(pending_keywords)} unfinished of {len(keywords)} keywords; "
           f"concurrent search limit: {concurrency}.", flush=True)
     cooldown = args.output.parent if args.output.parent.name == ".runs" else args.output
+    if getattr(args, "cycle_worker", False) and cooldown_until(cooldown) > time.time():
+        raise SystemExit(RATE_LIMIT_EXIT)
     check_cooldown(cooldown)
     cookies = json.loads(args.cookies.read_text(encoding="utf-8-sig"))
     throttled = asyncio.Event()
@@ -459,6 +468,7 @@ async def collect_all(args, keywords):
                     initial_posts = progress.total
                     state.update(status="crawling", verified_end=False, attempts=state.get("attempts", 0) + 1)
                     state.pop("retry_after", None)
+                    state.pop("limit_signal", None)
                     save_json(checkpoint, state)
                     try:
                         await asyncio.wait_for(
@@ -495,7 +505,8 @@ async def collect_all(args, keywords):
                         state.update(status="crawling", posts=progress.total, deferred_reason=reason)
                         save_json(checkpoint, state)
                         save_retry_queue()
-                        log_year(folder, f"{keyword} {year}: deferred ({reason}): {error}")
+                        detail = state.get("limit_signal", str(error))
+                        log_year(folder, f"{keyword} {year}: deferred ({reason}): {detail}")
                         if stopped():
                             return False
                         continue
@@ -554,6 +565,8 @@ async def collect_all(args, keywords):
     if login_required.is_set():
         raise SystemExit(str(FacebookLoginRequired()))
     if throttled.is_set():
+        if getattr(args, "cycle_worker", False):
+            raise SystemExit(RATE_LIMIT_EXIT)
         raise SystemExit("Facebook rate limit exceeded. Wait before resuming the saved round.")
     if stalled.is_set():
         raise SystemExit("Five consecutive search failures. Check connectivity and year filters before resuming.")

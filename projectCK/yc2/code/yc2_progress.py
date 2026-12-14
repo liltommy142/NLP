@@ -217,17 +217,24 @@ def respect_retry_after(folder, response):
         until = time.time() + int(header) if header.isdecimal() else parsedate_to_datetime(header).timestamp()
     except (ValueError, TypeError, OverflowError):
         return
+    save_cooldown(folder, until)
+
+
+def cooldown_until(folder):
+    path = folder / "facebook_retry_after.txt"
+    return float(path.read_text()) if path.exists() else 0.0
+
+
+def save_cooldown(folder, until):
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "facebook_retry_after.txt"
-    if not path.exists() or float(path.read_text()) < until:
+    if cooldown_until(folder) < until:
         with NamedTemporaryFile("w", dir=folder, delete=False) as out:
             out.write(str(until))
         Path(out.name).replace(path)
 
 
 def check_cooldown(folder):
-    path = folder / "facebook_retry_after.txt"
-    if path.exists():
-        seconds = float(path.read_text()) - time.time()
-        if seconds > 0:
-            raise SystemExit(f"Facebook Retry-After active. Wait at least {int(seconds) + 1}s before resuming.")
+    seconds = cooldown_until(folder) - time.time()
+    if seconds > 0:
+        raise SystemExit(f"Facebook cooldown active. Wait at least {int(seconds) + 1}s before resuming.")
