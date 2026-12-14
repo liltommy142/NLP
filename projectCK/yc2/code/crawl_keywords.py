@@ -178,7 +178,7 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
         state["limit_signal"] = signal
         # Before the year filter there is no individual year to defer.
         # An explicit Retry-After applies to all sessions sharing this crawler.
-        if not selected or cooldown_until(cooldown) > time.time():
+        if getattr(progress, "stop_on_limit", False) or not selected or cooldown_until(cooldown) > time.time():
             throttled.set()
 
     def limited():
@@ -489,7 +489,7 @@ async def collect_all(args, keywords):
     consecutive_limits = 0
 
     def stopped():
-        return any(event.is_set() for event in (throttled, login_required, stalled, reached))
+        return len(seen) >= target or any(event.is_set() for event in (throttled, login_required, stalled, reached))
 
     async def keyword_session(browser, keyword, scheduled):
         nonlocal consecutive_errors, consecutive_limits
@@ -512,6 +512,7 @@ async def collect_all(args, keywords):
                 progress = Progress(folder / "posts.jsonl", GROUP_URL)
                 progress.target = target
                 progress.cooldown_dir = cooldown
+                progress.stop_on_limit = getattr(args, "stop_on_limit", False)
                 if state["status"] != "collected" or not state.get("verified_end"):
                     state.update(keyword=keyword, year=year, scrolls=0)
                     start = time.monotonic()
@@ -627,10 +628,29 @@ async def collect_all(args, keywords):
                 finally:
                     await asyncio.wait_for(browser.close(), 30)
 
-        for batch in batches:
-            while batch and not stopped():
-                remaining = await asyncio.gather(*(with_slot(word, years) for word, years in batch.items()))
-                batch = {word: years for word, years in zip(batch, remaining) if years}
+        async def searches():
+            for batch in batches:
+                while batch and not stopped():
+                    if concurrency == 1 and getattr(args, "companion", None) is not None:
+                        remaining = [await with_slot(word, years) for word, years in batch.items()]
+                    else:
+                        remaining = await asyncio.gather(*(with_slot(word, years) for word, years in batch.items()))
+                    batch = {word: years for word, years in zip(batch, remaining) if years}
+
+        companion = getattr(args, "companion", None)
+        if companion is None:
+            await searches()
+        else:
+            # Both collectors share one event loop and canonical ID set. Wait
+            # for both to close their writers before recovery publishes a batch.
+            tasks = [asyncio.create_task(searches()), asyncio.create_task(
+                companion(playwright, cookies, seen, stopped, target, throttled))]
+            try:
+                await asyncio.gather(*tasks)
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
     deferred = save_retry_queue()
     if deferred:
         print(f"Saved {deferred} deferred keyword-years to {args.output / 'retry_queue.json'}.", flush=True)

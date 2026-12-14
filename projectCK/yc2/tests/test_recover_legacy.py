@@ -1,5 +1,6 @@
 """Exercise the recovery pipeline without cookies, a browser or network access."""
 
+import asyncio
 import json
 import sqlite3
 import sys
@@ -182,3 +183,131 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             await r.recover(self.root, self.args)
             self.assertEqual([call.args[1] for call in check.await_args_list], ["2", "3", "4"])
         self.assertEqual(r.photo_ids(self.runs), {"1", "2", "4"})
+
+    def enable_parallel(self):
+        self.args.parallel = True
+        self.args.urls_per_batch = 1
+        self.args.max_pairs = 1
+
+    async def test_parallel_duplicate_while_url_in_flight(self):
+        self.enable_parallel()
+        checking, written = asyncio.Event(), asyncio.Event()
+
+        async def check(ctx, pid, caption, runs, *, shared):
+            self.assertEqual(pid, "4")  # outside the two predicted search hits
+            checking.set()
+            await asyncio.wait_for(written.wait(), 2)
+            return "verified"
+
+        async def crawl(ctx, word, year, progress, checkpoint, state, seen, throttled):
+            await asyncio.wait_for(checking.wait(), 2)
+            progress.append("4", f"{k.GROUP_URL}posts/4/", "山高水長", author="A", date="2023/02/03")
+            seen.add("4")
+            written.set()
+            state.update(status="collected", verified_end=True)
+
+        with patch.object(k, "crawl_year", side_effect=crawl), \
+             patch.object(r.verify_legacy, "check_page", side_effect=check):
+            await r.recover(self.root, self.args)
+        self.assertTrue(written.is_set())
+        self.assertEqual(r.photo_ids(self.runs), {"1", "4"})
+        self.assertFalse((self.runs / "yc2_legacy_verified" / "posts.jsonl").exists())
+        self.tail.assert_not_awaited()
+
+    async def test_parallel_verification_shares_ids_and_url_budget(self):
+        self.enable_parallel()
+        self.args.max_pairs = None
+        self.args.min_gain = 2
+        self.args.url_limit = 1
+        reports = []
+        async def crawl(ctx, word, year, progress, checkpoint, state, seen, throttled):
+            if (self.output / "last_batch.json").exists():
+                reports.append(json.loads((self.output / "last_batch.json").read_text()))
+            async def accepted():
+                while "4" not in seen:
+                    await asyncio.sleep(0)
+            await asyncio.wait_for(accepted(), 2)
+            state.update(status="collected", verified_end=True)
+
+        with patch.object(k, "crawl_year", side_effect=crawl), \
+             patch.object(r.verify_legacy, "check_page", return_value="verified") as check:
+            await r.recover(self.root, self.args)
+        self.assertEqual(check.await_count, 1)
+        self.assertEqual(r.photo_ids(self.runs), {"1", "4"})
+        reports.append(json.loads((self.output / "last_batch.json").read_text()))
+        self.assertEqual([(item["recovered"], item["recovered_by_url"], item["empty_batches"])
+                          for item in reports], [(1, 1, 1), (0, 0, 2)])
+        self.tail.assert_not_awaited()
+
+    async def test_parallel_url_pause_cancels_search_and_publishes_committed_row(self):
+        self.enable_parallel()
+        written, closed = asyncio.Event(), asyncio.Event()
+
+        async def crawl(ctx, word, year, progress, checkpoint, state, seen, throttled):
+            progress.append("2", f"{k.GROUP_URL}posts/2/", "書法練習", author="A", date="2026/02/03")
+            seen.add("2")
+            written.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                closed.set()
+
+        async def check(ctx, pid, caption, runs, *, shared):
+            await asyncio.wait_for(written.wait(), 2)
+            r.verify_legacy.note_limit(runs)
+            raise r.verify_legacy.Pause("limit")
+
+        with patch.object(k, "crawl_year", side_effect=crawl), \
+             patch.object(r.verify_legacy, "check_page", side_effect=check):
+            with self.assertRaises(r.verify_legacy.Pause):
+                await asyncio.wait_for(r.recover(self.root, self.args), 5)
+        self.assertTrue(closed.is_set())
+        self.assertEqual(r.photo_ids(self.runs), {"1", "2"})
+        self.assertGreater(r.cooldown_until(self.runs), 0)
+        self.tail.assert_not_awaited()
+
+    async def test_parallel_search_limit_stops_further_urls(self):
+        self.enable_parallel()
+        self.args.urls_per_batch = 3
+        checking, stopped = asyncio.Event(), asyncio.Event()
+
+        async def crawl(ctx, word, year, progress, checkpoint, state, seen, throttled):
+            await asyncio.wait_for(checking.wait(), 2)
+            throttled.set()
+            stopped.set()
+            raise k.BrowserError("limit")
+
+        async def check(ctx, pid, caption, runs, *, shared):
+            checking.set()
+            await asyncio.wait_for(stopped.wait(), 2)
+            return "verified"
+
+        with patch.object(k, "crawl_year", side_effect=crawl), \
+             patch.object(r.verify_legacy, "check_page", side_effect=check) as checks:
+            with self.assertRaises(r.verify_legacy.Pause):
+                await r.recover(self.root, self.args)
+        self.assertEqual(checks.await_count, 1)
+        self.assertEqual(r.photo_ids(self.runs), {"1", "4"})
+        self.tail.assert_not_awaited()
+
+    async def test_rate_response_signals_sibling_before_page_close(self):
+        signal = asyncio.Event()
+        shared = NS(stopped=signal.is_set, seen=set(), throttled=signal)
+        page = AsyncMock()
+        response = NS(url=k.GROUP_URL, status=429, request=NS(resource_type="document"),
+                      headers={"retry-after": "120"})
+        handlers = {}
+        page.on = lambda name, callback: handlers.update({name: callback})
+        page.remove_listener = lambda *args: None
+
+        async def navigate(*args, **kwargs):
+            handlers["response"](response)
+            self.assertTrue(signal.is_set())
+            return response
+
+        page.goto.side_effect = navigate
+        with self.assertRaises(r.verify_legacy.Pause):
+            await r.verify_legacy.check_page(NS(new_page=AsyncMock(return_value=page)),
+                                             "4", "山高水長", self.runs, shared=shared)
+        self.assertGreater(r.cooldown_until(self.runs), 0)
+        page.close.assert_awaited_once()

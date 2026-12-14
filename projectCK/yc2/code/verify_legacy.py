@@ -12,12 +12,12 @@ from urllib.parse import urlsplit
 from playwright.async_api import Error as BrowserError, async_playwright
 
 from audit_legacy import classified
-from crawl_keywords import GROUP_URL, stories
+from crawl_keywords import GROUP_URL, LOCAL_COOLDOWN, stories
 from crawler import check_login_failed, yc2_caption, yc2_post_id
 from merge_runs import GROUP_ID, ROOT, publish
 from yc2_filter import post_issue
 from yc2_progress import (PHOTO_RUNS, Progress, check_cooldown, group_post_url_parts,
-                          history_post_files, is_rate_error, respect_retry_after)
+                          history_post_files, is_rate_error, respect_retry_after, cooldown_until, save_cooldown)
 
 
 class Pause(Exception):
@@ -43,7 +43,12 @@ def inspect_payloads(payloads, pid, caption):
     return reason
 
 
-async def check_page(context, pid, caption, runs):
+def note_limit(runs):
+    if cooldown_until(runs) <= time.time():
+        save_cooldown(runs, time.time() + LOCAL_COOLDOWN)
+
+
+async def check_page(context, pid, caption, runs, *, shared=None):
     page = await context.new_page()
     responses = []
 
@@ -53,9 +58,14 @@ async def check_page(context, pid, caption, runs):
             return
         if "graphql" in parts.path or response.request.resource_type == "document":
             responses.append(response)
+            if shared and response.status in (429, 503):
+                shared.throttled.set()
+                respect_retry_after(runs, response)
 
     page.on("response", observe)
     try:
+        if shared and (shared.stopped() or pid in shared.seen):
+            return "skipped"
         nav = await page.goto(f"{GROUP_URL}posts/{pid}/", wait_until="domcontentloaded", timeout=30000)
         await page.wait_for_timeout(2000)
         page.remove_listener("response", observe)
@@ -63,6 +73,7 @@ async def check_page(context, pid, caption, runs):
         if limited:
             for response in limited:
                 respect_retry_after(runs, response)
+            note_limit(runs)
             raise Pause(f"Facebook HTTP {limited[0].status}. Resume when available.")
         if not nav or nav.status in (401, 403) or await check_login_failed(page):
             raise Pause("Check access to the group and the Facebook login in code/login.py.")
@@ -81,6 +92,9 @@ async def check_page(context, pid, caption, runs):
             except (ValueError, RecursionError):
                 continue
             if is_rate_error(data):
+                if shared:
+                    shared.throttled.set()
+                note_limit(runs)
                 raise Pause("Facebook search limit. Resume when available.")
             payloads.append(data)
         return inspect_payloads(payloads, pid, caption)
@@ -102,20 +116,41 @@ def batch(root, db, accepted, retry, limit):
     return candidates[:limit]
 
 
-async def process(tasks, db, progress, context, runs):
+async def process(tasks, db, progress, context, runs, *, shared=None):
     counts = Counter()
     failures = 0
     for index, (pid, row) in enumerate(tasks, 1):
+        if shared and (shared.stopped() or len(shared.seen) >= shared.target):
+            break
+        if shared and pid in shared.seen:
+            continue
         if index > 1:
             await asyncio.sleep(3)
-        check_cooldown(runs)
+        if shared:
+            if shared.stopped() or len(shared.seen) >= shared.target:
+                break
+            if pid in shared.seen:
+                continue
+            if cooldown_until(runs) > time.time():
+                raise Pause("Facebook cooldown active")
+            shared.checked += 1
+        else:
+            check_cooldown(runs)
         try:
-            status = await asyncio.wait_for(check_page(context, pid, row["caption"], runs), 50)
+            options = {"shared": shared} if shared else {}
+            status = await asyncio.wait_for(check_page(context, pid, row["caption"], runs, **options), 50)
         except (BrowserError, TimeoutError):
             status = "page_error"
+        # The other worker may have accepted this ID while the URL was loading.
+        # Recheck and commit without yielding, just like the search collector.
+        if shared and (status == "skipped" or pid in shared.seen or len(shared.seen) >= shared.target):
+            continue
         if status == "verified":
             progress.append(pid, f"{GROUP_URL}posts/{pid}/", row["caption"],
                             author=row["author"], date=row["date"])
+            if shared:
+                shared.seen.add(pid)
+                shared.accepted += 1
             db.execute("DELETE FROM deferred WHERE id=?", (pid,))
         else:
             db.execute("INSERT OR REPLACE INTO deferred VALUES(?,?,?)", (pid, status, time.time()))
