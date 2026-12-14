@@ -18,3 +18,24 @@ jobs:
       - run: python -m pip install -r projectCK/yc2/requirements.txt
       - run: python -m unittest discover -s tests -p 'test_*.py' -v
         working-directory: projectCK/yc2
+  startup:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r projectCK/yc2/requirements.txt
+      - run: python -m playwright install chromium
+      - name: Run local Chromium offline with two contexts and synthetic cookies
+        working-directory: projectCK/yc2
+        shell: pwsh
+        run: |
+          python -c "import json; from pathlib import Path; Path('cookies.json').write_text(json.dumps([dict(name=n,value='offline-only',domain='.facebook.com',path='/') for n in ('c_user','xs')]))"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -X utf8 code/recover_legacy.py --check-browser --parallel --show
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path .runs) { throw 'Diagnostic wrote to runs' }

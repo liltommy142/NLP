@@ -311,3 +311,24 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                                              "4", "山高水長", self.runs, shared=shared)
         self.assertGreater(r.cooldown_until(self.runs), 0)
         page.close.assert_awaited_once()
+
+    async def test_parallel_single_browser_two_contexts(self):
+        self.enable_parallel()
+        manager = browser()
+        launch = manager.__aenter__.return_value.chromium.launch
+        contexts = [AsyncMock(), AsyncMock()]
+        launch.return_value.new_context.side_effect = contexts
+
+        async def crawl(ctx, word, year, progress, checkpoint, state, seen, throttled):
+            state.update(status="collected", verified_end=True)
+
+        with patch.object(k, "async_playwright", return_value=manager), \
+             patch.object(k, "crawl_year", side_effect=crawl), \
+             patch.object(r.verify_legacy, "check_page", return_value="verified"):
+            await r.recover(self.root, self.args)
+        launch.assert_awaited_once_with(headless=True, chromium_sandbox=True)
+        for ctx in contexts:
+            ctx.add_cookies.assert_awaited_once()
+            ctx.close.assert_awaited_once()
+        launch.return_value.close.assert_awaited_once()
+        self.assertEqual(r.photo_ids(self.runs), {"1", "4"})
