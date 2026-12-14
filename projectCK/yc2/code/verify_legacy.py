@@ -17,7 +17,7 @@ from crawler import check_login_failed, yc2_caption, yc2_post_id
 from merge_runs import GROUP_ID, ROOT, publish
 from yc2_browser import chromium, load_cookies, new_context, startup_error
 from yc2_filter import post_issue
-from yc2_progress import (PHOTO_RUNS, Progress, check_cooldown, group_post_url_parts,
+from yc2_progress import (PHOTO_RUNS, Progress, accept_post, check_cooldown, group_post_url_parts,
                           history_post_files, is_rate_error, respect_retry_after, cooldown_until, save_cooldown)
 
 
@@ -60,8 +60,8 @@ async def check_page(context, pid, caption, runs, *, shared=None):
         if "graphql" in parts.path or response.request.resource_type == "document":
             responses.append(response)
             if shared and response.status in (429, 503):
-                shared.throttled.set()
                 respect_retry_after(runs, response)
+                shared.throttled.set()
 
     page.on("response", observe)
     try:
@@ -103,10 +103,10 @@ async def check_page(context, pid, caption, runs, *, shared=None):
         await page.close()
 
 
-def batch(root, db, accepted, retry, limit):
+def batch(root, db, accepted, retry, limit, *, photos=None):
     deferred = dict(db.execute("SELECT id, checked FROM deferred"))
     candidates = []
-    for pid, row, status in classified(root):
+    for pid, row, status in classified(root, photos=photos):
         if status != "pending_photo_check" or pid in accepted or (pid in deferred) != retry:
             continue
         candidates.append((pid, row))
@@ -147,10 +147,10 @@ async def process(tasks, db, progress, context, runs, *, shared=None):
         if shared and (status == "skipped" or pid in shared.seen or len(shared.seen) >= shared.target):
             continue
         if status == "verified":
-            progress.append(pid, f"{GROUP_URL}posts/{pid}/", row["caption"],
-                            author=row["author"], date=row["date"])
+            if not accept_post(progress, shared.seen if shared else None, pid, f"{GROUP_URL}posts/{pid}/",
+                               row["caption"], author=row["author"], date=row["date"]):
+                continue
             if shared:
-                shared.seen.add(pid)
                 shared.accepted += 1
             db.execute("DELETE FROM deferred WHERE id=?", (pid,))
         else:

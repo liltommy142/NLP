@@ -19,9 +19,10 @@ def records(path):
             yield json.loads(line)
 
 
-def classified(root):
-    photos = root / PHOTO_RUNS / "merged_posts.jsonl"
-    old = photos.parent.parent / "merged_posts.jsonl"
+def classified(root, *, photos=None):
+    runs = root / PHOTO_RUNS
+    photos = photos or runs / "merged_posts.jsonl"
+    old = runs.parent / "merged_posts.jsonl"
     verified = set()
     if photos.is_file():
         verified = {facebook_post_id(row["post_id"]) for row in records(photos)

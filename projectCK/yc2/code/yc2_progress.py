@@ -212,6 +212,16 @@ class Progress:
         self.complete_total += complete_post(caption, author, date)
 
 
+def accept_post(progress, seen, pid, url, caption, *, author, date):
+    """Serialize ID admission and the durable append across independent collectors."""
+    if hasattr(seen, "commit_post"):
+        return seen.commit_post(progress, pid, url, caption, author=author, date=date)
+    progress.append(pid, url, caption, author=author, date=date)
+    if seen is not None:
+        seen.add(pid)
+    return True
+
+
 def is_rate_error(payload):
     return isinstance(payload, dict) and any(
         isinstance(error, dict) and str(error.get("code")) == "1675004"
