@@ -23,11 +23,20 @@ GROUP_ID = "322453387859386"
 GROUP_URL = f"https://www.facebook.com/groups/{GROUP_ID}/"
 DATE_LABEL = re.compile(r"^(Date posted|Ngày đăng)$", re.IGNORECASE)
 MAX_CONCURRENT_KEYWORDS = 10
+DEFAULT_CONCURRENCY = 1
 
 
 class FacebookLoginRequired(BrowserError):
     def __init__(self):
         super().__init__("Facebook requires login. Run code/login.py and resume with the same command.")
+
+
+def add_concurrency_option(parser):
+    parser.add_argument(
+        "--concurrency", type=int, choices=range(1, MAX_CONCURRENT_KEYWORDS + 1),
+        default=DEFAULT_CONCURRENCY, metavar="N",
+        help=f"maximum open search sessions, 1–{MAX_CONCURRENT_KEYWORDS} (default: {DEFAULT_CONCURRENCY})",
+    )
 
 
 def save_json(path, data):
@@ -253,9 +262,9 @@ async def collect_all(args, keywords):
         save_json(args.output / "validation.json", validate_complete(export.output))
         return
 
-    concurrency = min(len(pending_keywords), MAX_CONCURRENT_KEYWORDS)
+    concurrency = min(len(pending_keywords), args.concurrency)
     print(f"Loaded {len(seen):,} known posts; {len(pending_keywords)} unfinished of {len(keywords)} keywords; "
-          f"{concurrency} concurrent sessions.", flush=True)
+          f"concurrent search limit: {concurrency}.", flush=True)
     cookies = json.loads(args.cookies.read_text(encoding="utf-8-sig"))
     throttled = asyncio.Event()
     login_required = asyncio.Event()
@@ -333,6 +342,7 @@ def main():
                         help="last year to scan (default: 2012, the group's creation year)")
     parser.add_argument("--newest-year", type=int, default=datetime.now().year,
                         help="first year to scan (default: current year)")
+    add_concurrency_option(parser)
     parser.add_argument("--show", action="store_true")
     parser.add_argument("--new-only", action="store_true", help="use the base for duplicate checks without copying its posts")
     args = parser.parse_args()

@@ -17,7 +17,7 @@ Các mục là cụm liên tiếp từ 2 đến 4 chữ Hán trong caption, dùn
 & .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\crawl_keywords.py
 ```
 
-Crawler mở tối đa 10 phiên đồng thời từ danh sách `keywords.json`. Mỗi phiên mở một Chromium riêng, giữ một từ khóa và quét từ năm hiện tại lùi về 2012. [Mục Giới thiệu của nhóm](https://www.facebook.com/groups/322453387859386/about/) ghi ngày tạo 29/11/2012. Khi xong một năm, crawler lưu `checkpoint.json` và `crawl.log`, kiểm định JSONL của năm đó rồi thêm bài mới vào `.runs/yc2_keyword_search/posts.jsonl`. Tệp gộp cũ được dùng làm nguồn và giữ nguyên. Dùng `--base` nếu muốn chỉ định tệp gốc khác, hoặc `--oldest-year` để đổi năm cũ nhất.
+Crawler mặc định mở một phiên Chromium. Dùng `--concurrency N` để đặt số phiên đồng thời, với `N` từ 1 đến 10. Mỗi phiên mở một Chromium riêng, giữ một từ khóa và quét từ năm hiện tại lùi về 2012. [Mục Giới thiệu của nhóm](https://www.facebook.com/groups/322453387859386/about/) ghi ngày tạo 29/11/2012. Khi xong một năm, crawler lưu `checkpoint.json` và `crawl.log`, kiểm định JSONL của năm đó rồi thêm bài mới vào `.runs/yc2_keyword_search/posts.jsonl`. Tệp gộp cũ được dùng làm nguồn và giữ nguyên. Dùng `--base` nếu muốn chỉ định tệp gốc khác, hoặc `--oldest-year` để đổi năm cũ nhất.
 
 Chạy lại cùng lệnh để bỏ qua các năm đã gộp. Năm dang dở được quét lại từ đầu kết quả tìm kiếm và lọc theo ID đã lưu. `--show` mở cửa sổ Chromium để quan sát.
 
@@ -36,3 +36,5 @@ Nhấn `Ctrl+C` để dừng. Chạy lại cùng lệnh để tiếp tục bư�
 Khi chạy tiếp, crawler chỉ mở Chromium cho từ khóa còn năm chưa hoàn tất. Nếu bước cào bị gián đoạn, cycle thử kiểm định và gộp các bài đã lưu rồi giữ bước cào để tiếp tục. Dùng `--show` với `run_keyword_cycle.py` để quan sát Chromium. Nếu nút chọn ngày đăng không xuất hiện, crawler lưu `date_filter.png` cạnh checkpoint khi chụp được ảnh.
 
 Nếu crawler báo `Facebook requires login`, chạy `code/login.py` để đăng nhập lại trong Chromium và lưu phiên mới, rồi chạy lại cùng lệnh cycle. Các năm đang dở tiếp tục từ thư mục checkpoint hiện tại.
+
+Nếu Facebook trả về giới hạn yêu cầu, chờ đến khi truy cập bình thường rồi chạy lại cycle với `--concurrency 1`. Tham số này chỉ giới hạn số phiên trình duyệt cùng lúc. Cycle tiếp tục dùng danh sách và checkpoint của vòng đang dở.

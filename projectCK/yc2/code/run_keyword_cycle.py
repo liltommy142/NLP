@@ -11,7 +11,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from crawl_keywords import MAX_CONCURRENT_KEYWORDS
+from crawl_keywords import MAX_CONCURRENT_KEYWORDS, add_concurrency_option
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -94,7 +94,7 @@ def cycle(root, args):
                 try:
                     run("code/crawl_keywords.py", "--keywords", active, "--base", merged,
                         "--output", output, "--oldest-year", period[0], "--newest-year", period[1],
-                        "--new-only", *display)
+                        "--new-only", "--concurrency", args.concurrency, *display)
                 except subprocess.CalledProcessError:
                     print("Search interrupted. Validating and merging saved posts without completing this round.",
                           flush=True)
@@ -133,6 +133,7 @@ def main():
     parser.add_argument("--oldest-year", type=int, default=2012,
                         help="last year to scan (default: 2012, the group's creation year)")
     parser.add_argument("--pause-minutes", type=int, default=0)
+    add_concurrency_option(parser)
     parser.add_argument("--show", action="store_true", help="show Chromium for the crawl step")
     args = parser.parse_args()
     if (args.limit is not None and args.limit < 1) or args.pause_minutes < 0 or not 2004 <= args.oldest_year <= datetime.now().year:

@@ -96,9 +96,9 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
                     crawls.append(command)
 
             with patch.object(run_keyword_cycle.subprocess, "run", side_effect=run):
-                run_keyword_cycle.cycle(root, SimpleNamespace(limit=None, oldest_year=2020, pause_minutes=0, show=False))
+                run_keyword_cycle.cycle(root, SimpleNamespace(limit=None, oldest_year=2020, pause_minutes=0, concurrency=1, show=False))
                 self.assertEqual(crawls, [])
-                run_keyword_cycle.cycle(root, SimpleNamespace(limit=None, oldest_year=2012, pause_minutes=0, show=False))
+                run_keyword_cycle.cycle(root, SimpleNamespace(limit=None, oldest_year=2012, pause_minutes=0, concurrency=1, show=False))
             self.assertEqual(len(crawls), 1)
             self.assertIn("2012", crawls[0])
 
@@ -125,7 +125,7 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
                     batches.append(json.loads(active.read_text())["keywords"])
 
             with patch.object(run_keyword_cycle.subprocess, "run", side_effect=run):
-                run_keyword_cycle.cycle(root, SimpleNamespace(limit=None, oldest_year=2012, pause_minutes=0, show=False))
+                run_keyword_cycle.cycle(root, SimpleNamespace(limit=None, oldest_year=2012, pause_minutes=0, concurrency=1, show=False))
             self.assertEqual([len(batch) for batch in batches], [10] * 10)
             self.assertEqual(sum(batches, []), saved["keywords"])
 
@@ -162,9 +162,10 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
                 steps.append(command[4])
                 if command[4] == "code/crawl_keywords.py":
                     self.assertIn("--show", command)
+                    self.assertEqual(command[command.index("--concurrency") + 1], "1")
                     raise subprocess.CalledProcessError(1, command)
 
-            args = SimpleNamespace(limit=None, oldest_year=2012, pause_minutes=0, show=True)
+            args = SimpleNamespace(limit=None, oldest_year=2012, pause_minutes=0, concurrency=1, show=True)
             with patch.object(run_keyword_cycle.subprocess, "run", side_effect=run):
                 with self.assertRaises(subprocess.CalledProcessError):
                     run_keyword_cycle.cycle(root, args)
@@ -178,3 +179,37 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
             await self.crawl_year([], state, login_wall=True)
         self.assertEqual(state["status"], "crawling")
         self.assertNotIn("verified_end", state)
+
+
+    async def test_rate_limit_stops_remaining_keywords_with_one_slot(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            base = root / "base.jsonl"
+            base.touch()
+            cookies = root / "cookies.json"
+            cookies.write_text("[]", encoding="utf-8")
+            output = root / "output"
+            output.mkdir()
+            args = SimpleNamespace(
+                output=output, base=base, new_only=True, oldest_year=2026, newest_year=2026,
+                concurrency=1, cookies=cookies, show=False,
+            )
+            context = SimpleNamespace(add_cookies=AsyncMock(), close=AsyncMock())
+            browser = SimpleNamespace(new_context=AsyncMock(return_value=context), close=AsyncMock())
+            chromium = SimpleNamespace(launch=AsyncMock(return_value=browser))
+            manager = AsyncMock()
+            manager.__aenter__.return_value = SimpleNamespace(chromium=chromium)
+
+            async def rate_limit(context, keyword, year, progress, checkpoint, state, seen, throttled):
+                throttled.set()
+                raise crawl_keywords.BrowserError("Facebook rate limit exceeded")
+
+            with patch.object(crawl_keywords, "async_playwright", return_value=manager), \
+                 patch.object(crawl_keywords, "crawl_year", side_effect=rate_limit) as crawl_year:
+                with self.assertRaisesRegex(SystemExit, "interrupted"):
+                    await crawl_keywords.collect_all(args, ["first", "second"])
+
+            chromium.launch.assert_awaited_once()
+            crawl_year.assert_awaited_once()
+            first = crawl_keywords.keyword_folder(output, "first") / "2026" / "checkpoint.json"
+            self.assertEqual(crawl_keywords.load_year_checkpoint(first)["status"], "crawling")
