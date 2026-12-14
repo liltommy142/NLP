@@ -381,3 +381,96 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
                 await k.collect_all(self.args, ["各位"])
             browser.assert_not_called()
             self.assertEqual(stop.exception.code, k.RATE_LIMIT_EXIT)
+
+    @staticmethod
+    def result_body(year, ids, error=None):
+        stories = [{"__typename": "Story", "post_id": pid, "group_id": k.GROUP_ID,
+                    "author": {"name": "A"}, "message": {"text": "書法"},
+                    "creation_time": f"{year}-01-02"} for pid in ids]
+        payload = {"data": {"results": {"edges": stories, "page_info": {"has_next_page": False}}}}
+        if error:
+            payload["errors"] = [{"code": error}]
+        return json.dumps(payload)
+
+    def search_page(self, year, body, status=200):
+        page = self.page(200)
+        page.evaluate = AsyncMock(return_value=[0, 1])
+        async def click(**kwargs):
+            response = NS(status=status, url="/graphql", request=NS(post_data="SearchCometResults"),
+                          text=AsyncMock(return_value=body))
+            page.on.call_args.args[1](response)
+        page.get_by_text.side_effect = lambda label, **kwargs: NS(first=NS(
+            click=click if label == str(year) else AsyncMock()))
+        return page
+
+    async def test_partial_search_moves_on_and_replays_only_missing_year(self):
+        pages = [
+            self.search_page(2026, self.result_body(2026, ["1"], error=1) + '\n{"broken"\n'
+                             + self.result_body(2026, ["2", "1"]) + '\n' + self.result_body(2025, ["90"])),
+            self.search_page(2025, self.result_body(2025, ["3"])),
+            self.search_page(2026, self.result_body(2026, ["1", "2", "4"])),
+        ]
+        new_page = AsyncMock(side_effect=pages)
+        self.args.cycle_worker = True
+        folder = k.keyword_folder(self.out, "各位")
+        queue = self.out / "retry_queue.json"
+        with self.browser() as browser, patch.object(k, "check_login_failed", AsyncMock(return_value=False)):
+            context = browser.return_value.__aenter__.return_value.chromium.launch.return_value.new_context.return_value
+            context.new_page = new_page
+            with patch.object(k.time, "time", return_value=1000), self.assertRaises(SystemExit) as stop:
+                await k.collect_all(self.args, ["各位"])
+            self.assertEqual(stop.exception.code, k.DEFERRED_EXIT)
+            partial = k.load_year_checkpoint(folder / "2026" / "checkpoint.json")
+            self.assertEqual(partial["posts"], 2)
+            self.assertFalse(partial["verified_end"])
+            self.assertEqual(partial["retry_after"], 1600)
+            self.assertTrue(k.year_merged(k.load_year_checkpoint(folder / "2025" / "checkpoint.json")))
+            self.assertEqual(json.loads(queue.read_text(encoding="utf-8"))["deferred"],
+                             [{"keyword": "各位", "year": 2026, "reason": "partial_search"}])
+            self.assertEqual(Progress(self.progress.output, k.GROUP_URL).ids, {"1", "2", "3"})
+            with patch.object(k.time, "time", return_value=1599), self.assertRaises(SystemExit):
+                await k.collect_all(self.args, ["各位"])
+            self.assertEqual(new_page.await_count, 2)
+            with patch.object(k.time, "time", return_value=1600):
+                await k.collect_all(self.args, ["各位"])
+        self.assertEqual(new_page.await_count, 3)
+        self.assertTrue(k.year_merged(k.load_year_checkpoint(folder / "2026" / "checkpoint.json")))
+        self.assertEqual(k.validate_complete(self.progress.output)["complete_posts"], 4)
+        self.assertEqual(json.loads(queue.read_text())["deferred"], [])
+
+    async def test_partial_data_with_rate_error_still_pauses(self):
+        page = self.search_page(2026, self.result_body(2026, ["11"], error=1675004) + '\n{')
+        self.args.cycle_worker = True
+        with self.browser() as browser, patch.object(k, "check_login_failed", AsyncMock(return_value=False)):
+            context = browser.return_value.__aenter__.return_value.chromium.launch.return_value.new_context.return_value
+            context.new_page = AsyncMock(return_value=page)
+            with self.assertRaises(SystemExit) as stop:
+                await k.collect_all(self.args, ["A", "B"])
+        self.assertEqual(stop.exception.code, k.RATE_LIMIT_EXIT)
+        context.new_page.assert_awaited_once()
+        self.assertEqual(Progress(self.progress.output, k.GROUP_URL).ids, {"11"})
+        saved = k.load_year_checkpoint(k.keyword_folder(self.out, "A") / "2026" / "checkpoint.json")
+        self.assertEqual(saved["deferred_reason"], "rate_limit")
+        self.assertFalse(saved["verified_end"])
+
+    async def test_partial_503_keeps_valid_records_without_marking_end(self):
+        page = self.search_page(2026, self.result_body(2026, ["10"]), status=503)
+        event = asyncio.Event()
+        state = {"scrolls": 0}
+        with patch.object(k, "check_login_failed", AsyncMock(return_value=False)):
+            with self.assertRaisesRegex(k.BrowserError, "failed responses: 1"):
+                await k.crawl_year(NS(new_page=AsyncMock(return_value=page)), "A", 2026, self.progress,
+                                   self.out / "checkpoint.json", state, set(), event)
+        self.assertFalse(event.is_set())
+        self.assertFalse(state.get("verified_end"))
+        self.assertEqual(self.progress.ids, {"10"})
+
+    async def test_filter_timeout_drains_received_result_before_close(self):
+        page = self.search_page(2026, self.result_body(2026, ["12"]))
+        page.get_by_label.return_value.first.wait_for.side_effect = k.BrowserTimeoutError("filter timeout")
+        with patch.object(k, "check_login_failed", AsyncMock(return_value=False)):
+            with self.assertRaisesRegex(k.BrowserTimeoutError, "filter timeout"):
+                await k.crawl_year(NS(new_page=AsyncMock(return_value=page)), "A", 2026, self.progress,
+                                   self.out / "checkpoint.json", {"scrolls": 0}, set(), asyncio.Event())
+        self.assertEqual(self.progress.ids, {"12"})
+        page.close.assert_awaited_once()

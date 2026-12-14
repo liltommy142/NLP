@@ -42,12 +42,15 @@ Từ `projectCK/yc2` trên Windows, dùng lại lệnh này khi có checkpoint c
 | Tình huống | Hành vi |
 |---|---|
 | Một năm lỗi hoặc thiếu tín hiệu kết thúc | Đưa cặp đó vào hàng chờ. Tiếp tục các cặp chưa thử trong lô, sau đó chuyển vòng mới. |
-| Lỗi cục bộ lần 1 và 2 | Thử lại sau ít nhất 10 và 20 phút tương ứng khi cycle còn chạy và đến bước xét hàng đợi. |
-| Lỗi cục bộ lần 3 | Ghi `review_required`. Kiểm tra `crawl.log` và `date_filter.png` nếu có. Dùng thêm `--retry-review` sau khi đã xử lý nguyên nhân. |
+| Tải dở nhưng đã có bài mới hợp lệ | Ghi `partial_search`, giữ bài trong tệp của năm và thêm ngay vào `posts.jsonl` của vòng. Chuyển sang cặp kế tiếp, xét lại sau ít nhất 10 phút. |
+| Lỗi cục bộ chưa có thêm bài, lần 1 và 2 | Thử lại sau ít nhất 10 và 20 phút tương ứng khi cycle còn chạy và đến bước xét hàng đợi. |
+| Lỗi cục bộ lần 3 liên tiếp không có bài mới | Ghi `review_required`. Kiểm tra `crawl.log` và `date_filter.png` nếu có. Dùng thêm `--retry-review` sau khi đã xử lý nguyên nhân. |
 | 20 lần cuộn liên tiếp không có trang kết quả mới hoặc 15 phút cho một cặp | Hoãn cặp để tránh treo. |
-| 5 lỗi tìm kiếm liên tiếp | Dừng vòng để kiểm tra mạng hoặc thay đổi giao diện Facebook. |
+| 5 lỗi tìm kiếm liên tiếp không có bài mới | Dừng vòng để kiểm tra mạng hoặc thay đổi giao diện Facebook. |
 | Facebook yêu cầu đăng nhập | Chạy `code/login.py` theo [README YC2](../README.md) rồi chạy lại lệnh cycle. |
 | Facebook trả HTTP 429 hoặc GraphQL 1675004 | Lưu tiến độ, gộp và kiểm định. Dừng mở phiên mới trong thời gian chờ. Xem các trạng thái dưới đây. |
+
+Nếu phản hồi có dòng JSON hỏng, lỗi GraphQL cục bộ, hoặc tải quá 15 giây khi đọc nội dung phản hồi, crawler giữ các bài đã đọc được và đủ trường. Mỗi bài phải thuộc đúng nhóm và năm. Dòng `saved +2 (2 total), deferred (partial_search)` nghĩa là đã lưu thêm hai bài, năm này vẫn chưa hoàn tất. Lần sau crawler quét lại năm đó và lọc trùng theo ID. Thời gian chờ của từng cặp chỉ áp dụng trong keyword cycle. Khi có tín hiệu giới hạn của Facebook, crawler vẫn giữ các bài hợp lệ đã đọc và tạm dừng cả phiên.
 
 ### Chờ Facebook cho tìm kiếm lại
 

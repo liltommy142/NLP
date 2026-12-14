@@ -36,6 +36,7 @@ DEFAULT_TARGET = 200_000
 MAX_LOCAL_FAILURES = 3
 YEAR_TIMEOUT = 900
 MAX_STALE_SCROLLS = 20
+RESPONSE_TIMEOUT = 15
 
 
 class TargetReached(Exception):
@@ -187,9 +188,6 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
         request_data = request.post_data or ""
         if "graphql" not in response.url or "SearchCometResults" not in request_data:
             return
-        if response.status != 200:
-            failed_pages += int(selected)
-            return
         variables = request_variables(request_data)
         query = nested_object(variables, "args").get("text") or variables.get("query")
         if isinstance(query, str) and query.strip() != keyword:
@@ -202,19 +200,36 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
         page_info = {}
         if selected and "ParallelFetchQuery" not in request_data:
             pages.append((variables.get("cursor"), page_info))
-        body = await response.text()
+        # Keep intact GraphQL fragments even when another line is truncated
+        # or Facebook returns partial data alongside an error.
         try:
-            payloads = [json.loads(line) for line in body.splitlines() if line.strip()]
-        except json.JSONDecodeError:
+            body = await asyncio.wait_for(response.text(), RESPONSE_TIMEOUT)
+        except (BrowserError, TimeoutError, UnicodeError):
             failed_pages += int(selected)
             return
-        if any(is_rate_error(item) for item in payloads):
-            rate_limited(response, "GraphQL 1675004")
-            return
+        payloads = []
+        damaged = response.status != 200
+        for line in body.splitlines():
+            if not line.strip():
+                continue
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError:
+                damaged = True
+                continue
+            if not isinstance(item, dict):
+                damaged = True
+                continue
+            if is_rate_error(item):
+                rate_limited(response, "GraphQL 1675004")
+            if item.get("errors"):
+                damaged = True
+            payloads.append(item)
         if not selected:
             return
-        if not payloads or any(isinstance(item, dict) and item.get("errors") for item in payloads):
+        if damaged or not payloads:
             failed_pages += 1
+        if not payloads:
             return
         for payload in payloads:
             for connection in search_connections(payload):
@@ -225,7 +240,7 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
                     page_info.update(info)
         responses += 1
         for payload in payloads:
-            for story in stories(payload):
+            for story in stories(payload.get("data")):
                 progress.counts["stories"] += 1
                 pid = yc2_post_id(story, story.get("post_id") or story.get("id"), GROUP_ID)
                 if not pid:
@@ -265,6 +280,7 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
 
     page.on("request", observe_request)
     page.on("response", listen)
+    listening = True
     try:
         navigation = await page.goto(f"{GROUP_URL}search/?{urlencode({'q': keyword})}", wait_until="domcontentloaded", timeout=45000)
         if navigation and navigation.status == 429:
@@ -273,6 +289,8 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
             raise BrowserError("Facebook rate limit while opening search")
         if await check_login_failed(page):
             raise FacebookLoginRequired()
+        if navigation and isinstance(navigation.status, int) and navigation.status >= 500:
+            raise BrowserError(f"Search page unavailable (HTTP {navigation.status})")
         try:
             await page.get_by_text(DATE_LABEL).first.click(timeout=15000)
         except BrowserTimeoutError:
@@ -293,7 +311,7 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
         await page.wait_for_timeout(3500)
         idle = stale = 0
         last_count = 0
-        while idle < 5 and not throttled.is_set():
+        while idle < 5 and not throttled.is_set() and not failed_pages:
             before = await page.evaluate("[window.scrollY, document.documentElement.scrollHeight]")
             await page.mouse.move(780, 540)
             await page.mouse.wheel(0, 2800)
@@ -311,19 +329,30 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
             if stale >= MAX_STALE_SCROLLS:
                 raise BrowserTimeoutError("No new search page during 20 scrolls")
         page.remove_listener("response", listen)
+        listening = False
         await asyncio.gather(*pending)
         if await check_login_failed(page):
             raise FacebookLoginRequired()
         if throttled.is_set():
             raise BrowserError("Facebook rate limit exceeded. Wait before resuming this round.")
-        if not responses:
+        if not responses and not failed_pages:
             raise BrowserError("No successful search response after setting the year filter")
         if failed_pages or not verified_search_end(pages):
             raise BrowserError(f"Search end not verified (failed responses: {failed_pages}); checkpoint kept for replay")
         state["status"] = "collected"
         state["verified_end"] = True
         save_progress()
+    except (BrowserError, TimeoutError):
+        # A filter/scroll action can fail while already received results are being read.
+        # Their body reads are bounded by RESPONSE_TIMEOUT. Do not open another page yet.
+        if listening:
+            page.remove_listener("response", listen)
+            listening = False
+            await asyncio.gather(*pending)
+        raise
     finally:
+        if listening:
+            page.remove_listener("response", listen)
         page.remove_listener("request", observe_request)
         for task in pending:
             if not task.done():
@@ -490,8 +519,17 @@ async def collect_all(args, keywords):
                         log_year(folder, f"{keyword} {year}: {error}")
                         return False
                     except (BrowserError, json.JSONDecodeError, TimeoutError) as error:
-                        reason = "rate_limit" if throttled.is_set() else "search_error"
-                        if reason == "search_error":
+                        gained = progress.total - initial_posts
+                        if throttled.is_set():
+                            reason = "rate_limit"
+                        elif gained:
+                            reason = "partial_search"
+                            consecutive_errors = 0
+                            state["local_failures"] = 0
+                            if getattr(args, "cycle_worker", False):
+                                state["retry_after"] = int(time.time()) + 600
+                        else:
+                            reason = "search_error"
                             consecutive_errors += 1
                             if consecutive_errors >= 5:
                                 stalled.set()
@@ -502,11 +540,16 @@ async def collect_all(args, keywords):
                             elif getattr(args, "cycle_worker", False):
                                 state["retry_after"] = int(time.time()) + 600 * failures
                         work[keyword][year] = reason
-                        state.update(status="crawling", posts=progress.total, deferred_reason=reason)
+                        state.update(status="crawling", verified_end=False, posts=progress.total, deferred_reason=reason)
                         save_json(checkpoint, state)
                         save_retry_queue()
-                        detail = state.get("limit_signal", str(error))
-                        log_year(folder, f"{keyword} {year}: deferred ({reason}): {detail}")
+                        # Publishing the valid subset does not certify the end of this year.
+                        if progress.total:
+                            validate_complete(progress.output)
+                            append_unique(progress.output, export)
+                        detail = state.get("limit_signal", str(error) or type(error).__name__)
+                        log_year(folder, f"{keyword} {year}: saved +{gained} ({progress.total} total), "
+                                         f"deferred ({reason}): {detail}")
                         if stopped():
                             return False
                         continue
