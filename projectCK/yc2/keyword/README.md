@@ -32,3 +32,5 @@ Crawler chỉ đánh dấu hết một năm khi nhận được tín hiệu kế
 Mỗi vòng trích từ khóa đủ điều kiện từ `.runs/merged_posts.jsonl`, chọn tối đa 10 từ khóa chưa hoàn tất, cào song song rồi kiểm định và gộp lại toàn bộ `.runs`. Sau khi gộp thành công, lệnh ghi phạm vi năm đã quét của từng từ khóa vào `.runs/keyword_cycle.json`. Vòng sau bỏ qua từ khóa đã quét đủ phạm vi mong muốn. Lệnh tự dừng khi không còn từ khóa đủ điều kiện chưa quét. Nếu chưa có bản gộp, lệnh tạo bản đầu tiên từ dữ liệu cũ trước khi trích từ khóa.
 
 Nhấn `Ctrl+C` để dừng. Chạy lại cùng lệnh để tiếp tục bước dang dở. Nếu một bước lỗi, lệnh báo lỗi và giữ trạng thái để chạy tiếp. Dùng `--limit`, `--oldest-year` và `--pause-minutes` để đổi số từ khóa, năm cũ nhất và thời gian nghỉ.
+
+Khi chạy tiếp, crawler chỉ mở Chromium cho từ khóa còn năm chưa hoàn tất. Nếu bước cào bị gián đoạn, cycle thử kiểm định và gộp các bài đã lưu rồi giữ bước cào để tiếp tục. Dùng `--show` với `run_keyword_cycle.py` để quan sát Chromium. Nếu nút chọn ngày đăng không xuất hiện, crawler lưu `date_filter.png` cạnh checkpoint khi chụp được ảnh.

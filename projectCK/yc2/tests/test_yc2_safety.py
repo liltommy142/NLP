@@ -1,5 +1,6 @@
 import asyncio
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -90,9 +91,9 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
                     crawls.append(command)
 
             with patch.object(run_keyword_cycle.subprocess, "run", side_effect=run):
-                run_keyword_cycle.cycle(root, SimpleNamespace(limit=None, oldest_year=2020, pause_minutes=0))
+                run_keyword_cycle.cycle(root, SimpleNamespace(limit=None, oldest_year=2020, pause_minutes=0, show=False))
                 self.assertEqual(crawls, [])
-                run_keyword_cycle.cycle(root, SimpleNamespace(limit=None, oldest_year=2012, pause_minutes=0))
+                run_keyword_cycle.cycle(root, SimpleNamespace(limit=None, oldest_year=2012, pause_minutes=0, show=False))
             self.assertEqual(len(crawls), 1)
             self.assertIn("2012", crawls[0])
 
@@ -119,6 +120,48 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
                     batches.append(json.loads(active.read_text())["keywords"])
 
             with patch.object(run_keyword_cycle.subprocess, "run", side_effect=run):
-                run_keyword_cycle.cycle(root, SimpleNamespace(limit=None, oldest_year=2012, pause_minutes=0))
+                run_keyword_cycle.cycle(root, SimpleNamespace(limit=None, oldest_year=2012, pause_minutes=0, show=False))
             self.assertEqual([len(batch) for batch in batches], [10] * 10)
             self.assertEqual(sum(batches, []), saved["keywords"])
+
+
+    async def test_completed_keyword_years_need_no_browser_on_resume(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            base = root / "base.jsonl"
+            base.touch()
+            output = root / "output"
+            checkpoint = crawl_keywords.keyword_folder(output, "term") / "2026" / "checkpoint.json"
+            checkpoint.parent.mkdir(parents=True)
+            checkpoint.write_text(json.dumps({"status": "merged", "verified_end": True}), encoding="utf-8")
+            args = SimpleNamespace(output=output, base=base, new_only=True, oldest_year=2026, newest_year=2026)
+            with patch.object(crawl_keywords, "async_playwright") as playwright:
+                await crawl_keywords.collect_all(args, ["term"])
+            playwright.assert_not_called()
+            self.assertTrue((output / "validation.json").is_file())
+
+    def test_interrupted_cycle_merges_saved_posts_and_retains_crawl_step(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            runs = root / ".runs"
+            output = runs / "yc2_keyword_cycle_000003"
+            output.mkdir(parents=True)
+            (runs / "merged_posts.jsonl").touch()
+            checkpoint = runs / "keyword_cycle.json"
+            original = {"round": 3, "stage": "crawl", "period": [2012, 2026], "completed_ranges": {}}
+            checkpoint.write_text(json.dumps(original), encoding="utf-8")
+            (output / "keywords.json").write_text(json.dumps({"keywords": [{"keyword": "term"}]}), encoding="utf-8")
+            steps = []
+
+            def run(command, **options):
+                steps.append(command[4])
+                if command[4] == "code/crawl_keywords.py":
+                    self.assertIn("--show", command)
+                    raise subprocess.CalledProcessError(1, command)
+
+            args = SimpleNamespace(limit=None, oldest_year=2012, pause_minutes=0, show=True)
+            with patch.object(run_keyword_cycle.subprocess, "run", side_effect=run):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    run_keyword_cycle.cycle(root, args)
+            self.assertEqual(steps, ["code/crawl_keywords.py", "code/merge_runs.py"])
+            self.assertEqual(json.loads(checkpoint.read_text(encoding="utf-8")), original)
