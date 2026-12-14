@@ -90,8 +90,20 @@ def cycle(root, args):
                 batch = pending[:MAX_CONCURRENT_KEYWORDS]
                 save_json(active, {**saved, "keywords": batch})
                 print(f"Round {round_number} | Crawl {len(batch)} keywords ({len(pending)} pending in this round)", flush=True)
-                run("code/crawl_keywords.py", "--keywords", active, "--base", merged,
-                    "--output", output, "--oldest-year", period[0], "--newest-year", period[1], "--new-only")
+                display = ("--show",) if args.show else ()
+                try:
+                    run("code/crawl_keywords.py", "--keywords", active, "--base", merged,
+                        "--output", output, "--oldest-year", period[0], "--newest-year", period[1],
+                        "--new-only", *display)
+                except subprocess.CalledProcessError:
+                    print("Search interrupted. Validating and merging saved posts without completing this round.",
+                          flush=True)
+                    try:
+                        run("code/merge_runs.py")
+                    except subprocess.CalledProcessError:
+                        print("The saved progress could not be merged. See the validation error above.",
+                              file=sys.stderr)
+                    raise
                 checkpoint("merge")
                 stage = "merge"
             if stage == "merge":
@@ -121,6 +133,7 @@ def main():
     parser.add_argument("--oldest-year", type=int, default=2012,
                         help="last year to scan (default: 2012, the group's creation year)")
     parser.add_argument("--pause-minutes", type=int, default=0)
+    parser.add_argument("--show", action="store_true", help="show Chromium for the crawl step")
     args = parser.parse_args()
     if (args.limit is not None and args.limit < 1) or args.pause_minutes < 0 or not 2004 <= args.oldest_year <= datetime.now().year:
         parser.error("invalid keyword limit, pause, or oldest year")

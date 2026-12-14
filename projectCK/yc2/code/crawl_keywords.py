@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlencode
 
-from playwright.async_api import Error as BrowserError, async_playwright
+from playwright.async_api import Error as BrowserError, TimeoutError as BrowserTimeoutError, async_playwright
 
 from crawler import extract_yc2_metadata, nested_object
 from validate_yc2 import validate
@@ -89,6 +89,19 @@ def log_year(folder, message):
     print(message, flush=True)
 
 
+def keyword_folder(output, keyword):
+    key = hashlib.sha256(keyword.encode("utf-8")).hexdigest()[:20]
+    return output / "shards" / key
+
+
+def load_year_checkpoint(checkpoint):
+    return json.loads(checkpoint.read_text(encoding="utf-8")) if checkpoint.exists() else {}
+
+
+def year_merged(state):
+    return state.get("status") == "merged" and state.get("verified_end") is True
+
+
 async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, throttled):
     page = await context.new_page()
     pending = set()
@@ -149,7 +162,16 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
 
     try:
         await page.goto(f"{GROUP_URL}search/?{urlencode({'q': keyword})}", wait_until="domcontentloaded", timeout=45000)
-        await page.get_by_text(DATE_LABEL).first.click(timeout=15000)
+        try:
+            await page.get_by_text(DATE_LABEL).first.click(timeout=15000)
+        except BrowserTimeoutError:
+            screenshot = checkpoint.with_name("date_filter.png")
+            try:
+                await page.screenshot(path=str(screenshot), timeout=5000)
+                print(f"{keyword} {year}: date filter diagnostic saved to {screenshot}", flush=True)
+            except BrowserError:
+                pass
+            raise
         page.on("response", listen)
         await page.get_by_text(str(year), exact=True).first.click(timeout=5000)
         await page.get_by_label(re.compile(rf"(Date posted|Ngày đăng).*{year}", re.IGNORECASE)).first.wait_for(timeout=10000)
@@ -209,25 +231,38 @@ async def collect_all(args, keywords):
         seen.update(export.ids)
     for path in args.output.glob("shards/*/*/posts.jsonl"):
         seen.update(Progress(path, GROUP_URL).ids)
-    concurrency = min(len(keywords), MAX_CONCURRENT_KEYWORDS)
-    print(f"Loaded {len(seen):,} known posts; {len(keywords)} keywords; {concurrency} concurrent sessions.", flush=True)
+    years = range(args.newest_year, args.oldest_year - 1, -1)
+    pending_keywords = [
+        keyword for keyword in keywords
+        if any(not year_merged(load_year_checkpoint(keyword_folder(args.output, keyword) / str(year) / "checkpoint.json"))
+               for year in years)
+    ]
+    if not pending_keywords:
+        print("All keyword-years already verified and merged.", flush=True)
+        save_json(args.output / "validation.json", validate_complete(export.output))
+        return
+
+    concurrency = min(len(pending_keywords), MAX_CONCURRENT_KEYWORDS)
+    print(f"Loaded {len(seen):,} known posts; {len(pending_keywords)} unfinished of {len(keywords)} keywords; "
+          f"{concurrency} concurrent sessions.", flush=True)
     cookies = json.loads(args.cookies.read_text(encoding="utf-8-sig"))
     throttled = asyncio.Event()
 
     async def keyword_session(browser, keyword):
-        key = hashlib.sha256(keyword.encode("utf-8")).hexdigest()[:20]
+        shard = keyword_folder(args.output, keyword)
         context = await browser.new_context(viewport={"width": 1280, "height": 800})
         await context.add_cookies(cookies)
         try:
-            for year in range(args.newest_year, args.oldest_year - 1, -1):
+            for year in years:
                 if throttled.is_set():
                     return False
-                folder = args.output / "shards" / key / str(year)
+                folder = shard / str(year)
                 folder.mkdir(parents=True, exist_ok=True)
                 checkpoint = folder / "checkpoint.json"
-                state = (json.loads(checkpoint.read_text(encoding="utf-8")) if checkpoint.exists()
-                         else dict(keyword=keyword, year=year, status="crawling", scrolls=0, posts=0))
-                if state["status"] == "merged" and state.get("verified_end"):
+                state = load_year_checkpoint(checkpoint) or dict(
+                    keyword=keyword, year=year, status="crawling", scrolls=0, posts=0,
+                )
+                if year_merged(state):
                     continue
                 progress = Progress(folder / "posts.jsonl", GROUP_URL)
                 if state["status"] != "collected" or not state.get("verified_end"):
@@ -264,7 +299,7 @@ async def collect_all(args, keywords):
                 finally:
                     await browser.close()
 
-        finished = await asyncio.gather(*(with_slot(word) for word in keywords))
+        finished = await asyncio.gather(*(with_slot(word) for word in pending_keywords))
     save_json(args.output / "validation.json", validate_complete(export.output))
     if not all(finished):
         raise SystemExit("Some searches were interrupted. Run the same command to resume.")
