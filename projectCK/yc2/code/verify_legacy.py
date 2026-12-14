@@ -128,7 +128,7 @@ async def process(tasks, db, progress, context, runs):
     print(dict(counts))
 
 
-async def verify(root, args):
+async def verify(root, args, *, preserve=None):
     runs = root / PHOTO_RUNS
     folder = runs / "yc2_legacy_verified"
     folder.mkdir(parents=True, exist_ok=True)
@@ -139,7 +139,7 @@ async def verify(root, args):
         progress = Progress(folder / "posts.jsonl", GROUP_URL)
         # Recover rows saved just before a crash, including other photo runs.
         if history_post_files(runs):
-            publish(runs)
+            publish(runs, preserve=preserve)
         elif (runs / "merged_posts.jsonl").exists() and (runs / "merged_posts.jsonl").stat().st_size:
             raise ValueError("Photo source files missing. Restore the photo runs before merging.")
         tasks = batch(root, db, progress.ids, args.retry, args.limit)
@@ -160,7 +160,7 @@ async def verify(root, args):
                     await browser.close()
         finally:
             if progress.total > before:
-                report = publish(runs)
+                report = publish(runs, preserve=preserve)
                 print(f"Newly verified: {progress.total - before}. Merged complete posts: {report['complete_posts']:,}.")
 
 

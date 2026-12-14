@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from validate_yc2 import validate, validate_lines
+from yc2_filter import caption_issue
 from yc2_progress import PHOTO_RUNS, committed_lines, facebook_post_id, history_post_files
 
 
@@ -15,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GROUP_ID = "322453387859386"
 
 
-def merge_history(sources, output):
+def merge_history(sources, output, *, preserve=None):
     rows = {}
     input_rows = 0
     for source in sources:
@@ -33,6 +34,11 @@ def merge_history(sources, output):
             if previous is None or metadata_count > previous[0]:
                 rows[pid] = (metadata_count, row)
 
+    if preserve is not None:
+        if any(pid not in rows or rows[pid][0] < 2 for pid in preserve):
+            raise ValueError("Photo source runs are missing complete records. Existing archive kept.")
+        if any(count < 2 or caption_issue(row["caption"]) for count, row in rows.values()):
+            raise ValueError("Invalid caption or metadata in photo sources. Existing archive kept.")
     temporary = None
     try:
         with NamedTemporaryFile("w", encoding="utf-8", newline="\n", dir=output.parent, delete=False) as stream:
@@ -54,7 +60,7 @@ def merge_history(sources, output):
     }
 
 
-def publish(runs):
+def publish(runs, *, preserve=None):
     output = runs / "merged_posts.jsonl"
     validation = runs / "merged_validation.json"
     with closing(sqlite3.connect(runs / "merge_writer.sqlite3", timeout=0)) as lock:
@@ -62,7 +68,7 @@ def publish(runs):
         sources = sorted(history_post_files(runs))
         if not sources:
             raise ValueError(f"No YC2 JSONL files found in {runs}")
-        report = merge_history(sources, output)
+        report = merge_history(sources, output, preserve=preserve)
         temporary = validation.with_suffix(".tmp")
         temporary.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         temporary.replace(validation)

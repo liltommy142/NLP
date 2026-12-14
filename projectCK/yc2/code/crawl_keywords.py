@@ -375,8 +375,11 @@ async def crawl_year(context, keyword, year, progress, checkpoint, state, seen, 
 
 
 async def run(args):
-    payload = json.loads(args.keywords.read_text(encoding="utf-8-sig"))
-    keywords = list(dict.fromkeys(row["keyword"].strip() for row in payload["keywords"] if row["keyword"].strip()))
+    if hasattr(args, "year_plan"):
+        keywords = list(args.year_plan)
+    else:
+        payload = json.loads(args.keywords.read_text(encoding="utf-8-sig"))
+        keywords = list(dict.fromkeys(row["keyword"].strip() for row in payload["keywords"] if row["keyword"].strip()))
     if not keywords:
         raise ValueError("The keyword file contains no keywords")
     args.output.mkdir(parents=True, exist_ok=True)
@@ -426,16 +429,19 @@ async def collect_all(args, keywords):
         if getattr(args, "cycle_worker", False):
             raise SystemExit(TARGET_EXIT)
         return
-    years = range(args.newest_year, args.oldest_year - 1, -1)
-    work = {keyword: pending_years(args.output, keyword, years) for keyword in keywords}
+    if hasattr(args, "year_plan"):
+        schedule = args.year_plan
+    else:
+        years = range(args.newest_year, args.oldest_year - 1, -1)
+        schedule = dict.fromkeys(keywords, years)
+    work = {word: pending_years(args.output, word, years) for word, years in schedule.items()}
 
     # A retry may cover only a subset of this directory's keywords.
-    active = set(keywords)
     other = []
     for path in args.output.glob("shards/*/*/checkpoint.json"):
         saved = load_year_checkpoint(path)
         if saved.get("keyword") and saved.get("deferred_reason") and not year_merged(saved):
-            if saved["keyword"] not in active or saved["year"] not in years:
+            if saved["year"] not in schedule.get(saved["keyword"], ()):
                 other.append({"keyword": saved["keyword"], "year": saved["year"], "reason": saved["deferred_reason"]})
 
     def save_retry_queue():
@@ -541,6 +547,8 @@ async def collect_all(args, keywords):
                             keyword_limits += 1
                             deadline = cooldown_until(cooldown)
                             state["retry_after"] = deadline if deadline > time.time() else time.time() + LOCAL_COOLDOWN
+                            if getattr(args, "stop_on_limit", False):
+                                throttled.set()
                             if consecutive_limits >= MAX_CONSECUTIVE_LIMITS:
                                 print("Repeated rate limits across searches. Saving the batch.", flush=True)
                                 throttled.set()

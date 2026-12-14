@@ -138,6 +138,25 @@ Sau khi gộp dữ liệu mới, chạy lệnh chỉ đọc sau để phân lo�
 
 `seen_with_photo` đếm các ID cũ đã gặp lại trong bản gộp có ảnh. Với những ID còn lại, báo cáo liệt kê số caption ngắn, thuộc mẫu loại trừ, thiếu ngày hoặc tác giả, và số bài còn phải tra ảnh (`pending_photo_check`). Nếu chưa có bản gộp mới, chưa có ID nào được đối chiếu thành công. Không cộng số bài đang chờ vào mục tiêu.
 
+### Phục hồi kho cũ theo từ khóa rồi kiểm tra URL
+
+Dừng các lượt cào khác. Giữ cả `.runs/merged_posts.jsonl` cũ, `.runs/photos/merged_posts.jsonl` và các thư mục nguồn `.runs/photos/yc2_*` trên máy. Chạy từ `projectCK/yc2` với phiên Facebook đã lưu ở mục 2. Lệnh sau tự chọn từ khóa, kiểm tra ảnh, gộp và chuyển sang các URL còn lại.
+
+```powershell
+& .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\recover_legacy.py --show
+```
+
+Để xem trước, thêm `--dry-run`. Lệnh này chỉ đọc hai bản gộp và checkpoint, không mở Facebook và không ghi tệp. Để thử tối đa 5 cặp từ khóa và năm với Facebook, thêm `--max-pairs 5` thay cho `--dry-run`. Lượt thử vẫn lưu bài đạt và bỏ qua bước mở từng URL. Sau đó chạy lệnh chính để tiếp tục.
+
+1. Lọc theo ID chuẩn, caption và metadata như `audit_legacy.py`. Chỉ dùng các bài còn chờ để chọn cụm 2–4 chữ Hán theo năm. Trong mỗi lô, mỗi ID chỉ đóng góp một lần vào độ phủ ước tính. `Projected coverage` là dự đoán từ caption.
+2. Mặc định chạy lần lượt 5 cặp mỗi lô, mỗi cặp cần phủ thêm ít nhất 20 ID trong lô. Có thể thay đổi bằng `--batch-size` và `--min-gain`. Bỏ qua cặp đã xác nhận hết trang trong kho ảnh. Chỉ lưu bài vượt bộ lọc ảnh và đủ năm trường theo dữ liệu Facebook hiện tại. Bài mới ngoài kho cũ cũng được nhận.
+3. Sau mỗi lô, gộp theo ID rồi xếp hạng lại dựa trên bài còn chờ. `recovered` đếm ID đang chờ đã tìm thấy ảnh trong lô, `new_posts` đếm bài mới ngoài kho cũ. `complete_posts` là tổng đã gộp. `pending_photo_check` vẫn bao gồm bài hoãn.
+4. Khi hết cặp đủ độ phủ hoặc hai lô hoàn tất liên tiếp không phục hồi thêm ID, chương trình chuyển sang `verify_legacy.py` để mở từng URL chưa kiểm tra. Dùng `--url-limit 100` nếu chỉ muốn mở tối đa 100 URL ở bước cuối. Để thử lại các URL đã hoãn, xem mục tiếp theo. Chương trình dừng khi đạt 200.000 bài đủ trường.
+
+Chạy lại cùng lệnh sau Ctrl+C hoặc khi đã hết giới hạn và đăng nhập hợp lệ. Bước tìm kiếm dừng ngay khi Facebook báo giới hạn, tôn trọng `Retry-After` và đặt thời gian nghỉ một giờ nếu không có hạn chờ. Kết quả đã ghi trong từng thư mục năm vẫn được gộp khi chạy lại. Tìm kiếm dở có thể được xếp hạng lại và đọc từ đầu, các ID đã lưu được bỏ qua.
+
+Kho cũ được giữ nguyên. Bản gộp ảnh ban đầu được sao lưu một lần tại `.runs/photos/yc2_recovery/before_recovery.jsonl` nếu đã có dữ liệu. Cùng thư mục có `plan.json`, `last_batch.json`, `retry_queue.json` và checkpoint trong `shards/`. Nếu thiếu tệp nguồn làm mất ID đã có, bước phục hồi dừng trước khi thay bản gộp. Khôi phục các thư mục nguồn trước khi thử lại. Kết quả chung luôn nằm tại `.runs/photos/merged_posts.jsonl`.
+
 ### Mở lại bài cũ để xác minh ảnh
 
 Dừng cycle trước khi đối chiếu. Lệnh sau dùng phiên Facebook trên máy trong `cookies.json`, mở lần lượt tối đa 10 bài chưa kiểm tra. Khi hết phiên, chạy lại `code/login.py` theo mục 2. Không gửi cookie vào chat, Git hoặc dịch vụ chuyển đổi.
