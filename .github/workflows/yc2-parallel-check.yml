@@ -1,0 +1,48 @@
+name: Check YC2 parallel recovery
+on:
+  push:
+    branches: [yc2-parallel-check]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r projectCK/yc2/requirements.txt
+      - run: python -m unittest discover -s tests -p 'test_*.py' -v
+        working-directory: projectCK/yc2
+  startup:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r projectCK/yc2/requirements.txt
+      - run: python -m playwright install chromium
+      - name: Run local Chromium offline with two contexts and synthetic cookies
+        working-directory: projectCK/yc2
+        shell: pwsh
+        run: |
+          python -c "import json,time; from pathlib import Path; Path('cookies.json').write_text(json.dumps([dict(name=n,value='offline-only',domain='.facebook.com',path='/',secure=True,httpOnly=True,sameSite=s,expirationDate=time.time()+3600,storeId='0',hostOnly=False) for n,s in [('c_user','no_restriction'),('xs','lax'),('test',None),('test2','unspecified')]]))"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $before = (Get-FileHash cookies.json).Hash
+          python -X utf8 code/recover_legacy.py --check-browser --parallel --show
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($before -ne (Get-FileHash cookies.json).Hash) { throw 'Cookie file changed' }
+          if (Test-Path .runs) { throw 'Diagnostic wrote to runs' }
+      - name: Check independent W1 and W2 with real offline Chromium pages
+        working-directory: projectCK/yc2
+        env:
+          YC2_REAL_BROWSER: "1"
+        run: python -X utf8 -m unittest discover -s tests -p test_workers.py -v
