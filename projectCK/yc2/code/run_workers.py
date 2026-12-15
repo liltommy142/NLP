@@ -21,7 +21,7 @@ from audit_legacy import records
 from merge_runs import ROOT, publish
 from yc2_browser import chromium, load_cookies, new_context, startup_error
 from yc2_filter import caption_issue
-from yc2_progress import (PHOTO_RUNS, Progress, check_cooldown, complete_metadata, cooldown_until,
+from yc2_progress import (CLEAN_NAME, PHOTO_RUNS, Progress, check_cooldown, complete_metadata, cooldown_until,
                           facebook_post_id, history_post_files)
 
 
@@ -286,7 +286,8 @@ def supervise(reg, args, argv, ids):
                 child.wait()
         if history_post_files(runs):
             report = publish(runs, preserve={pid for pid, in reg.db.execute("SELECT pid FROM accepted")})
-            reg.log(f"Final merge: {report['complete_posts']:,} complete posts")
+            total = report["complete_posts"]
+            reg.log(f"Final merge: {total:,} complete posts | session +{total - len(ids):,} | {runs / CLEAN_NAME}")
         if (reg.folder / "stop").exists():
             reg.log("PAUSED | " + (reg.folder / "stop").read_text(encoding="utf-8"))
     return int(any(child.returncode for child in children.values()))
@@ -311,7 +312,7 @@ def launch(args, argv):
              closing(Registry(Path(tmp), MERGE, args.target)) as reg:
             owner.execute("BEGIN IMMEDIATE")
             reg.seed(ids)
-            shutil.copyfile(runs / "merged_posts.jsonl", reg.folder / "base.jsonl")
+            shutil.copyfile(runs / CLEAN_NAME, reg.folder / "base.jsonl")
             return supervise(reg, args, argv, ids)
 
 

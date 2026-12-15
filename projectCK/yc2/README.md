@@ -4,6 +4,29 @@ Hướng dẫn Windows cho nhóm [322453387859386](https://www.facebook.com/grou
 
 Chạy `code/run_basic.py` để cào bảng tin, chạy tiếp từ checkpoint hoặc quét lại định kỳ qua đêm. Bộ kiểm thử nằm trong `tests/`.
 
+## Một tệp dữ liệu sạch để nộp
+
+Dùng **`.runs/photos/clean.jsonl`** cho mọi lần cập nhật Drive. Mỗi dòng là một bài. Nếu cần báo cáo kiểm định, gửi thêm `.runs/photos/merged_validation.json`. Giữ các thư mục nguồn và checkpoint trên máy để tiếp tục chạy.
+
+- **Bài cũ** nằm ở `.runs/merged_posts.jsonl`. W2 kiểm tra lại từng URL. Chỉ khi ID, caption và thông tin ảnh đạt yêu cầu, bài mới đủ điều kiện vào kho sạch. W1 cũng có thể gặp lại một bài cũ qua tìm kiếm.
+- **Bài mới** từ W1 và bảng tin phải qua bộ lọc caption, ảnh, nhóm, tác giả và ngày đăng.
+- **Chống trùng** dùng ID Facebook dạng số, kể cả khi một bên trả ID GraphQL mã hóa. Nếu đã có ID, giữ nguyên nội dung và thứ tự trong `clean.jsonl`. Hai bài khác ID vẫn được giữ dù caption giống nhau.
+- **Gộp** diễn ra định kỳ và khi dừng W4. Khi có bài mới, chương trình kiểm định tệp tạm trước khi thay bản chính. Khi không có ID mới, chương trình giữ nguyên tệp. Bài đã nằm trong kho sạch vẫn được giữ nếu tệp nguồn cũ không còn.
+
+### Chuyển từ bản trước
+
+Dừng crawler ở W4 bằng Ctrl+C và đợi gộp xong. Sau khi cập nhật Git, chạy từ `projectCK/yc2`.
+
+```powershell
+& .\.venv-yc2\Scripts\python.exe -X utf8 .\code\merge_runs.py
+if ($LASTEXITCODE -ne 0) { throw 'Kiểm tra thông báo gộp dữ liệu ở trên.' }
+& .\.venv-yc2\Scripts\python.exe -X utf8 .\code\audit_legacy.py
+```
+
+Lần gộp đầu tự kiểm định và chuyển `.runs/photos/merged_posts.jsonl` thành `.runs/photos/clean.jsonl`. Kho thô ở thư mục cha được giữ nguyên. Không cần đổi tên thủ công. Nếu cả hai tên cùng tồn tại trong `photos`, bước gộp dừng để tránh ghi đè. Sao lưu và đối chiếu hai tệp trước khi chọn bản chính.
+
+Chạy `run_workers.py --show` để tiếp tục cào. Lệnh `merge_runs.py` chạy ngoại tuyến, chỉ gộp kết quả đã lọc. Không chép bài thô vào thư mục `photos` vì JSONL năm trường không có bằng chứng ảnh để kiểm tra lại.
+
 ## Tiêu chí nhận bài
 
 Cả bảng tin và tìm theo từ khóa dùng chung [bộ lọc YC2](code/yc2_filter.py). Mỗi bài phải thuộc đúng nhóm, có ID khớp URL, có tác giả, có ngày đăng và thỏa cả hai điều kiện sau.
@@ -88,7 +111,7 @@ Crawler cuộn bảng tin và lọc trùng `post_id` trong cùng lượt. Lệnh
 & .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\run_basic.py --include-history
 ```
 
-Lệnh kiểm định các JSONL trong `.runs/photos/`, kể cả các lượt theo từ khóa. Chỉ tính các bài đủ trường vào mục tiêu chung và cào thêm phần còn thiếu. Kết quả lọc trùng theo `post_id` nằm trong `merged_posts.jsonl` và báo cáo nằm trong `merged_validation.json` của lượt này. Các tệp nguồn được giữ nguyên.
+Lệnh kiểm định các JSONL trong `.runs/photos/`, kể cả các lượt theo từ khóa. Chỉ tính các bài đủ trường vào mục tiêu chung và cào thêm phần còn thiếu. Kết quả lọc trùng theo `post_id` nằm trong `.runs/photos/clean.jsonl` và báo cáo chung nằm trong `.runs/photos/merged_validation.json`. Các tệp nguồn được giữ nguyên.
 
 ## 4. Tiếp tục sau khi dừng hoặc crash
 
@@ -121,7 +144,17 @@ Lệnh dùng checkpoint hiện có, đối chiếu `post_id` với dữ liệu t
 & .\.venv-yc2\Scripts\python.exe -X utf8 .\code\merge_runs.py
 ```
 
-Lệnh ghi `.runs/photos/merged_posts.jsonl` và `.runs/photos/merged_validation.json`. Báo cáo ghi số tệp nguồn, số dòng đã đọc, số bản ghi trùng bị bỏ và số bài duy nhất đủ trường.
+Lệnh ghi `.runs/photos/clean.jsonl` và `.runs/photos/merged_validation.json`. Báo cáo tính riêng từng lần gộp.
+
+| Trường | Ý nghĩa |
+|---|---|
+| `previous_posts` | Số bài đã có trong kho sạch trước lần gộp |
+| `added_posts` | Số ID được thêm trong lần gộp này |
+| `already_clean` | Số ID khác nhau trong các tệp nguồn đã nằm trong kho sạch |
+| `duplicates_removed` | Số dòng trùng giữa các dòng nguồn, trước khi đối chiếu kho sạch |
+| `complete_posts` | Tổng sau khi gộp, bằng `previous_posts + added_posts` |
+
+W4 có thể đã gộp hết bài trong phiên trước lần gộp cuối, nên `added_posts` ở báo cáo cuối có thể bằng 0. Xem `session +N` trong cửa sổ W4 để biết số bài tăng trong phiên.
 
 Mỗi dòng là một bài, với năm trường theo thứ tự sau. Ngày dùng định dạng `YYYY/MM/DD` theo giờ Việt Nam. Bài thiếu tác giả hoặc ngày đăng bị bỏ qua.
 
@@ -136,7 +169,7 @@ $run = '.\.runs\photos\yc2_basic_YYYYMMDD_HHMMSS_ffffff'
 & .\.venv-yc2\Scripts\python.exe .\code\validate_yc2.py (Join-Path $run 'posts.jsonl') --report (Join-Path $run 'validation.json')
 ```
 
-Với keyword cycle, tệp kết quả chung là `.runs/photos/merged_posts.jsonl` và báo cáo là `.runs/photos/merged_validation.json`. Kiểm tra `complete_posts`, `missing_date`, `missing_author` và `errors`. Kiểm định JSONL chỉ xét các trường đã lưu. Thông tin ảnh được kiểm tra khi cào.
+Với keyword cycle, tệp kết quả chung là `.runs/photos/clean.jsonl` và báo cáo là `.runs/photos/merged_validation.json`. Kiểm tra `complete_posts`, `missing_date`, `missing_author` và `errors`. Kiểm định JSONL chỉ xét các trường đã lưu. Thông tin ảnh được kiểm tra khi cào.
 
 ### Đối chiếu kho cũ khi cần
 
@@ -177,7 +210,7 @@ Nhấn **Ctrl+C ở W4** rồi chờ `Final merge` nếu có dữ liệu. Khi g�
 
 ### Phục hồi kho cũ theo từ khóa rồi kiểm tra URL
 
-Dừng các lượt cào khác. Giữ cả `.runs/merged_posts.jsonl` cũ, `.runs/photos/merged_posts.jsonl` và các thư mục nguồn `.runs/photos/yc2_*` trên máy. Chạy từ `projectCK/yc2` với phiên Facebook đã lưu ở mục 2. Lệnh sau tự chọn từ khóa, kiểm tra ảnh, gộp và chuyển sang các URL còn lại.
+Dừng các lượt cào khác. Giữ cả `.runs/merged_posts.jsonl` cũ, `.runs/photos/clean.jsonl` và các thư mục nguồn `.runs/photos/yc2_*` trên máy. Chạy từ `projectCK/yc2` với phiên Facebook đã lưu ở mục 2. Lệnh sau tự chọn từ khóa, kiểm tra ảnh, gộp và chuyển sang các URL còn lại.
 
 ```powershell
 & .\.venv-yc2\Scripts\python.exe -X utf8 -u .\code\recover_legacy.py --show
@@ -223,7 +256,7 @@ Bỏ `--max-pairs 1` để tiếp tục các lô và xử lý hàng đợi cuố
 
 Chạy lại cùng lệnh sau Ctrl+C hoặc khi đã hết giới hạn và đăng nhập hợp lệ. Bước tìm kiếm dừng ngay khi Facebook báo giới hạn, tôn trọng `Retry-After` và đặt thời gian nghỉ một giờ nếu không có hạn chờ. Kết quả đã ghi trong từng thư mục năm vẫn được gộp khi chạy lại. Tìm kiếm dở có thể được xếp hạng lại và đọc từ đầu, các ID đã lưu được bỏ qua.
 
-Kho cũ được giữ nguyên. Bản gộp ảnh ban đầu được sao lưu một lần tại `.runs/photos/yc2_recovery/before_recovery.jsonl` nếu đã có dữ liệu. Cùng thư mục có `plan.json`, `last_batch.json`, `retry_queue.json` và checkpoint trong `shards/`. Nếu thiếu tệp nguồn làm mất ID đã có, bước phục hồi dừng trước khi thay bản gộp. Khôi phục các thư mục nguồn trước khi thử lại. Kết quả chung luôn nằm tại `.runs/photos/merged_posts.jsonl`.
+Kho cũ được giữ nguyên. Bản gộp ảnh ban đầu được sao lưu một lần tại `.runs/photos/yc2_recovery/before_recovery.jsonl` nếu đã có dữ liệu. Cùng thư mục có `plan.json`, `last_batch.json`, `retry_queue.json` và checkpoint trong `shards/`. Khi chạy lại, công cụ đọc các ID trong kho sạch trước khi nhận bài mới. Kết quả chung luôn nằm tại `.runs/photos/clean.jsonl`.
 
 ### Mở lại bài cũ để xác minh ảnh
 

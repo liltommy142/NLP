@@ -7,7 +7,7 @@ from pathlib import Path
 from merge_runs import GROUP_ID, ROOT
 from validate_yc2 import validate
 from yc2_filter import caption_issue
-from yc2_progress import PHOTO_RUNS, complete_metadata, facebook_post_id
+from yc2_progress import PHOTO_RUNS, clean_path, complete_metadata, facebook_post_id
 
 
 def records(path):
@@ -21,7 +21,7 @@ def records(path):
 
 def classified(root, *, photos=None):
     runs = root / PHOTO_RUNS
-    photos = photos or runs / "merged_posts.jsonl"
+    photos = photos or clean_path(runs)
     old = runs.parent / "merged_posts.jsonl"
     verified = set()
     if photos.is_file():

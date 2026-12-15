@@ -16,6 +16,14 @@ from urllib.parse import urlsplit
 
 # Five-field legacy rows have no proof of a photo. Keep data and cursors separate.
 PHOTO_RUNS = Path(".runs") / "photos"
+CLEAN_NAME = "clean.jsonl"
+
+
+def clean_path(runs):
+    """Read the pre-upgrade photo archive until the first locked publish."""
+    clean = runs / CLEAN_NAME
+    previous = runs / "merged_posts.jsonl"
+    return previous if not clean.exists() and previous.is_file() else clean
 
 
 def shared_limits(folder):
@@ -111,6 +119,8 @@ def committed_lines(stream):
 
 def load_known_ids(history, output, group_id, *, complete_only=False):
     paths = history_post_files(history)
+    if history.parts[-2:] == PHOTO_RUNS.parts and clean_path(history).is_file():
+        paths.add(clean_path(history))
     paths.update(output.glob("shards/*/posts.jsonl"))
     ids = set()
     for path in paths:

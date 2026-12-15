@@ -39,7 +39,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.root = Path(directory.name)
         self.runs = self.root / r.PHOTO_RUNS
         self.output = self.runs / "yc2_recovery"
-        self.base = self.runs / "merged_posts.jsonl"
+        self.base = self.runs / "clean.jsonl"
         self.old = self.runs.parent / "merged_posts.jsonl"
         self.source = self.runs / "yc2_old" / "posts.jsonl"
         add(self.source, "1")
@@ -143,9 +143,10 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         saved = self.base.read_bytes()
         self.source.unlink()
         add(self.output / "posts.jsonl", "9")
-        with self.assertRaisesRegex(ValueError, "Existing archive kept"):
-            await r.recover(self.root, self.args)
-        self.assertEqual(self.base.read_bytes(), saved)
+        self.args.min_gain = 20
+        await r.recover(self.root, self.args)
+        self.assertTrue(self.base.read_bytes().startswith(saved))
+        self.assertEqual(r.photo_ids(self.runs), {"1", "9"})
 
     async def test_cycle_lock(self):
         with closing(sqlite3.connect(self.runs / "keyword_cycle.sqlite3")) as lock:

@@ -17,7 +17,7 @@ from audit_legacy import classified, records
 from merge_runs import ROOT, publish
 from yc2_browser import check_browser, new_context, startup_error
 from yc2_filter import caption_issue
-from yc2_progress import (PHOTO_RUNS, check_cooldown, complete_metadata, cooldown_until,
+from yc2_progress import (PHOTO_RUNS, check_cooldown, clean_path, complete_metadata, cooldown_until,
                           facebook_post_id, history_post_files, save_cooldown)
 
 sys.path.insert(0, str(ROOT / "keyword"))
@@ -71,7 +71,7 @@ def exclusions(runs):
 
 
 def photo_ids(runs):
-    path = runs / "merged_posts.jsonl"
+    path = clean_path(runs)
     if not path.is_file():
         return set()
     verified = set()
@@ -132,7 +132,7 @@ async def search_batch(root, output, plan, show, companion=None, *, registry=Non
         schedule.setdefault(item["keyword"], []).append(item["year"])
     worker = SimpleNamespace(year_plan=schedule, new_only=True, cycle_worker=True, concurrency=1,
                              stop_on_limit=True, companion=companion, show=show, cookies=root / "cookies.json",
-                             output=output, base=output.parent / "merged_posts.jsonl")
+                             output=output, base=clean_path(output.parent))
     if registry is not None:
         worker.registry = registry
         worker.target = registry.target
@@ -154,7 +154,7 @@ async def search_batch(root, output, plan, show, companion=None, *, registry=Non
 
 def prepare_archive(runs):
     output = runs / "yc2_recovery"
-    base = runs / "merged_posts.jsonl"
+    base = clean_path(runs)
     before = photo_ids(runs)
     snapshot = output / "before_recovery.jsonl"
     if before and not snapshot.exists():
@@ -162,12 +162,7 @@ def prepare_archive(runs):
         temporary = snapshot.with_suffix(".tmp")
         shutil.copyfile(base, temporary)
         temporary.replace(snapshot)
-    if history_post_files(runs):
-        publish(runs, preserve=before)
-    elif before:
-        raise ValueError("Restore the source photo runs before merging. Existing file kept.")
-    else:
-        base.touch(exist_ok=True)
+    publish(runs, preserve=before)
 
 
 async def recover_searches(root, args):

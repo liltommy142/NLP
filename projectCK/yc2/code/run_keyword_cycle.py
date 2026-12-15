@@ -11,8 +11,9 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+from merge_runs import publish
 from validate_yc2 import validate
-from yc2_progress import PHOTO_RUNS, shared_limits, cooldown_until, history_post_files
+from yc2_progress import CLEAN_NAME, PHOTO_RUNS, shared_limits, cooldown_until
 from crawl_keywords import (DEFAULT_TARGET, GROUP_ID, TARGET_EXIT, DEFERRED_EXIT, RATE_LIMIT_EXIT,
                             LOCAL_COOLDOWN, MAX_CONCURRENT_KEYWORDS, add_concurrency_option,
                             keyword_folder, load_year_checkpoint, pending_years, save_json)
@@ -66,7 +67,7 @@ def run_cycle(root, args):
     runs.mkdir(parents=True, exist_ok=True)
     legacy = runs.parent / "merged_posts.jsonl"
     state_path = runs / "keyword_cycle.json"
-    merged = runs / "merged_posts.jsonl"
+    merged = runs / CLEAN_NAME
     keywords = runs / "keyword_candidates.json"
     target = getattr(args, "target", DEFAULT_TARGET)
 
@@ -201,12 +202,7 @@ def run_cycle(root, args):
             stage = "crawl"
             checkpoint(stage)
         # A prior hard stop may have committed new rows without reaching the merge stage.
-        merged_time = merged.stat().st_mtime_ns if merged.is_file() else None
-        sources = history_post_files(runs)
-        if sources and (merged_time is None or any(path.stat().st_mtime_ns > merged_time for path in sources)):
-            run("code/merge_runs.py")
-        elif merged_time is None:
-            merged.touch()
+        publish(runs)
         if legacy.is_file():
             print("Using legacy captions for keyword extraction only. Photo results: " + str(runs), flush=True)
 

@@ -35,7 +35,7 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
         self.root = Path(directory.name)
         self.runs = self.root / ".runs" / "photos"
         self.runs.mkdir(parents=True)
-        self.base = self.runs / "merged_posts.jsonl"
+        self.base = self.runs / "clean.jsonl"
         self.base.touch()
         self.out = self.runs / "yc2_keyword_cycle_000004"
         self.out.mkdir()

@@ -18,7 +18,7 @@ from merge_runs import GROUP_ID, ROOT, publish
 from yc2_browser import chromium, load_cookies, new_context, startup_error
 from yc2_filter import post_issue
 from yc2_progress import (PHOTO_RUNS, Progress, accept_post, check_cooldown, group_post_url_parts,
-                          history_post_files, is_rate_error, respect_retry_after, cooldown_until, save_cooldown)
+                          is_rate_error, respect_retry_after, cooldown_until, save_cooldown)
 
 
 class Pause(Exception):
@@ -174,10 +174,7 @@ async def verify(root, args, *, preserve=None):
         db.execute("CREATE TABLE IF NOT EXISTS deferred(id TEXT PRIMARY KEY, reason TEXT, checked REAL)")
         progress = Progress(folder / "posts.jsonl", GROUP_URL)
         # Recover rows saved just before a crash, including other photo runs.
-        if history_post_files(runs):
-            publish(runs, preserve=preserve)
-        elif (runs / "merged_posts.jsonl").exists() and (runs / "merged_posts.jsonl").stat().st_size:
-            raise ValueError("Photo source files missing. Restore the photo runs before merging.")
+        publish(runs, preserve=preserve)
         tasks = batch(root, db, progress.ids, args.retry, args.limit)
         if not tasks:
             print("No eligible posts in this queue. Use --retry for previously deferred IDs.")

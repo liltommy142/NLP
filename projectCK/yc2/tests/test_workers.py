@@ -102,6 +102,8 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.old.read_bytes(), self.snapshot)
         self.assertIn("Final merge", result.stdout)
+        self.assertTrue((self.runs / "clean.jsonl").is_file())
+        self.assertFalse((self.runs / "merged_posts.jsonl").exists())
         self.assertNotEqual((self.root / "url_open").read_text(), (self.root / "search_open").read_text())
         return json.loads((self.runs / "merged_validation.json").read_text())
 

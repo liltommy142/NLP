@@ -21,7 +21,8 @@ from yc2_browser import chromium, load_cookies, new_context
 from yc2_filter import post_issue
 from validate_yc2 import validate
 from search_stats import refresh
-from yc2_progress import (PHOTO_RUNS, Progress, accept_post, facebook_post_id, check_cooldown, cooldown_until,
+from merge_runs import publish
+from yc2_progress import (PHOTO_RUNS, Progress, accept_post, clean_path, facebook_post_id, check_cooldown, cooldown_until,
                           is_rate_error, respect_retry_after)
 
 
@@ -693,7 +694,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", type=int, default=DEFAULT_TARGET)
     parser.add_argument("--keywords", type=Path, default=Path("keyword/keywords.json"))
-    parser.add_argument("--base", type=Path, default=photos / "merged_posts.jsonl")
+    parser.add_argument("--base", type=Path, default=clean_path(photos))
     parser.add_argument("--output", type=Path, default=photos / "yc2_keyword_search")
     parser.add_argument("--cookies", type=Path, default=Path("cookies.json"))
     parser.add_argument("--oldest-year", "--start-year", type=int, default=2012,
@@ -712,10 +713,14 @@ def main():
         parser.error("years must satisfy 2004 <= oldest <= newest <= current year")
     if not args.base.resolve().is_relative_to(photos) or args.output.resolve().parent != photos:
         parser.error("Use a base and run directory under .runs/photos to keep legacy posts separate.")
-    if args.base.resolve() == photos / "merged_posts.jsonl" and not args.base.exists():
+    if args.base.resolve() == clean_path(photos) and not args.base.exists():
         photos.mkdir(parents=True, exist_ok=True)
         args.base.touch()
-    asyncio.run(run(args))
+    try:
+        asyncio.run(run(args))
+    finally:
+        if not args.cycle_worker and args.output.name.startswith("yc2_") and args.output.is_dir():
+            publish(photos)
 
 
 if __name__ == "__main__":
