@@ -10,7 +10,7 @@ import sqlite3
 import time
 from contextlib import closing, nullcontext
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -588,7 +588,9 @@ async def collect_all(args, keywords):
                             append_unique(progress.output, export)
                         detail = state.get("limit_signal", str(error) or type(error).__name__)
                         if state.get("retry_after"):
-                            due = datetime.fromtimestamp(state["retry_after"]).astimezone().isoformat(timespec="seconds")
+                            due = datetime.fromtimestamp(
+                                state["retry_after"], timezone.utc,
+                            ).astimezone().isoformat(timespec="seconds")
                             detail += f" (retry after {due})"
                         log_year(folder, f"{keyword} {year}: saved +{gained} ({progress.total} total), "
                                          f"deferred ({reason}): {detail}")

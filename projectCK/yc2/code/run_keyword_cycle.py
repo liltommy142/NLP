@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from validate_yc2 import validate
@@ -116,7 +116,7 @@ def run_cycle(root, args):
             until = cooldown_until(runs)
             message = "Check Facebook access before resuming."
             if until > time.time():
-                when = datetime.fromtimestamp(until).astimezone().isoformat(timespec="seconds")
+                when = datetime.fromtimestamp(until, timezone.utc).astimezone().isoformat(timespec="seconds")
                 message = f"Check again after {when}."
             raise CyclePaused(f"Facebook rate limit. Round {round_number} saved. {message}")
 
