@@ -627,7 +627,7 @@ def show_comparison(result, preview, boxes):
     total = preview["caption_characters_total"]
     refine_total = preview["refine_characters_total"]
     if refine_total:
-        st.caption(f"Lấy {used}/{refine_total} chữ trong các khung từ caption Facebook "
+        st.caption(f"Ghép được {used}/{refine_total} chữ trong các khung từ caption Facebook "
                    f"({used}/{total} chữ của caption).")
     if preview["caption_clean"]:
         st.markdown("**Caption chuẩn hóa**")
