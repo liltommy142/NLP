@@ -22,7 +22,7 @@ Bien moi truong:
 import asyncio, os, sys
 from pathlib import Path
 from playwright.async_api import async_playwright
-from yc2_progress import save_session_cookies
+from core.yc2_progress import save_session_cookies
 
 OUT       = os.getenv("COOKIES_OUT", "cookies.json")
 HEADLESS  = os.getenv("HEADLESS", "0") == "1"

@@ -8,9 +8,9 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
-from audit_legacy import audit
-from merge_runs import GROUP_ID, publish
-from yc2_progress import PHOTO_RUNS, load_known_ids
+from merge_runs import audit
+from merge_runs import GROUP_ID, publish, migrate, validate_archive
+from core.yc2_progress import PHOTO_RUNS, load_known_ids
 
 
 class CleanArchiveTests(unittest.TestCase):
@@ -20,9 +20,11 @@ class CleanArchiveTests(unittest.TestCase):
         self.root = Path(folder.name)
         self.runs = self.root / PHOTO_RUNS
         self.runs.mkdir(parents=True)
-        self.raw = self.runs.parent / "merged_posts.jsonl"
-        self.previous = self.runs / "merged_posts.jsonl"
-        self.clean = self.runs / "clean.jsonl"
+        (self.runs.parent / "legacy_raw").mkdir()
+        (self.runs.parent / "final_valid").mkdir()
+        self.raw = self.runs.parent / "legacy_raw" / "merged_posts.jsonl"
+        self.previous = self.runs.parent / "photos" / "merged_posts.jsonl"
+        self.clean = self.runs.parent / "final_valid" / "clean.jsonl"
         self.search = self.runs / "yc2_recovery" / "posts.jsonl"
         self.urls = self.runs / "yc2_legacy_verified" / "posts.jsonl"
 
@@ -44,6 +46,7 @@ class CleanArchiveTests(unittest.TestCase):
         self.add(self.urls, 2)
         self.add(self.search, 2, encoded=True)
         self.add(self.search, 4)
+        migrate(self.runs, validate_archive)
         report = publish(self.runs)
         self.assertEqual((report["previous_posts"], report["added_posts"], report["complete_posts"]), (1, 2, 3))
         self.assertEqual((report["already_clean"], report["duplicates_removed"]), (1, 1))
@@ -81,10 +84,11 @@ class CleanArchiveTests(unittest.TestCase):
         self.add(self.clean, 2)
         self.add(self.previous, 1)
         original = self.clean.read_bytes()
-        with self.assertRaisesRegex(ValueError, "Both"):
-            publish(self.runs)
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            migrate(self.runs, validate_archive)
         self.assertEqual(self.clean.read_bytes(), original)
         self.previous.unlink()
+        self.previous.parent.rmdir()
         damaged = original + b'{"post_id":'
         self.clean.write_bytes(damaged)
         self.add(self.search, 8)
@@ -93,12 +97,12 @@ class CleanArchiveTests(unittest.TestCase):
         self.assertEqual(self.clean.read_bytes(), damaged)
 
     def test_uncommitted_id_or_invalid_caption_cannot_replace_archive(self):
-        self.add(self.previous, 1)
-        original = self.previous.read_bytes()
+        self.add(self.clean, 1)
+        original = self.clean.read_bytes()
         with self.assertRaisesRegex(ValueError, "Missing committed"):
             publish(self.runs, preserve={"1", "2"})
         self.add(self.urls, 2, "每日一字")
         with self.assertRaisesRegex(ValueError, "Invalid caption"):
             publish(self.runs)
-        self.assertEqual(self.previous.read_bytes(), original)
-        self.assertFalse(self.clean.exists())
+        self.assertEqual(self.clean.read_bytes(), original)
+        self.assertFalse(self.previous.exists())

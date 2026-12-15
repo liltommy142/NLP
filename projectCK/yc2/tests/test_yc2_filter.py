@@ -8,11 +8,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
-import crawler
-from audit_legacy import audit
+from core import crawler
+from merge_runs import audit
 from test_yc2_resume import Response, post
-from yc2_filter import caption_issue, post_issue
-from yc2_progress import PHOTO_RUNS, Progress
+from core.yc2_filter import caption_issue, post_issue
+from core.yc2_progress import PHOTO_RUNS, Progress
 
 
 PHOTO = {"__typename": "Photo", "id": "1234"}
@@ -49,10 +49,11 @@ class PhotoTests(unittest.IsolatedAsyncioTestCase):
     def test_audit_never_assumes_legacy_photos_or_modifies_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            photos = root / PHOTO_RUNS / "merged_posts.jsonl"
+            photos = root / ".runs" / "final_valid" / "clean.jsonl"
             photos.parent.mkdir(parents=True)
-            old = root / ".runs" / "merged_posts.jsonl"
+            old = root / ".runs" / "legacy_raw" / "merged_posts.jsonl"
             group = "https://www.facebook.com/groups/322453387859386/"
+            old.parent.mkdir()
             history = Progress(old, group)
             for pid, caption in enumerate(("書法練習", "花好月圓", "每日一字", "謝謝"), 1):
                 history.append(str(pid), f"{group}posts/{pid}/", caption, author="A", date="2025/01/02")

@@ -17,11 +17,11 @@ from types import SimpleNamespace
 import crawl_keywords as search
 import recover_legacy as recovery
 import verify_legacy as verify
-from audit_legacy import records
-from merge_runs import ROOT, publish
-from yc2_browser import chromium, load_cookies, new_context, startup_error
-from yc2_filter import caption_issue
-from yc2_progress import (CLEAN_NAME, PHOTO_RUNS, Progress, check_cooldown, complete_metadata, cooldown_until,
+from core.layout import clean_path, ensure_layout, legacy_path
+from merge_runs import ROOT, publish, records
+from core.yc2_browser import chromium, load_cookies, new_context, startup_error
+from core.yc2_filter import caption_issue
+from core.yc2_progress import (PHOTO_RUNS, Progress, check_cooldown, complete_metadata, cooldown_until,
                           facebook_post_id, history_post_files)
 
 
@@ -92,7 +92,7 @@ class Registry:
 def plan_jobs(reg, args):
     runs = reg.folder.parent
     corpus = {}
-    for path in (runs.parent / "merged_posts.jsonl", reg.folder / "base.jsonl"):
+    for path in (legacy_path(runs), reg.folder / "base.jsonl"):
         for row in records(path):
             if not caption_issue(row["caption"]) and complete_metadata(row["author"], row["date"]):
                 corpus[facebook_post_id(row["post_id"])] = row
@@ -287,7 +287,7 @@ def supervise(reg, args, argv, ids):
         if history_post_files(runs):
             report = publish(runs, preserve={pid for pid, in reg.db.execute("SELECT pid FROM accepted")})
             total = report["complete_posts"]
-            reg.log(f"Final merge: {total:,} complete posts | session +{total - len(ids):,} | {runs / CLEAN_NAME}")
+            reg.log(f"Final merge: {total:,} complete posts | session +{total - len(ids):,} | {clean_path(runs)}")
         if (reg.folder / "stop").exists():
             reg.log("PAUSED | " + (reg.folder / "stop").read_text(encoding="utf-8"))
     return int(any(child.returncode for child in children.values()))
@@ -295,7 +295,7 @@ def supervise(reg, args, argv, ids):
 
 def launch(args, argv):
     runs = ROOT / PHOTO_RUNS
-    runs.mkdir(parents=True, exist_ok=True)
+    ensure_layout(runs)
     with closing(sqlite3.connect(runs / "keyword_cycle.sqlite3", timeout=0)) as lock:
         lock.execute("BEGIN IMMEDIATE")
         recovery.prepare_archive(runs)
@@ -305,14 +305,14 @@ def launch(args, argv):
             return 0
         check_cooldown(runs)
         load_cookies(ROOT / "cookies.json")
-        if not (runs.parent / "merged_posts.jsonl").is_file():
-            raise ValueError("Missing legacy .runs/merged_posts.jsonl")
+        if not legacy_path(runs).is_file():
+            raise ValueError("Missing legacy .runs/legacy_raw/merged_posts.jsonl")
         with TemporaryDirectory(dir=runs, prefix="workers_") as tmp, \
              closing(sqlite3.connect(Path(tmp) / "owner.sqlite3")) as owner, \
              closing(Registry(Path(tmp), MERGE, args.target)) as reg:
             owner.execute("BEGIN IMMEDIATE")
             reg.seed(ids)
-            shutil.copyfile(runs / CLEAN_NAME, reg.folder / "base.jsonl")
+            shutil.copyfile(clean_path(runs), reg.folder / "base.jsonl")
             return supervise(reg, args, argv, ids)
 
 

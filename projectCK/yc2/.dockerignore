@@ -2,8 +2,7 @@
 !requirements.txt
 !code/
 code/**
-!code/crawler.py
 !code/login.py
-!code/yc2_progress.py
-!code/yc2_filter.py
-!code/yc2_browser.py
+!code/core/
+code/core/**
+!code/core/*.py

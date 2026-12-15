@@ -11,13 +11,13 @@ from urllib.parse import urlsplit
 
 from playwright.async_api import Error as BrowserError, async_playwright
 
-from audit_legacy import classified
+from core.layout import ensure_layout
 from crawl_keywords import GROUP_URL, LOCAL_COOLDOWN, stories
-from crawler import check_login_failed, yc2_caption, yc2_post_id
-from merge_runs import GROUP_ID, ROOT, publish
-from yc2_browser import chromium, load_cookies, new_context, startup_error
-from yc2_filter import post_issue
-from yc2_progress import (PHOTO_RUNS, Progress, accept_post, check_cooldown, group_post_url_parts,
+from core.crawler import check_login_failed, yc2_caption, yc2_post_id
+from merge_runs import GROUP_ID, ROOT, classified, publish
+from core.yc2_browser import chromium, load_cookies, new_context, startup_error
+from core.yc2_filter import post_issue
+from core.yc2_progress import (PHOTO_RUNS, Progress, accept_post, check_cooldown, group_post_url_parts,
                           is_rate_error, respect_retry_after, cooldown_until, save_cooldown)
 
 
@@ -166,6 +166,7 @@ async def process(tasks, db, progress, context, runs, *, shared=None):
 
 async def verify(root, args, *, preserve=None):
     runs = root / PHOTO_RUNS
+    ensure_layout(runs)
     folder = runs / "yc2_legacy_verified"
     folder.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(runs / "keyword_cycle.sqlite3", timeout=0)) as lock, \

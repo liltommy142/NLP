@@ -14,23 +14,11 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
 
-# Five-field legacy rows have no proof of a photo. Keep data and cursors separate.
-PHOTO_RUNS = Path(".runs") / "photos"
-CLEAN_NAME = "clean.jsonl"
-
-
-def clean_path(runs):
-    """Read the pre-upgrade photo archive until the first locked publish."""
-    clean = runs / CLEAN_NAME
-    previous = runs / "merged_posts.jsonl"
-    return previous if not clean.exists() and previous.is_file() else clean
+from core.layout import CRAWL, PHOTO_RUNS, clean_path
 
 
 def shared_limits(folder):
-    """Both generations of the crawler use the original .runs rate-limit file."""
-    if folder.name == "photos" and folder.parent.name == ".runs":
-        return folder.parent
-    return folder
+    return folder / CRAWL if folder.name == ".runs" else folder
 
 
 def group_post_url_parts(url):
@@ -257,8 +245,9 @@ def cooldown_until(folder):
 
 
 def save_cooldown(folder, until):
+    folder = shared_limits(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    path = shared_limits(folder) / "facebook_retry_after.txt"
+    path = folder / "facebook_retry_after.txt"
     if cooldown_until(folder) < until:
         with NamedTemporaryFile("w", dir=folder, delete=False) as out:
             out.write(str(until))

@@ -13,11 +13,11 @@ from types import SimpleNamespace
 
 import crawl_keywords as search
 import verify_legacy
-from audit_legacy import classified, records
-from merge_runs import ROOT, publish
-from yc2_browser import check_browser, new_context, startup_error
-from yc2_filter import caption_issue
-from yc2_progress import (PHOTO_RUNS, check_cooldown, clean_path, complete_metadata, cooldown_until,
+from core.layout import ensure_layout
+from merge_runs import ROOT, classified, publish, records
+from core.yc2_browser import check_browser, new_context, startup_error
+from core.yc2_filter import caption_issue
+from core.yc2_progress import (PHOTO_RUNS, check_cooldown, clean_path, complete_metadata, cooldown_until,
                           facebook_post_id, history_post_files, save_cooldown)
 
 sys.path.insert(0, str(ROOT / "keyword"))
@@ -255,7 +255,7 @@ async def recover(root, args):
         await recover_searches(root, args)
         return
     runs = root / PHOTO_RUNS
-    runs.mkdir(parents=True, exist_ok=True)
+    ensure_layout(runs)
     with closing(sqlite3.connect(runs / "keyword_cycle.sqlite3", timeout=0)) as lock:
         lock.execute("BEGIN IMMEDIATE")
         limit = await recover_searches(root, args)
@@ -265,7 +265,7 @@ async def recover(root, args):
         await verify_legacy.verify(root, SimpleNamespace(limit=limit, show=args.show, retry=False),
                                    preserve=photo_ids(runs))
         remaining = sum(status == "pending_photo_check" for _, _, status in classified(root))
-        print(f"Still pending (including deferred IDs): {remaining:,}. See code/audit_legacy.py.")
+        print(f"Still pending (including deferred IDs): {remaining:,}. See code/merge_runs.py --audit.")
 
 
 def main():

@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 
 import crawl_keywords
 import run_keyword_cycle
-from yc2_progress import Progress, save_session_cookies
+from core.yc2_progress import Progress, save_session_cookies
 
 
 def mark_batch_merged(command):
@@ -92,9 +92,10 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "keyword").mkdir()
-            runs = root / ".runs" / "photos"
+            runs = root / ".runs" / "new_crawl"
             runs.mkdir(parents=True)
-            (runs / "merged_posts.jsonl").touch()
+            (runs.parent / "final_valid").mkdir()
+            (runs.parent / "final_valid" / "clean.jsonl").touch()
             year = datetime.now().year
             state = {"round": 1, "stage": "extract", "completed_ranges": {"term": [[2020, year]]}}
             (runs / "keyword_cycle.json").write_text(json.dumps(state))
@@ -118,10 +119,11 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "keyword").mkdir()
-            runs = root / ".runs" / "photos"
+            runs = root / ".runs" / "new_crawl"
             output = runs / "yc2_keyword_cycle_000001"
             output.mkdir(parents=True)
-            (runs / "merged_posts.jsonl").touch()
+            (runs.parent / "final_valid").mkdir()
+            (runs.parent / "final_valid" / "clean.jsonl").touch()
             state = {"round": 1, "stage": "crawl", "period": [2012, datetime.now().year]}
             (runs / "keyword_cycle.json").write_text(json.dumps(state))
             saved = {"keywords": [{"keyword": f"term-{number}"} for number in range(100)]}
@@ -161,10 +163,11 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
     def test_interrupted_cycle_merges_saved_posts_and_retains_crawl_step(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            runs = root / ".runs" / "photos"
+            runs = root / ".runs" / "new_crawl"
             output = runs / "yc2_keyword_cycle_000003"
             output.mkdir(parents=True)
-            (runs / "merged_posts.jsonl").touch()
+            (runs.parent / "final_valid").mkdir()
+            (runs.parent / "final_valid" / "clean.jsonl").touch()
             checkpoint = runs / "keyword_cycle.json"
             original = {"round": 3, "stage": "crawl", "period": [2012, 2026], "completed_ranges": {}}
             checkpoint.write_text(json.dumps(original), encoding="utf-8")

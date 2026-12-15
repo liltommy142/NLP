@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
-from yc2_progress import facebook_post_id
+from core.yc2_progress import facebook_post_id
 
 
 HAN_TEXT = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\U00020000-\U000323af]+")

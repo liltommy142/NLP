@@ -11,9 +11,9 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-from merge_runs import publish
-from validate_yc2 import validate
-from yc2_progress import CLEAN_NAME, PHOTO_RUNS, shared_limits, cooldown_until
+from core.layout import clean_path, ensure_layout, legacy_path
+from merge_runs import publish, validate
+from core.yc2_progress import PHOTO_RUNS, shared_limits, cooldown_until
 from crawl_keywords import (DEFAULT_TARGET, GROUP_ID, TARGET_EXIT, DEFERRED_EXIT, RATE_LIMIT_EXIT,
                             LOCAL_COOLDOWN, MAX_CONCURRENT_KEYWORDS, add_concurrency_option,
                             keyword_folder, load_year_checkpoint, pending_years, save_json)
@@ -64,10 +64,10 @@ def cycle(root, args):
 
 def run_cycle(root, args):
     runs = root / PHOTO_RUNS
-    runs.mkdir(parents=True, exist_ok=True)
-    legacy = runs.parent / "merged_posts.jsonl"
+    ensure_layout(runs)
+    legacy = legacy_path(runs)
     state_path = runs / "keyword_cycle.json"
-    merged = runs / CLEAN_NAME
+    merged = clean_path(runs)
     keywords = runs / "keyword_candidates.json"
     target = getattr(args, "target", DEFAULT_TARGET)
 

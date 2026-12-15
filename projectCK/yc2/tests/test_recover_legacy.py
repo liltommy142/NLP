@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 import recover_legacy as r
-from yc2_progress import Progress
+from core.yc2_progress import Progress
 
 k = r.search
 
@@ -39,8 +39,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.root = Path(directory.name)
         self.runs = self.root / r.PHOTO_RUNS
         self.output = self.runs / "yc2_recovery"
-        self.base = self.runs / "clean.jsonl"
-        self.old = self.runs.parent / "merged_posts.jsonl"
+        self.base = self.runs.parent / "final_valid" / "clean.jsonl"
+        self.old = self.runs.parent / "legacy_raw" / "merged_posts.jsonl"
         self.source = self.runs / "yc2_old" / "posts.jsonl"
         add(self.source, "1")
         r.publish(self.runs)

@@ -15,10 +15,13 @@ projectCK/
 │   ├── input/      JSONL và ảnh gốc, tạo trên máy khi cần
 │   └── output/     JSONL đã xử lý, tạo khi chạy
 └── yc2/
-    ├── code/                Lệnh chạy Python, crawler, đăng nhập và kiểm định
+    ├── code/                Lệnh chạy Python và thư viện dùng chung trong core/
     ├── tests/               Kiểm thử checkpoint và lọc trùng
-    ├── .runs/               Lượt chạy, kết quả và checkpoint cục bộ
-    └── output/              File chuẩn bị nộp
+    ├── keyword/             Trích xuất và xếp hạng từ khóa
+    └── .runs/
+        ├── legacy_raw/      Kho thô cần xác minh
+        ├── new_crawl/       Phiên cào và checkpoint
+        └── final_valid/     clean.jsonl và báo cáo kiểm định
 ```
 
 ## Tài liệu của giảng viên

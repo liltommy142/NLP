@@ -1,20 +1,114 @@
-"""Validate and merge the saved YC2 runs without starting the crawler."""
+"""Offline YC2 commands for migration, validation, legacy audit and publication."""
 
 import argparse
 import json
 import os
 import sqlite3
+from collections import Counter
 from contextlib import closing
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from validate_yc2 import validate, validate_lines
-from yc2_filter import caption_issue
-from yc2_progress import CLEAN_NAME, PHOTO_RUNS, clean_path, committed_lines, facebook_post_id, history_post_files
+from core.layout import (PHOTO_RUNS, check_layout, clean_path, ensure_layout, legacy_path, migrate,
+                         migration_plan, report_path)
+from core.yc2_filter import caption_issue
+from core.yc2_progress import (committed_lines, complete_metadata, facebook_post_id, group_post_url_parts,
+                               history_post_files, valid_date)
 
 
 ROOT = Path(__file__).resolve().parents[1]
 GROUP_ID = "322453387859386"
+
+
+FIELDS = {"post_id", "url", "caption", "date", "author"}
+
+
+def validate(path, group_id):
+    with path.open(encoding="utf-8-sig") as source:
+        return validate_lines(source, group_id)
+
+
+def validate_lines(lines, group_id):
+    counts = dict.fromkeys(("rows", "unique_posts", "complete_posts", "missing_author", "missing_date"), 0)
+    errors = Counter()
+    examples = []
+    ids = set()
+    for number, line in enumerate(lines, 1):
+        counts["rows"] += 1
+        try:
+            row = json.loads(line)
+        except ValueError:
+            row = None
+        issues = []
+        if not isinstance(row, dict) or row.keys() != FIELDS:
+            issues.append("invalid_fields_or_json")
+        else:
+            pid = facebook_post_id(row["post_id"])
+            if pid is None or group_post_url_parts(row["url"]) != (group_id, pid):
+                issues.append("invalid_identity")
+            elif pid in ids:
+                issues.append("duplicate_post")
+            else:
+                ids.add(pid)
+
+            if not isinstance(row["caption"], str) or not row["caption"].strip():
+                issues.append("empty_or_invalid_caption")
+            if row["date"] is None:
+                counts["missing_date"] += 1
+            elif not valid_date(row["date"]):
+                issues.append("invalid_date")
+            if row["author"] is None:
+                counts["missing_author"] += 1
+            elif not isinstance(row["author"], str) or not row["author"].strip():
+                issues.append("invalid_author")
+            if not issues and row["date"] is not None and row["author"] is not None:
+                counts["complete_posts"] += 1
+        errors.update(issues)
+        if issues and len(examples) < 20:
+            examples.append({"line": number, "errors": issues})
+
+    counts["unique_posts"] = len(ids)
+    return {**counts, "errors": dict(errors), "examples": examples}
+
+
+def records(path):
+    report = validate(path, GROUP_ID)
+    if report["errors"]:
+        raise ValueError(f"Invalid merged data in {path}: {report['errors']}")
+    with path.open(encoding="utf-8-sig") as source:
+        for line in source:
+            yield json.loads(line)
+
+
+def classified(root, *, photos=None):
+    runs = root / PHOTO_RUNS
+    check_layout(runs)
+    photos = photos or clean_path(runs)
+    old = legacy_path(runs)
+    verified = set()
+    if photos.is_file():
+        verified = {facebook_post_id(row["post_id"]) for row in records(photos)
+                    if complete_metadata(row["author"], row["date"]) and not caption_issue(row["caption"])}
+    for row in records(old):
+        pid = facebook_post_id(row["post_id"])
+        if pid in verified:
+            status = "seen_with_photo"
+        elif issue := caption_issue(row["caption"]):
+            status = issue
+        elif not complete_metadata(row["author"], row["date"]):
+            status = "incomplete_metadata"
+        else:
+            status = "pending_photo_check"
+        yield pid, row, status
+
+
+def audit(root):
+    counts = Counter(legacy_posts=0, seen_with_photo=0, too_few_han=0, blacklist=0,
+                     incomplete_metadata=0, pending_photo_check=0)
+    for _, _, status in classified(root):
+        counts["legacy_posts"] += 1
+        counts[status] += 1
+    return counts
 
 
 def merge_history(sources, output, *, preserve=None, cumulative=False):
@@ -92,43 +186,76 @@ def write_archive(output, rows):
 
 
 def publish(runs, *, preserve=None):
-    cumulative = runs.parts[-2:] == PHOTO_RUNS.parts
-    validation = runs / "merged_validation.json"
+    ensure_layout(runs)
+    output = clean_path(runs)
+    validation = report_path(runs)
     with closing(sqlite3.connect(runs / "merge_writer.sqlite3", timeout=0)) as lock:
         lock.execute("BEGIN IMMEDIATE")
         sources = sorted(history_post_files(runs))
-        output = runs / "merged_posts.jsonl"
-        if cumulative:
-            clean = runs / CLEAN_NAME
-            if output.exists() and clean.exists():
-                raise ValueError(f"Both {output} and {clean} exist. Resolve the two archives before merging.")
-            output = clean_path(runs)
-        elif not sources:
-            raise ValueError(f"No YC2 JSONL files found in {runs}")
-        report = merge_history(sources, output, preserve=preserve, cumulative=cumulative)
-        # Upgrade the validated photo-only file once, inside the writer lock.
-        # The raw sibling .runs/merged_posts.jsonl is never a clean source.
-        if cumulative and output.name != CLEAN_NAME:
-            output.rename(runs / CLEAN_NAME)
+        report = merge_history(sources, output, preserve=preserve, cumulative=True)
         temporary = validation.with_suffix(".tmp")
         temporary.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         temporary.replace(validation)
         return report
 
 
+def validate_archive(path, is_clean):
+    if is_clean:
+        # A clean file must also satisfy the caption and complete metadata rules.
+        merge_history([], path, cumulative=True)
+    elif validate(path, GROUP_ID)["errors"]:
+        raise ValueError(f"Invalid legacy data. Check {path} before moving files.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runs", type=Path, default=ROOT / PHOTO_RUNS, help="directory containing saved YC2 runs")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--plan", action="store_true", help="preview migration without writing")
+    action.add_argument("--migrate", action="store_true", help="move the old layout and merge saved results")
+    action.add_argument("--audit", action="store_true", help="compare legacy IDs against clean.jsonl")
+    action.add_argument("--validate", type=Path, metavar="FILE", help="check one JSONL file")
+    parser.add_argument("--group-id", default=GROUP_ID)
+    parser.add_argument("--expected", type=int)
+    parser.add_argument("--report", type=Path)
+    parser.add_argument("--runs", type=Path, default=ROOT / PHOTO_RUNS, help="YC2 .runs/new_crawl directory")
     args = parser.parse_args()
-    runs = args.runs.resolve()
+    runs = args.runs.absolute()
+    if not runs.match(str(PHOTO_RUNS)):
+        parser.error("Use .runs/new_crawl for --runs")
+    if (args.report or args.expected is not None or args.group_id != GROUP_ID) and not args.validate:
+        parser.error("--report, --group-id and --expected require --validate FILE")
     try:
+        if args.validate:
+            report = validate(args.validate, args.group_id)
+            if args.expected is not None:
+                report.update(expected=args.expected,
+                              target_reached=report["complete_posts"] == args.expected and not report["errors"])
+            payload = json.dumps(report, indent=2)
+            print(payload)
+            if args.report:
+                if args.report.resolve() == args.validate.resolve() or args.report.suffix.lower() == ".jsonl":
+                    parser.error("Choose a separate JSON report path")
+                args.report.write_text(payload + "\n", encoding="utf-8")
+            return int(not report["rows"] or bool(report["errors"]) or not report.get("target_reached", True))
+        if args.plan:
+            moves = migration_plan(runs)
+            for source, target in moves:
+                print(f"{source.relative_to(runs.parent)} -> {target.relative_to(runs.parent)}")
+            print(f"Planned moves: {len(moves)}. No changes made.")
+            return 0
+        if args.audit:
+            print(json.dumps(audit(runs.parent.parent), indent=2))
+            return 0
+        if args.migrate:
+            count = migrate(runs, validate_archive)
+            print(f"Moved {count} entries. Raw data: {legacy_path(runs)}")
         report = publish(runs)
     except (OSError, ValueError, sqlite3.Error) as error:
         parser.exit(1, f"{error}\n")
     print(json.dumps(report, indent=2))
-    output = clean_path(runs) if runs.parts[-2:] == PHOTO_RUNS.parts else runs / "merged_posts.jsonl"
-    print(f"Merged data: {output}\nValidation: {runs / 'merged_validation.json'}")
+    print(f"Merged data: {clean_path(runs)}\nValidation: {report_path(runs)}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

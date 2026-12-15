@@ -16,13 +16,13 @@ from urllib.parse import urlencode
 
 from playwright.async_api import Error as BrowserError, TimeoutError as BrowserTimeoutError, async_playwright
 
-from crawler import check_login_failed, extract_yc2_metadata, nested_object, request_variables, yc2_post_id, yc2_caption
-from yc2_browser import chromium, load_cookies, new_context
-from yc2_filter import post_issue
-from validate_yc2 import validate
-from search_stats import refresh
-from merge_runs import publish
-from yc2_progress import (PHOTO_RUNS, Progress, accept_post, clean_path, facebook_post_id, check_cooldown, cooldown_until,
+from core.crawler import check_login_failed, extract_yc2_metadata, nested_object, request_variables, yc2_post_id, yc2_caption
+from core.layout import CRAWL, ensure_layout
+from core.yc2_browser import chromium, load_cookies, new_context
+from core.yc2_filter import post_issue
+from core.search_stats import refresh
+from merge_runs import publish, validate
+from core.yc2_progress import (PHOTO_RUNS, Progress, accept_post, clean_path, facebook_post_id, check_cooldown, cooldown_until,
                           is_rate_error, respect_retry_after)
 
 
@@ -395,7 +395,7 @@ async def run(args):
             try:
                 refresh(args.output)
             except (OSError, sqlite3.Error, ValueError) as error:
-                print(f"Could not update keyword_stats.csv: {error}. Rebuild with code/search_stats.py.", flush=True)
+                print(f"Could not update keyword_stats.csv: {error}. Rebuild with code/core/search_stats.py.", flush=True)
 
 
 async def collect_all(args, keywords):
@@ -482,7 +482,7 @@ async def collect_all(args, keywords):
     concurrency = min(len(pending_keywords), args.concurrency)
     print(f"Loaded {len(seen):,} known posts; {len(pending_keywords)} unfinished of {len(keywords)} keywords; "
           f"concurrent search limit: {concurrency}.", flush=True)
-    cooldown = args.output.parent if args.output.parent.name in (".runs", "photos") else args.output
+    cooldown = args.output.parent if args.output.parent.name in (".runs", CRAWL) else args.output
     if getattr(args, "cycle_worker", False) and cooldown_until(cooldown) > time.time():
         raise SystemExit(RATE_LIMIT_EXIT)
     check_cooldown(cooldown)
@@ -690,7 +690,7 @@ async def collect_all(args, keywords):
 
 
 def main():
-    photos = (Path(__file__).resolve().parents[1] / PHOTO_RUNS).resolve()
+    photos = Path(__file__).resolve().parents[1] / PHOTO_RUNS
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", type=int, default=DEFAULT_TARGET)
     parser.add_argument("--keywords", type=Path, default=Path("keyword/keywords.json"))
@@ -711,8 +711,10 @@ def main():
         parser.error("--target must be between 1 and 200000")
     if not 2004 <= args.oldest_year <= args.newest_year <= datetime.now().year:
         parser.error("years must satisfy 2004 <= oldest <= newest <= current year")
-    if not args.base.resolve().is_relative_to(photos) or args.output.resolve().parent != photos:
-        parser.error("Use a base and run directory under .runs/photos to keep legacy posts separate.")
+    ensure_layout(photos)
+    if ((args.base.resolve() != clean_path(photos) and not args.base.resolve().is_relative_to(photos))
+            or args.output.resolve().parent != photos):
+        parser.error("Use final_valid/clean.jsonl or a filtered base and a run directory under .runs/new_crawl.")
     if args.base.resolve() == clean_path(photos) and not args.base.exists():
         photos.mkdir(parents=True, exist_ok=True)
         args.base.touch()

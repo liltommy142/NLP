@@ -30,9 +30,10 @@ from pathlib import Path
 import aiohttp
 from playwright.async_api import async_playwright
 from dotenv import load_dotenv
-from yc2_browser import StartupError, add_cookies, load_cookies
-from yc2_filter import HAN, post_issue, caption_issue
-from yc2_progress import (Progress, complete_metadata, facebook_post_id, group_post_url_parts,
+from core.layout import CRAWL
+from core.yc2_browser import StartupError, add_cookies, load_cookies
+from core.yc2_filter import HAN, post_issue, caption_issue
+from core.yc2_progress import (Progress, complete_metadata, facebook_post_id, group_post_url_parts,
                           load_known_ids, save_session_cookies, is_rate_error, respect_retry_after, check_cooldown)
 # from ocr_api.clc_ocr import clc_ocr, clc_ocr_compare
 # from util.utils import update_data
@@ -581,7 +582,7 @@ def feed_page_info(payload):
 
 
 def cooldown_folder():
-    return OUTPUT_DIR.parent if OUTPUT_DIR.parent.name in (".runs", "photos") else OUTPUT_DIR
+    return OUTPUT_DIR.parent if OUTPUT_DIR.parent.name in (".runs", CRAWL) else OUTPUT_DIR
 
 
 def stop_for_limit(state, response):

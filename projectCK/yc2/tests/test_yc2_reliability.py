@@ -17,15 +17,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "code"), str(ROOT / "keyword")]
 
 import crawl_keywords as k
-import crawler
+from core import crawler
 import extract_keywords
 import merge_runs
 import run_basic
 import run_keyword_cycle as cycle
-import search_stats
+from core import search_stats
 import test_yc2_safety
 from test_yc2_resume import Response, post
-from yc2_progress import Progress, check_cooldown, respect_retry_after, save_cooldown
+from core.yc2_progress import Progress, check_cooldown, respect_retry_after, save_cooldown
 
 
 class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
@@ -33,9 +33,11 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        self.runs = self.root / ".runs" / "photos"
+        self.runs = self.root / ".runs" / "new_crawl"
         self.runs.mkdir(parents=True)
-        self.base = self.runs / "clean.jsonl"
+        (self.runs.parent / "legacy_raw").mkdir()
+        (self.runs.parent / "final_valid").mkdir()
+        self.base = self.runs.parent / "final_valid" / "clean.jsonl"
         self.base.touch()
         self.out = self.runs / "yc2_keyword_cycle_000004"
         self.out.mkdir()
@@ -113,12 +115,12 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(progress.load_cursor())
 
     def test_cooldown_survives_restart(self):
-        with patch("yc2_progress.time.time", return_value=1000):
+        with patch("core.yc2_progress.time.time", return_value=1000):
             respect_retry_after(self.runs, NS(headers={"retry-after": "60"}))
             respect_retry_after(self.runs, NS(headers={"retry-after": "5"}))
             with self.assertRaisesRegex(SystemExit, "61s"):
                 check_cooldown(self.runs)
-        with patch("yc2_progress.time.time", return_value=1061):
+        with patch("core.yc2_progress.time.time", return_value=1061):
             check_cooldown(self.runs)
 
     def page(self, status):
@@ -435,9 +437,9 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.progress.counts["too_few_han"], 1)
 
     def test_legacy_captions_are_only_seeds_and_leave_old_cycle_intact(self):
-        old = self.runs.parent / "merged_posts.jsonl"
+        old = self.runs.parent / "legacy_raw" / "merged_posts.jsonl"
         self.add(Progress(old, k.GROUP_URL), "1")
-        old_state = self.runs.parent / "keyword_cycle.json"
+        old_state = self.runs.parent / "legacy_raw" / "keyword_cycle.json"
         old_state.write_text('{"round": 4, "stage": "crawl"}')
         self.base.unlink()
         self.args.target = 1

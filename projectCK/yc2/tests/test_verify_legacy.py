@@ -11,8 +11,8 @@ from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 import verify_legacy as v
-from audit_legacy import audit
-from yc2_progress import cooldown_until
+from merge_runs import audit
+from core.yc2_progress import cooldown_until
 
 
 def story(pid="1", caption="書法練習"):
@@ -27,7 +27,9 @@ class LegacyTests(unittest.IsolatedAsyncioTestCase):
         self.root = Path(folder.name)
         self.runs = self.root / v.PHOTO_RUNS
         self.runs.mkdir(parents=True)
-        self.old = self.runs.parent / "merged_posts.jsonl"
+        (self.runs.parent / "legacy_raw").mkdir()
+        (self.runs.parent / "final_valid").mkdir()
+        self.old = self.runs.parent / "legacy_raw" / "merged_posts.jsonl"
         history = v.Progress(self.old, v.GROUP_URL)
         for pid, caption in enumerate(["書法練習", "花好月圓", "每日一字", "一", "山高水長"], 1):
             history.append(str(pid), f"{v.GROUP_URL}posts/{pid}/", caption, author="A", date="2025/01/01")

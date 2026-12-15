@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
-import yc2_browser as b
+from core import yc2_browser as b
 
 
 class BrowserTests(unittest.IsolatedAsyncioTestCase):

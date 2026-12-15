@@ -86,7 +86,9 @@ class WorkerTests(unittest.TestCase):
         self.root = Path(tmp.name)
         self.runs = self.root / w.PHOTO_RUNS
         self.runs.mkdir(parents=True)
-        self.old = self.runs.parent / "merged_posts.jsonl"
+        (self.runs.parent / "legacy_raw").mkdir()
+        (self.runs.parent / "final_valid").mkdir()
+        self.old = self.runs.parent / "legacy_raw" / "merged_posts.jsonl"
         w.Progress(self.old, w.search.GROUP_URL).append(
             "1", w.search.GROUP_URL + "posts/1/", "書法練習", author="A", date="2025/01/03")
         self.snapshot = self.old.read_bytes()
@@ -102,10 +104,10 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.old.read_bytes(), self.snapshot)
         self.assertIn("Final merge", result.stdout)
-        self.assertTrue((self.runs / "clean.jsonl").is_file())
+        self.assertTrue((self.runs.parent / "final_valid" / "clean.jsonl").is_file())
         self.assertFalse((self.runs / "merged_posts.jsonl").exists())
         self.assertNotEqual((self.root / "url_open").read_text(), (self.root / "search_open").read_text())
-        return json.loads((self.runs / "merged_validation.json").read_text())
+        return json.loads((self.runs.parent / "final_valid" / "merged_validation.json").read_text())
 
     def test_independent_batches(self):
         report = self.pilot()

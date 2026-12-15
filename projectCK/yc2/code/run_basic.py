@@ -10,9 +10,9 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from merge_runs import GROUP_ID, publish
-from validate_yc2 import validate
-from yc2_progress import PHOTO_RUNS, Progress
+from core.layout import ensure_layout
+from merge_runs import GROUP_ID, publish, validate
+from core.yc2_progress import PHOTO_RUNS, Progress
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,11 +35,15 @@ def main():
     if args.overnight and args.include_history:
         parser.error("--include-history is for a basic crawl with a target")
     target = 0 if args.overnight else (args.target or DEFAULT_TARGET_POSTS)
+    try:
+        ensure_layout(ROOT / PHOTO_RUNS)
+    except ValueError as error:
+        parser.error(str(error))
     run = args.run_directory
     if run is not None and not run.is_dir():
         parser.error(f"run directory does not exist: {run}")
     if run is not None and run.resolve().parent != (ROOT / PHOTO_RUNS).resolve():
-        parser.error("Use a run from .runs/photos or omit the run directory to start a new photo crawl.")
+        parser.error("Use a run from .runs/new_crawl or omit the run directory to start a new photo crawl.")
     cookies = ROOT / "cookies.json"
     if not cookies.is_file():
         parser.error("missing cookies.json; run code/login.py first")
@@ -83,7 +87,7 @@ def main():
     exit_code = 0
     try:
         if run_crawler:
-            result = subprocess.run([sys.executable, "-X", "utf8", "-u", str(ROOT / "code" / "crawler.py")], env=env)
+            result = subprocess.run([sys.executable, "-X", "utf8", "-u", "-m", "core.crawler"], cwd=ROOT / "code", env=env)
             exit_code = result.returncode
     except KeyboardInterrupt:
         print("Stopped. Resume with the same run directory.", flush=True)

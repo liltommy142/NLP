@@ -7,7 +7,8 @@ WORKDIR /app
 COPY requirements.txt .
 RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.txt
 
-COPY code/crawler.py code/login.py code/yc2_progress.py code/yc2_filter.py code/yc2_browser.py ./
+COPY code/login.py ./
+COPY code/core/*.py ./core/
 
 # Trang thai + ket qua ghi ra /data (mount volume de song sot qua cac lan restart)
 ENV OUTPUT_DIR=/data/photos \
@@ -20,4 +21,4 @@ ENV OUTPUT_DIR=/data/photos \
     PYTHONPATH=/app${PYTHONPATH:+:${PYTHONPATH}}
 
 USER pwuser
-CMD ["python", "-u", "crawler.py"]
+CMD ["python", "-u", "-m", "core.crawler"]

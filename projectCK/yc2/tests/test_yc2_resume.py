@@ -11,9 +11,9 @@ from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 
-import crawler
-from yc2_progress import Progress
-from validate_yc2 import validate
+from core import crawler
+from core.yc2_progress import Progress
+from merge_runs import validate
 
 
 def post(number):
