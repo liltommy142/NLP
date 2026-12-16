@@ -1,0 +1,9 @@
+[groups.A]
+id = "322453387859386"
+target = 200000
+keywords = ["書法", "作品", "楷書", "行書", "隸書"]
+
+[groups.B]
+id = "1419233735117325"
+# Add a target here only when the second group's quota is known.
+keywords = ["書法", "作品", "楷書", "行書", "隸書"]
