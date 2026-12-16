@@ -69,7 +69,7 @@ class FeedCollector:
         request = response.request
         host = (urlsplit(response.url).hostname or "").lower()
         if ((host == "facebook.com" or host.endswith(".facebook.com")) and "graphql" in response.url
-                and request.method == "POST" and FEED_QUERY in (request.post_data or "")):
+                and request.method == "POST" and FEED_QUERY in ((request.post_data_buffer or b"").decode("utf-8", errors="replace"))):
             self.responses.put_nowait(response)
 
     async def route(self, route: Route) -> None:
@@ -77,7 +77,7 @@ class FeedCollector:
         if request.resource_type in {"image", "media", "font"}:
             await route.abort()
             return
-        body = request.post_data or ""
+        body = (request.post_data_buffer or b"").decode("utf-8", errors="replace")
         if (self.cursor and not self.injected and "graphql" in request.url and request.method == "POST"
                 and FEED_QUERY in body):
             try:
@@ -107,7 +107,7 @@ class FeedCollector:
             response = self.responses.get_nowait()
             self.policy.inspect_response(response.status, response.headers)
             try:
-                body = response.request.post_data or ""
+                body = (response.request.post_data_buffer or b"").decode("utf-8", errors="replace")
                 variables = request_variables(body)
                 group = request_group(variables)
                 if group and group != self.config.group_id:
@@ -120,6 +120,15 @@ class FeedCollector:
                 for payload in payloads:
                     self.policy.inspect_payload(payload)
                 page = parse_feed_payloads(payloads, self.config.group_id, scoped=group == self.config.group_id)
+                self.logger.info("GraphQL diagnostics", extra={"fields": {
+                    "http_status": response.status,
+                    "response_length": len(text),
+                    "payload_count": len(payloads),
+                    "decode_damaged": damaged,
+                    "page_complete": page.complete,
+                    "payload_keys": [list(x.keys()) for x in payloads[:5]],
+                    "has_graphql_errors": any(bool(x.get("errors")) for x in payloads),
+                }})
                 if damaged or not page.complete:
                     self.store.event("warning", "damaged_page", "Page boundary was not committed")
                     continue
