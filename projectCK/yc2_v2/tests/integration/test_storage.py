@@ -56,7 +56,7 @@ class StorageTests(unittest.TestCase):
         self.store.finish_session(plan.session_id, SessionState.COMPLETED, "target reached")
         self.assertEqual(validate_store(self.store)["complete_posts"], 2)
         destination = export_store(self.store, self.root / "exports")
-        lines = (destination / "clean.jsonl").read_text().splitlines()
+        lines = (destination / "clean.jsonl").read_text(encoding="utf-8").splitlines()
         self.assertEqual([json.loads(line)["post_id"] for line in lines], ["1", "2"])
 
     def test_only_one_writer_lock_is_allowed(self):
