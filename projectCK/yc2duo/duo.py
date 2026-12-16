@@ -54,7 +54,9 @@ def writer():
 
 def cookies():
     # Read only the shared Playwright/Cookie-Editor importer. No V1 crawler state.
-    path = Path(os.environ.get("YC2_COOKIES_FILE", V1 / "cookies.json")).resolve()
+    override = os.environ.get("YC2_COOKIES_FILE")
+    local = ROOT / "cookies.json"
+    path = (Path(override) if override else local if local.is_file() else V1 / "cookies.json").resolve()
     print(f"Session file: {path}", flush=True)
     sys.path.insert(0, str(V1 / "code"))
     try:

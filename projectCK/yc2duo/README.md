@@ -11,7 +11,7 @@ Chỉ sử dụng với các nhóm được phép thu thập. Báo cáo số lư
 
 ## Chạy lần đầu trên Windows
 
-Dừng YC2 bằng Ctrl+C và đợi hoàn tất gộp trước khi nhập dữ liệu. Giữ nguyên thư mục [yc2](../yc2/README.md). Duo dùng lại môi trường Python 3.12, bộ đọc cookie và phiên đăng nhập đã có ở `yc2/cookies.json`.
+Dừng YC2 bằng Ctrl+C và đợi hoàn tất gộp trước khi nhập dữ liệu. Giữ nguyên thư mục [yc2](../yc2/README.md). Duo dùng lại môi trường Python 3.12, bộ đọc cookie của YC2.
 
 ```powershell
 Set-Location D:\Study\NLP\projectCK\yc2duo
@@ -33,7 +33,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Kiểm tra Chromium và phiên đăng nhập.'
 - `check-browser` thử hai Chromium ngoại tuyến. Lệnh kiểm tra cookie cục bộ, chưa xác nhận Facebook chấp nhận phiên hoặc cho phép vào nhóm.
 - `run` tạo đích mới cho từng nhóm bằng số bài sạch hiện có cộng 10, giới hạn theo chỉ tiêu nếu có. Ví dụ A có 12.034 và B có 0 thì lượt thử dừng ở 12.044 và 10. Các bài cũ vừa xác minh ảnh cũng làm tăng số bài sạch.
 - Dùng `--group A` hoặc `--group B` để chạy riêng. Bỏ `--show` để chạy ẩn. Mỗi lượt `run` ghi lại đích tại `.runs/new_crawl/session/goals.json`. Dùng `resume` để giữ đích của lượt đang dở.
-- Nếu thiếu môi trường, tạo bằng `py -3.12 -m venv .venv`, đặt `$py = '.\.venv\Scripts\python.exe'`, rồi chạy `& $py -m pip install -r requirements.txt` và `& $py -m playwright install chromium`. Để tạo phiên đăng nhập bằng tay, chạy `python .\code\login.py` từ thư mục `yc2` với môi trường V1. Biến `YC2_COOKIES_FILE` có thể trỏ tới tệp riêng trên máy. Không gửi cookie hay đưa tệp này lên GitHub.
+- Nếu thiếu môi trường, tạo bằng `py -3.12 -m venv .venv`, đặt `$py = '.\.venv\Scripts\python.exe'`, rồi chạy `& $py -m pip install -r requirements.txt` và `& $py -m playwright install chromium`. Để tạo phiên đăng nhập bằng tay, chạy `python .\code\login.py` từ thư mục `yc2` với môi trường V1. Duo dùng đường dẫn trong `YC2_COOKIES_FILE` nếu biến đã được đặt. Nếu không, Duo tìm `yc2duo/cookies.json` trước rồi mới dùng `yc2/cookies.json`. Không gửi cookie hay đưa tệp này lên GitHub.
 
 ## Dừng, tiếp tục và xuất Drive
 
