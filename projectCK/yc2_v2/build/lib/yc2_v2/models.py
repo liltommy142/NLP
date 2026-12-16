@@ -1,0 +1,63 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
+
+FIELDS = ("post_id", "url", "caption", "date", "author")
+
+
+@dataclass(frozen=True, slots=True)
+class Post:
+    post_id: str
+    url: str
+    caption: str
+    date: str
+    author: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {name: getattr(self, name) for name in FIELDS}
+
+
+@dataclass(frozen=True, slots=True)
+class Rejection:
+    post_id: str | None
+    reason: str
+    detail: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedPage:
+    posts: tuple[Post, ...]
+    rejections: tuple[Rejection, ...]
+    next_cursor: str | None
+    ended: bool
+    complete: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CommitResult:
+    inserted: int
+    duplicates: int
+    rejected: int
+
+
+@dataclass(frozen=True, slots=True)
+class CrawlPlan:
+    session_id: int
+    start_count: int
+    goal: int
+    max_pages: int
+    max_minutes: int
+
+
+class SessionState(StrEnum):
+    RUNNING = "running"
+    COMPLETED = "completed"
+    STOPPED = "stopped"
+    PAUSED = "paused"
+    FAILED = "failed"
+
+
+JsonObject = dict[str, Any]
