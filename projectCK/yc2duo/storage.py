@@ -76,6 +76,7 @@ class Store:
             self.db.close()
             raise ValueError("Wrong group database")
         self.metrics = Counter()
+        self.ranking = None
         self.count = self.db.execute("SELECT count(*) FROM posts").fetchone()[0]
 
     def close(self):
@@ -126,7 +127,9 @@ class Store:
             with self.db:
                 for pid, row in checked_lines(snapshot, self.gid, False):
                     state = "excluded" if should_skip_caption(row["caption"]) else "pending"
-                    if not row["author"] or not row["date"]:
+                    try:
+                        identity(row, self.gid)
+                    except ValueError:
                         state = "excluded"
                     self.db.execute("INSERT OR IGNORE INTO legacy VALUES(?,?,?,0)", (pid, encode(row), state))
                 for pid, row in checked_lines(clean, self.gid, True):
@@ -151,16 +154,29 @@ class Store:
     def next_search(self, keywords, oldest):
         blocked = {(word, year) for word, year in self.db.execute(
             "SELECT term,year FROM searches WHERE done OR retry>?", (time.time(),))}
-        # Prefer terms that cover pending legacy records, then explore other years.
-        scores = Counter()
-        for (body,) in self.db.execute("SELECT body FROM legacy WHERE state='pending'"):
-            row = json.loads(body)
-            for term in keywords:
-                if term in row["caption"]:
-                    scores[term, int(row["date"][:4])] += 1
-        pairs = [(term, year) for year in range(datetime.now().year, oldest-1, -1)
-                 for term in keywords if (term, year) not in blocked]
-        return max(pairs, key=lambda pair: scores[pair], default=None)
+        if not keywords:
+            return None
+        # Rebuild a bounded sample only when the archive has grown substantially.
+        if self.ranking is None or self.count - self.ranking[0] >= 250:
+            scores = Counter()
+            for query, weight in (("SELECT body FROM legacy WHERE state='pending' LIMIT 2000", 2),
+                                  ("SELECT body FROM posts ORDER BY rowid DESC LIMIT 1000", 1)):
+                for (body,) in self.db.execute(query):
+                    row = json.loads(body)
+                    year = int(row["date"][:4])
+                    if not oldest <= year <= datetime.now().year:
+                        continue
+                    chunks = re.findall(r"[一-鿿㐀-䶿]+", row["caption"][:100])
+                    terms = {s[i:i+n] for s in chunks for n in (2, 3, 4) for i in range(len(s)-n+1)}
+                    for word in sorted(terms):
+                        scores[word, year] += weight
+            ranked = [pair for pair, hits in scores.most_common(200) if hits >= 5]
+            self.ranking = self.count, ranked
+        seeds = [(word, year) for year in range(datetime.now().year, oldest-1, -1) for word in keywords]
+        ranked = self.ranking[1]
+        # Periodically try configured seeds to avoid concentrating on one corpus.
+        choices = seeds + ranked if len(blocked) % 4 == 3 else ranked + seeds
+        return next((p for p in choices if p not in blocked), None)
 
     def defer_search(self, pair):
         with self.db:

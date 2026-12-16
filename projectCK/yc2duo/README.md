@@ -1,117 +1,95 @@
-# YC2 Duo · Kế hoạch thu thập hai nhóm Facebook
+# YC2 Duo · Thu thập hai nhóm Facebook
 
-**Trạng thái đề xuất.** Tài liệu này mô tả phiên bản 2. Các lệnh bên dưới chưa được triển khai. [YC2 hiện tại](../yc2/README.md) vẫn là bản đang dùng.
+Duo phát triển từ [code.zip của giảng viên](../reference/code.zip). Bộ điều phối chạy hai trình duyệt Chromium, mỗi nhóm có một worker, một cơ sở dữ liệu và một checkpoint riêng. Hai worker chạy đồng thời bằng `asyncio` trong cùng tiến trình Python. Mỗi trình duyệt chỉ xử lý một trang tại một thời điểm.
 
-## 1. Phạm vi và cách tính tiến độ
-
-| Nhóm | Nguồn khởi đầu | Cách tính |
+| Nhóm | Nguồn | Mục tiêu |
 |---|---|---|
-| A · [`322453387859386`](https://www.facebook.com/groups/322453387859386/) | Bản sao kho YC2 đã kiểm định cùng lịch sử chờ xác minh | Mục tiêu hiện tại là 200.000 bài sạch của A |
-| B · [`1419233735117325`](https://www.facebook.com/groups/1419233735117325/) | Kho riêng. Nếu trống, bắt đầu từ bảng tin và từ khóa do người dùng cung cấp | Báo cáo riêng, mục tiêu cấu hình độc lập |
+| A | [322453387859386](https://www.facebook.com/groups/322453387859386/) | 200.000 bài sạch, gồm bản nhập từ YC2 |
+| B | [1419233735117325](https://www.facebook.com/groups/1419233735117325/) | Thử 10 bài mới. Chưa đặt chỉ tiêu dài hạn |
 
-Chỉ chạy hai nhóm khi có hai ID số khác nhau và tài khoản có quyền truy cập cả hai. Mặc định báo cáo tiến độ cá nhân theo nhóm A. Nếu giảng viên cho phép cộng hai nhóm, xuất thêm thống kê tổng theo ID bài duy nhất. Luôn giữ số liệu gốc của từng nhóm.
+Chỉ sử dụng với các nhóm được phép thu thập. Báo cáo số lượng từng nhóm riêng. Tổng ID duy nhất giữa hai nhóm chỉ dùng để đối chiếu. Nhóm B không tự động được cộng vào chỉ tiêu nhóm A.
 
-Chỉ số chính là **số bài sạch duy nhất tăng thêm mỗi giờ**. Phân biệt bài mới ngoài kho cũ với bài cũ vừa xác minh ảnh. Hai nhóm có thể tăng tổng số bài thu được nhưng cùng chia sẻ hạn mức phiên Facebook. Đo cả tốc độ riêng của A trước khi quyết định chạy dài.
+## Chạy lần đầu trên Windows
 
-## 2. Kiến trúc đề xuất
-
-```text
-projectCK/yc2duo/
-├── README.md
-├── groups.toml               # ID, mục tiêu và chế độ từng nhóm
-├── duo.py                    # Lệnh chạy, kiểm kê và xuất dữ liệu
-├── core/
-│   ├── scheduler.py          # Chia việc và áp dụng thời gian nghỉ chung
-│   ├── worker.py             # Cùng một mã chạy với cấu hình A hoặc B
-│   └── storage.py            # Ghi bài, checkpoint, kiểm định và xuất
-├── tests/
-└── .runs/
-    ├── legacy_raw/<group_id>/    # Bản sao kho cũ, chỉ đọc
-    ├── new_crawl/
-    │   ├── session/              # Khóa điều phối và thời điểm được thử lại
-    │   └── <group_id>/           # SQLite, hàng chờ, checkpoint và log riêng
-    └── final_valid/<group_id>/   # clean.jsonl, báo cáo và các bản xuất Drive
-```
-
-Mỗi `<group_id>` đại diện cho một thư mục mang ID thật. Dùng một đường dẫn phiên đăng nhập được cấu hình trên máy. Không đưa cookie, dữ liệu bài hoặc ảnh chẩn đoán lên GitHub.
-
-### Cấu hình dự kiến cho lần thử đầu
-
-```toml
-[groups.A]
-id = "322453387859386"
-target = 200000
-
-[groups.B]
-id = "1419233735117325"
-```
-
-Lượt thử dùng giới hạn 10 bài tăng thêm mỗi nhóm. Nếu chưa đặt đích dài hạn của B, lệnh chạy dài yêu cầu khai báo đích B hoặc chọn chỉ chạy A. Luôn gắn dữ liệu với ID thật để tránh nhập nhầm khi đổi thứ tự nhóm.
-
-### Phân công khi chạy
-
-- **Bộ điều phối** đọc cấu hình, khóa phiên, kiểm tra quyền truy cập, mở tối đa hai tác vụ mạng cùng lúc và hiển thị tiến độ. Lưu hạn chờ chung qua lần khởi động lại.
-- **Worker A và B** chạy đồng thời trong hai tiến trình độc lập, mỗi nhóm một ngữ cảnh Chromium và tối đa một tác vụ mạng tại một thời điểm. Mỗi worker nhận việc từ hàng chờ riêng. Khi một nhóm hết việc, nhóm kia tiếp tục với mức tải cũ.
-- **Trong mỗi nhóm**, luân phiên tìm bài mới và kiểm tra URL cũ tại ranh giới checkpoint. Thử ban đầu ba lượt tìm kiếm cho một lượt kiểm tra URL. Đây là tỷ lệ thử nghiệm, sau đó điều chỉnh theo số bài sạch thu được mỗi phút. Nếu thiếu một loại việc, dùng loại còn lại. Mỗi lượt có giới hạn thời gian và lưu tiến độ trước khi nhường chỗ.
-- **Lập kế hoạch và ghi dữ liệu** chạy cục bộ. Mỗi nhóm có một tiến trình ghi duy nhất. Bộ điều phối đọc thống kê và yêu cầu xuất tại mốc đã ghi thành công.
-
-## 3. Phần cần tách khỏi YC2 hiện tại
-
-| Mã hiện tại | Việc cần làm |
-|---|---|
-| [crawl_keywords.py](../yc2/code/crawl_keywords.py), [merge_runs.py](../yc2/code/merge_runs.py), [verify_legacy.py](../yc2/code/verify_legacy.py) | Truyền cấu hình nhóm vào từng hàm tìm kiếm, kiểm tra URL, xác minh và xuất. Loại phụ thuộc vào ID cố định hoặc biến toàn cục dùng chung giữa A và B. |
-| [run_workers.py](../yc2/code/run_workers.py), [recover_legacy.py](../yc2/code/recover_legacy.py) | Đổi đơn vị phân công từ tìm kiếm và kiểm URL sang từng nhóm. Cho phép B chạy khi chưa có kho cũ. Tách trạng thái hết việc của nhóm khỏi trạng thái tạm dừng cả phiên. |
-| [yc2_filter.py](../yc2/code/core/yc2_filter.py), [yc2_progress.py](../yc2/code/core/yc2_progress.py) | Dùng lại bộ lọc và hàm chuẩn hóa ID đã kiểm thử. Tách phần phụ thuộc đường dẫn khỏi quy tắc xử lý dữ liệu. Giữ nguyên cách chạy V1 và kiểm thử hồi quy trước khi dùng chung. |
-| [layout.py](../yc2/code/core/layout.py) | Cho V2 tự quản lý thư mục theo ID. Không chạy lệnh chuyển thư mục của V1 trên kho V2. |
-
-## 4. Luồng xử lý và điều kiện nhận bài
-
-1. Nhận một bài từ bảng tin, truy vấn từ khóa theo năm hoặc URL cũ. Kiểm tra ID nhóm trên URL và nguồn bài, chuẩn hóa ID Facebook dạng số và GraphQL về cùng một dạng.
-2. Xác nhận tác giả, ngày hợp lệ `YYYY/MM/DD`, caption có ít nhất 4 chữ Hán và vượt qua 5 mẫu loại trừ hiện hành. Phải có bằng chứng ảnh đính kèm chính bài. Loại avatar, video, ảnh xem trước liên kết và ảnh bình luận. Giữ quy tắc của V1 về Photo ID hoặc ảnh CDN hợp lệ rộng trên 400 px khi thiếu ID.
-3. Với URL cũ, kiểm tra đúng bài và đối chiếu caption. Nếu caption đã đổi hoặc chưa đủ bằng chứng ảnh, ghi lý do để duyệt lại. Bài thiếu điều kiện chưa được tính vào `complete_posts`.
-4. Lưu bài vào SQLite với khóa duy nhất `(group_id, post_id_chuẩn)`. Việc tìm kiếm và kiểm tra URL cùng gặp một bài chỉ tăng bộ đếm một lần. Hai bài khác ID nhưng trùng caption vẫn được giữ.
-5. Trong cùng giao dịch, lưu các bài đã nhận, kết quả kiểm tra và checkpoint của trang. Chỉ xác nhận hoàn thành một cặp từ khóa–năm khi đã có tín hiệu hết trang. Sau sự cố, đọc mốc gần nhất và cho phép đọc lại trang chưa ghi xong.
-6. Xuất JSONL theo đúng năm trường `post_id, url, caption, date, author`. ID nhóm và nguồn phát hiện nằm trong cơ sở dữ liệu nội bộ. Kiểm định tệp tạm trước khi thay bản sạch.
-
-## 5. Tối ưu và phục hồi
-
-- Lập chỉ mục từ khóa riêng theo nhóm. Ưu tiên cặp từ khóa–năm có nhiều bài đủ điều kiện chưa xác minh. Giảm điểm các cặp có nhiều ID trùng với các lô gần nhất. Dành lượt khám phá cho năm ít dữ liệu và nhóm chưa có lịch sử. Dự đoán độ phủ chỉ dùng để xếp hạng.
-- Đợi tín hiệu trang tải xong trong giới hạn thời gian. Tôn trọng thời gian nghỉ của dịch vụ. Khi bị giới hạn phiên, lưu tiến độ và dừng cả hai nhóm đến hạn. Khi cần đăng nhập hoặc xác minh tài khoản, dừng và chờ người dùng xử lý.
-- Nếu chỉ một URL lỗi, hoãn URL đó. Nếu tài khoản mất quyền vào riêng nhóm B, tạm dừng B và giữ A chạy khi phiên vẫn hợp lệ. Nếu chưa xác định được phạm vi lỗi truy cập, tạm dừng cả hai để kiểm tra.
-- Khi một worker gặp sự cố cục bộ, ghi nhận lỗi và cho phép khởi động lại có giới hạn từ checkpoint. Nếu ổ đĩa đầy, dừng ghi và giữ bản hợp lệ gần nhất. Ctrl+C ngừng nhận việc, chốt các giao dịch và xuất báo cáo.
-- Cập nhật tiến độ từ dữ liệu đã ghi mỗi 10 giây. Chỉ xuất lại nhóm có thay đổi theo chu kỳ, lúc dừng hoặc khi người dùng yêu cầu. Hiển thị số bài mới, bài cũ xác minh thành công, bài trùng, lý do loại, bài sạch/giờ và thời gian tạm dừng của từng nhóm.
-
-## 6. Chuyển tiếp và xuất Drive
-
-Khi V1 đã hoàn thành lần gộp cuối, nhập bản sao kho thô, bản sạch và các checkpoint hợp lệ của A. Kiểm tra nhóm trên từng dòng, đối chiếu tập ID và số lượng với nguồn. Giữ các việc chưa xác nhận hết trang ở trạng thái chờ. Nếu định dạng checkpoint không tương thích, giữ bản gốc và đưa việc về hàng chờ để đọc lại. Giữ thời hạn nghỉ còn hiệu lực. Dừng V1 khi chạy V2 bằng cùng phiên. Nếu cần quay lại V1, dừng V2, giữ riêng các bài đã thu thêm và đối chiếu trước khi nhập lại.
-
-Mốc đối chiếu từ log gần nhất của nhóm A là 48.263 bài cũ, 12.034 bài sạch và 36.648 bài cũ chưa vào bản sạch. Khi nhập thật phải lấy số hiện tại từ máy. Chạy nhập lại không làm tăng số bài. Nhóm B khởi tạo độc lập.
-
-Mỗi lần xuất tạo thư mục riêng theo nhóm và thời điểm. Hai tệp trong một lần xuất dùng chung một mốc dữ liệu.
-
-- `merged_posts_clean.jsonl` gồm tất cả bài đạt chuẩn của nhóm.
-- `merged_posts_notclean.jsonl` gồm những bài trong kho cũ của chính nhóm đó chưa có trong bản sạch, kể cả bài bị loại. Tệp này có thể rỗng nếu nhóm chưa có kho cũ.
-
-## 7. Thứ tự triển khai và kiểm thử
-
-| Giai đoạn | Điều kiện chuyển bước |
-|---|---|
-| 1. Cấu hình và lọc | Hai nhóm dùng chung quy tắc. Thử ID dạng số và GraphQL, URL sai nhóm, thiếu ảnh, thiếu ngày, tác giả rỗng và cả 5 mẫu loại trừ. Bộ kiểm thử V1 vẫn đạt. |
-| 2. Kho và nhập dữ liệu | Nhập hai lần cho cùng tập ID. Bắt lỗi tệp hỏng, ngắt ghi giữa trang, thử trùng ID giữa hai nhóm. Hai bản xuất cùng nhóm không giao nhau và hợp của chúng bằng kho cũ cộng các bài mới đạt chuẩn. |
-| 3. Chạy song song ngoại tuyến | Dùng dữ liệu mô phỏng, chứng minh hai tác vụ mạng có thời gian chạy chồng nhau. Dừng đột ngột B rồi khôi phục, A không mất tiến độ. Giả lập giới hạn chung và xác nhận cả hai dừng kể cả sau khi mở lại. |
-| 4. Thử thật | Thử tối đa 10 bài sạch tăng thêm mỗi nhóm, kiểm tra thủ công cả 20 URL và ảnh. Dùng lệnh tiếp tục với cùng đích, xác nhận không tăng do trùng. |
-| 5. Đánh giá tốc độ | So sánh chạy riêng A với chạy A+B cùng thời lượng trên dữ liệu tương đương. Đo riêng bài sạch/giờ của A, của B, tổng ID duy nhất, tỷ lệ trùng và phút chờ. Chỉ tăng quy mô sau khi xác nhận chất lượng và lợi ích. |
-
-### Giao diện dòng lệnh dự kiến
+Dừng YC2 bằng Ctrl+C và đợi hoàn tất gộp trước khi nhập dữ liệu. Giữ nguyên thư mục [yc2](../yc2/README.md). Duo dùng lại môi trường Python 3.12, bộ đọc cookie và phiên đăng nhập đã có ở `yc2/cookies.json`.
 
 ```powershell
-python .\duo.py plan
-python .\duo.py import-v1 --group A
-python .\duo.py run --new-per-group 10 --show
-python .\duo.py status
-python .\duo.py resume
-python .\duo.py export --group A
-python .\duo.py export --group B
+Set-Location D:\Study\NLP\projectCK\yc2duo
+$py = '..\yc2\.venv-yc2\Scripts\python.exe'
+& $py -X utf8 .\duo.py plan
+& $py -X utf8 .\duo.py import-v1 --group A
+if ($LASTEXITCODE -ne 0) { throw 'Dừng để kiểm tra kho nguồn.' }
+& $py -X utf8 .\duo.py status
 ```
 
-Lượt thử lưu đích bằng số bài sạch lúc bắt đầu cộng 10 cho từng nhóm. `resume` dùng lại đích đã lưu. Chế độ chạy dài dùng mục tiêu cấu hình riêng từng nhóm.
+So sánh `complete_posts` của A với `yc2/.runs/final_valid/merged_validation.json`. Mốc cũ là 12.034 bài sạch. Số trên máy lúc nhập mới là số cần đối chiếu. Khi chưa từng chạy YC2 và không có kho V1 thì bỏ qua lệnh nhập.
+
+```powershell
+& $py -X utf8 .\duo.py check-browser --show
+if ($LASTEXITCODE -ne 0) { throw 'Kiểm tra Chromium và phiên đăng nhập.' }
+& $py -X utf8 -u .\duo.py run --new-per-group 10 --show
+```
+
+- `check-browser` thử hai Chromium ngoại tuyến. Lệnh kiểm tra cookie cục bộ, chưa xác nhận Facebook chấp nhận phiên hoặc cho phép vào nhóm.
+- `run` tạo đích mới cho từng nhóm bằng số bài sạch hiện có cộng 10, giới hạn theo chỉ tiêu nếu có. Ví dụ A có 12.034 và B có 0 thì lượt thử dừng ở 12.044 và 10. Các bài cũ vừa xác minh ảnh cũng làm tăng số bài sạch.
+- Dùng `--group A` hoặc `--group B` để chạy riêng. Bỏ `--show` để chạy ẩn. Mỗi lượt `run` ghi lại đích tại `.runs/new_crawl/session/goals.json`. Dùng `resume` để giữ đích của lượt đang dở.
+- Nếu thiếu môi trường, tạo bằng `py -3.12 -m venv .venv`, đặt `$py = '.\.venv\Scripts\python.exe'`, rồi chạy `& $py -m pip install -r requirements.txt` và `& $py -m playwright install chromium`. Để tạo phiên đăng nhập bằng tay, chạy `python .\code\login.py` từ thư mục `yc2` với môi trường V1. Biến `YC2_COOKIES_FILE` có thể trỏ tới tệp riêng trên máy. Không gửi cookie hay đưa tệp này lên GitHub.
+
+## Dừng, tiếp tục và xuất Drive
+
+```powershell
+& $py -X utf8 .\duo.py status
+& $py -X utf8 -u .\duo.py resume --show
+& $py -X utf8 .\duo.py export --group A
+& $py -X utf8 .\duo.py export --group B
+```
+
+Chạy từng lệnh theo nhu cầu. Dùng Ctrl+C để dừng. Nếu lúc chạy chỉ chọn một nhóm, thêm cùng `--group` khi tiếp tục. Mã thoát 2 cho biết còn việc dở hoặc cần giải quyết cảnh báo. Khi Facebook yêu cầu đăng nhập hoặc giới hạn phiên, hai worker cùng dừng. Tôn trọng thời gian chờ. Duo cũng đọc mốc nghỉ còn hiệu lực từ YC2. Không chạy đồng thời hai phiên V1 và V2 dùng cùng tài khoản.
+
+SQLite lưu thay đổi sau mỗi trang. Có thể dùng `status` từ terminal khác trong khi cào. Khi dừng bình thường hoặc bằng Ctrl+C, Duo xuất bản sạch và báo cáo. Nếu mất điện, dùng `resume` để đọc lại SQLite. Khi xuất Drive, dừng worker trước. Mỗi lần xuất tạo một thư mục `drive_*` mới cho từng nhóm, gồm hai tệp không trùng ID.
+
+| Tệp | Nội dung |
+|---|---|
+| `merged_posts_clean.jsonl` | Bài đã xác minh, gồm cả bài sạch nhập từ V1 |
+| `merged_posts_notclean.jsonl` | Các bài trong kho cũ của chính nhóm đó chưa có trong bản sạch, kể cả bài bị loại. Rỗng nếu nhóm không có kho cũ |
+
+Mỗi dòng JSONL giữ đúng năm trường `post_id`, `url`, `caption`, `date` dạng `YYYY/MM/DD` theo UTC+7 và `author`. Chỉ xuất nhóm có bài sạch.
+
+```text
+.runs/
+├── legacy_raw/<group_id>/       Bản sao merged_posts.jsonl khi nhập V1
+├── new_crawl/
+│   ├── session/                 Khóa điều phối, đích đã lưu và hạn nghỉ
+│   └── <group_id>/history.db     Bài, lịch sử URL, từ khóa, năm và cursor
+└── final_valid/<group_id>/       clean.jsonl, merged_validation.json, drive_*/
+```
+
+## Cách phát triển từ bản của giảng viên
+
+| Mã nguồn | Nội dung |
+|---|---|
+| [teacher.py](teacher.py) | Giữ hàm `filter_chinese`, `should_skip_caption`, `find_has_next`, `extract_cursor`, ngưỡng 4 chữ và 5 mẫu loại trừ từ `code/crawler.py` trong ZIP. Kiểm thử đối chiếu trực tiếp cây cú pháp. Giới hạn tìm ảnh ở attachment của bài. |
+| [crawler.py](crawler.py) | Từ luồng Playwright của thầy, đọc phản hồi bảng tin, cuộn trang, chặn tải media, dọn DOM sau 50 bước và tiếp tục theo cursor. Thêm kiểm tra nhóm, truy vấn theo năm và xác minh URL. |
+| [storage.py](storage.py) | Thay cách đánh dấu đã cào trước khi lưu bằng giao dịch SQLite ghi bài và checkpoint cùng nhau. Chuẩn hóa ID để chống trùng. Mỗi bài có nhiều ảnh chỉ tính một lần. |
+| [duo.py](duo.py) | Điều phối hai trình duyệt độc lập, dùng sandbox, in tiến độ mỗi 10 giây và thử khởi động lại Chromium một lần khi gặp lỗi trình duyệt. |
+
+Bài mới cần ảnh JPG hoặc PNG trên CDN Facebook rộng **hơn 400 px** theo dữ liệu attachment. Chỉ có Photo ID chưa đủ. Duo kiểm tra thông tin ảnh và lưu JSONL, bỏ bước tải ảnh, OCR và Telegram của bản mẫu. Không kiểm tra được ảnh có thực sự chứa chữ nếu chưa duyệt ảnh.
+
+Các hàm đọc tác giả, ngày, chuẩn hóa ID và kiểm tra phân trang tìm kiếm được điều chỉnh từ V1. Lệnh nhập chỉ đọc kho thô và bản sạch đã gộp của A. Bài đã duyệt V1 được giữ với nguồn `v1` vì dữ liệu cũ không lưu chiều rộng ảnh. Không suy đoán rằng chúng đều đạt điều kiện ảnh mới. Duo bắt đầu checkpoint riêng, giữ nguyên checkpoint V1. Nhập lại cùng kho không nhân đôi ID.
+
+## Điều phối và chạy dài
+
+Mỗi nhóm luân phiên bảng tin, tìm theo từ khóa và xác minh URL cũ. Ba lượt tìm bài xen một lượt URL khi có đủ việc. Xếp hạng cụm 2–4 chữ từ mẫu tối đa 2.000 caption chờ xác minh và 1.000 bài gần nhất, xen kẽ từ khóa trong [groups.toml](groups.toml). Năm tìm kiếm từ năm hiện tại về 2012. Đặt `keywords = []` để tắt tìm kiếm theo năm.
+
+Trang bảng tin chưa ghi đủ sẽ được đọc lại. Tìm kiếm chỉ đánh dấu xong khi xác nhận chuỗi phân trang kết thúc. Tìm kiếm dở được thử lại từ đầu sau thời gian hoãn, dùng ID để loại trùng. Nếu URL chưa xác minh được, giữ bài trong kho chờ. Sau 10 lượt liên tục không tăng số bài hoặc hết việc đủ điều kiện, worker dừng và báo lý do.
+
+Sau khi kiểm tra mẫu, có thể chạy `run --configured --group A` tới chỉ tiêu A hoặc đến khi cần dừng. Muốn chạy dài cả hai, đặt `target` cho nhóm B trong `groups.toml` rồi dùng `run --configured`. So sánh bài sạch tăng thêm mỗi giờ của từng nhóm, gồm `new` ngoài kho cũ và `recovered` từ kho cũ. Hai nhóm chia sẻ hạn mức nên cần đo tốc độ thực tế.
+
+## Kiểm thử ngoại tuyến
+
+```powershell
+$env:DUO_BROWSER_TEST = '1'
+& $py -X utf8 -m unittest discover -s tests -v
+```
+
+Bài kiểm thử Chromium dùng hai trình duyệt và phản hồi mô phỏng, không kết nối Facebook. Trước khi tăng quy mô, đối chiếu thủ công URL, tác giả, ngày, caption và ảnh của 10 bài mỗi nhóm.

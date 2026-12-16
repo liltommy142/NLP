@@ -215,6 +215,8 @@ def execute(args):
             stack.enter_context(writer())
         stores = {name: stack.enter_context(closing(Store(BASE, cfg["id"]))) for name, cfg in selected.items()}
         if args.command in ("import-v1", "export", "status"):
+            if args.command == "export" and any(not s.count for s in stores.values()):
+                raise ValueError("Empty archive. Select a group with data via --group A or --group B.")
             for name, store in stores.items():
                 if args.command == "import-v1":
                     store.import_v1(V1 / ".runs")
@@ -244,6 +246,7 @@ def execute(args):
             if not check:
                 for name, store in stores.items():
                     print(f"[{name}] Saved {store.publish()}", flush=True)
+                    print(f"[{name}] This run: {dict(store.metrics)}", flush=True)
         if session.reason:
             print(f"PAUSED | {session.reason}")
             return 2

@@ -127,9 +127,10 @@ class Collector:
         body = req.post_data or ""
         if self.mode == "feed" and FEED not in body:
             return
-        if self.pair and ("SearchCometResults" not in body or not self.selected or req in self.initial):
+        if self.pair and "SearchCometResults" not in body:
             return
-        self.queue.put_nowait(response)
+        selected = not self.pair or (self.selected and req not in self.initial)
+        self.queue.put_nowait((response, selected))
 
     async def intercept_route(self, route):
         req = route.request
@@ -201,7 +202,7 @@ class Collector:
             following = find_has_next(info)
             end = extract_cursor(info)
             current = data.get("cursor") or ""
-            if (not self.damaged and current == self.cursor and scoped_page
+            if (not self.damaged and (not self.cursor or current == self.cursor) and scoped_page
                     and (following is False or (following is True and isinstance(end, str) and end))):
                 self.ended = following is False
                 cursor = "" if self.ended else end
@@ -215,16 +216,16 @@ class Collector:
     async def drain(self):
         while not self.queue.empty():
             self.session.check()
-            response = self.queue.get_nowait()
+            response, selected = self.queue.get_nowait()
             try:
                 payloads, damaged = parse_body(await asyncio.wait_for(response.text(), 15), self.session)
+                if not selected:
+                    continue
                 data = variables(response.request.post_data or "")
             except (ValueError, BrowserError, TimeoutError):
                 self.damaged = True
                 continue
             self.consume(payloads, data, damaged or response.status != 200)
-            if self.store.count >= self.goal:
-                return
 
     async def guard(self, page):
         self.session.check()
@@ -251,6 +252,7 @@ class Collector:
         if self.expected and urlsplit(page.url).path.rstrip("/") != urlsplit(url).path.rstrip("/"):
             raise Unavailable("Post redirect")
         if self.pair:
+            await self.drain()
             await page.get_by_text(DATE_LABEL).first.click(timeout=15000)
             self.selected = True
             await page.get_by_text(str(self.pair[1]), exact=True).first.click(timeout=5000)
@@ -302,6 +304,7 @@ class Collector:
             except BrowserError:
                 if not page.is_closed():
                     await self.guard(page)
+                    await self.drain()
                 raise
         finally:
             page.remove_listener("response", self.observe)

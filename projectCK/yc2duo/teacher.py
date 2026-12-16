@@ -120,6 +120,8 @@ def group_post_url_parts(url):
 
 
 def facebook_post_id(value):
+    if type(value) is int and value > 0:
+        return str(value)
     if not isinstance(value, str):
         return None
     if re.fullmatch(r"[0-9]+", value):

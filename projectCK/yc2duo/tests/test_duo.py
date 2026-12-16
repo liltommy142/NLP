@@ -152,6 +152,47 @@ class StorageTests(Fixture, unittest.TestCase):
         self.assertEqual(ids("merged_posts_notclean.jsonl"), {"3"})
         self.assertEqual(original, (raw.read_bytes(), clean.read_bytes()))
 
+    def test_keyword_discovery_and_separate_queues(self):
+        self.a.ingest([row(pid) for pid in range(1, 9)], "feed", 10)
+        word, year = self.a.next_search(["行書"], 2012)
+        self.assertIn(word, "書法同好")
+        self.assertEqual(year, 2026)
+        self.a.defer_search((word, year))
+        self.assertNotEqual(self.a.next_search(["行書"], 2012), (word, year))
+        self.assertEqual(self.b.next_search(["行書"], 2012)[0], "行書")
+
+    def test_first_feed_request_has_existing_page_cursor(self):
+        c = Collector(self.a, self.session, 10)
+        c.consume([feed(A, [1])], {"id": A, "cursor": "start-of-scroll"})
+        self.assertEqual(self.a.get("cursor"), "next")
+        c.consume([feed(A, [2], "unrelated")], {"id": A, "cursor": "different"})
+        self.assertEqual(self.a.get("cursor"), "next")
+
+    def test_multi_photo_one_post_and_frozen_goal(self):
+        node = story(17)
+        attachments = node["comet_sections"]["content"]["story"]["attachments"]
+        attachments.append(dict(media=dict(image=dict(uri="https://scontent.fbcdn.net/second.png", width=700))))
+        self.assertEqual(len(teacher.extract_post_info(node)[1]), 2)
+        page = feed(A, [])
+        page["data"]["node"]["group_feed"]["edges"] = [dict(node=node)]
+        Collector(self.a, self.session, 1).consume([page], {"id": A})
+        self.assertEqual(self.a.count, 1)
+        saved = self.a.publish() / "clean.jsonl"
+        self.assertEqual(len(saved.read_text(encoding="utf-8").splitlines()), 1)
+        self.assertEqual(list(json.loads(saved.read_text(encoding="utf-8"))),
+                         ["post_id", "url", "caption", "date", "author"])
+
+    def test_shared_writer_and_cooldown(self):
+        with patch.object(duo, "SESSION", self.session.folder), patch.object(duo, "V1", self.root):
+            with duo.writer():
+                with self.assertRaises(ValueError), duo.writer():
+                    pass
+            path = self.root / ".runs/new_crawl/facebook_retry_after.txt"
+            path.parent.mkdir(parents=True)
+            path.write_text("4102444800")
+            with self.assertRaisesRegex(ValueError, "cooldown"):
+                duo.cooldown()
+
     def test_year_requires_chain(self):
         self.assertFalse(teacher.verified_search_end([("unknown", {"has_next_page": False})]))
         self.assertTrue(teacher.verified_search_end([(None, {"has_next_page": False})]))
