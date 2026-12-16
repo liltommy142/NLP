@@ -20,6 +20,23 @@ Nhóm [322453387859386](https://www.facebook.com/groups/322453387859386/) có m�
 
 W1 tìm theo từ khóa, W2 kiểm tra URL cũ, W3 lập kế hoạch và W4 gộp. Bài cũ chỉ được nhận khi xác minh lại qua W1 hoặc W2. Các dòng trong kho thô không được gộp trực tiếp. Một ID Facebook chỉ có một dòng, kể cả khi hai nguồn trả về dạng số và dạng GraphQL khác nhau. Khi gặp ID đã có, giữ nguyên bài trong `clean.jsonl`. Khi có ID mới, chương trình kiểm định tệp tạm rồi mới thay bản chính.
 
+### Xuất hai tệp để cập nhật Drive
+
+Từ `projectCK/yc2`, chạy sau khi W4 báo `Final merge` để lấy đủ dữ liệu mới nhất.
+
+```powershell
+& .\.venv-yc2\Scripts\python.exe -X utf8 .\code\merge_runs.py --export
+```
+
+Mở thư mục `.runs/final_valid/drive_<ngày_giờ>_<microgiây>/` in ở dòng `Export folder`. Mỗi lần xuất tạo một thư mục mới với hai tệp cùng thời điểm.
+
+| Tệp | Nội dung |
+|---|---|
+| `merged_posts_clean.jsonl` | Bản sao nguyên vẹn của `clean.jsonl`, gồm bài cũ đã xác minh và bài mới đạt chuẩn. |
+| `merged_posts_notclean.jsonl` | Bài trong kho cũ có ID chưa xuất hiện ở bản sạch. Gồm cả bài chờ xác minh ảnh (`pending_photo_check`) và bài bị loại (`excluded`). |
+
+ID được chuẩn hóa trước khi đối chiếu. Chỉ tính tệp sạch vào mục tiêu 200.000 bài. Lệnh xuất chạy ngoại tuyến, giữ nguyên kho gốc và các bản xuất trước. Chỉ tải hai tệp trong cùng một thư mục lên Drive.
+
 ### Nâng cấp từ cấu trúc cũ
 
 Dừng W4 bằng Ctrl+C, đợi `Final merge` và đóng các lệnh YC2 còn chạy. Cập nhật mã theo mục 1. Chạy từ `projectCK/yc2` bằng PowerShell.
@@ -49,7 +66,7 @@ Tiếp tục cả bốn tiến trình khi đã có kho thô và phiên Facebook 
 | Mục đích | Tệp |
 |---|---|
 | Chạy bốn tiến trình, đăng nhập | `run_workers.py`, `login.py` |
-| Gộp, chuyển thư mục, kiểm kê, kiểm định | `merge_runs.py` với các tùy chọn `--migrate`, `--audit`, `--validate FILE`. Không truyền tùy chọn để gộp. |
+| Gộp, chuyển thư mục, kiểm kê, kiểm định | `merge_runs.py` với các tùy chọn `--export`, `--migrate`, `--audit`, `--validate FILE`. Không truyền tùy chọn để gộp. |
 | Bảng tin và tìm kiếm theo năm | `run_basic.py`, `run_keyword_cycle.py`, `crawl_keywords.py` |
 | Xử lý riêng dữ liệu cũ | `recover_legacy.py`, `verify_legacy.py` |
 | Phần dùng chung | `core/` chứa bộ lọc, trình duyệt, đường dẫn, bộ đếm và xử lý bảng tin |

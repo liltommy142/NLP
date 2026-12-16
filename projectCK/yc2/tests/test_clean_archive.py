@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
-from merge_runs import audit
+from merge_runs import audit, export_pair
 from merge_runs import GROUP_ID, publish, migrate, validate_archive
 from core.yc2_progress import PHOTO_RUNS, load_known_ids
 
@@ -73,6 +73,38 @@ class CleanArchiveTests(unittest.TestCase):
         report = publish(self.runs)
         self.assertEqual((report["complete_posts"], report["added_posts"], report["duplicates_removed"]), (2, 1, 0))
         self.assertTrue(self.clean.read_bytes().startswith(original))
+
+    def test_export_partitions_by_canonical_id_and_keeps_rejected_legacy(self):
+        self.add(self.raw, 1, encoded=True)
+        pending = self.add(self.raw, 2)
+        rejected = self.add(self.raw, 3, "每日一字")
+        short = self.add(self.raw, 4, "書")
+        self.add(self.clean, 1)
+        self.add(self.clean, 5)
+        before = self.raw.read_bytes(), self.clean.read_bytes()
+        folder, counts = export_pair(self.runs)
+        self.assertEqual(counts, dict(clean=2, notclean=3, pending_photo_check=1, excluded=2, total_unique=5))
+        self.assertEqual({p.name for p in folder.iterdir()},
+                         {"merged_posts_clean.jsonl", "merged_posts_notclean.jsonl"})
+        self.assertEqual((folder / "merged_posts_clean.jsonl").read_bytes(), before[1])
+        remaining = (folder / "merged_posts_notclean.jsonl").read_text(encoding="utf-8")
+        self.assertEqual([json.loads(s) for s in remaining.splitlines()], [pending, rejected, short])
+        self.assertEqual((self.raw.read_bytes(), self.clean.read_bytes()), before)
+        self.add(self.clean, 2)
+        next_folder, updated = export_pair(self.runs)
+        self.assertNotEqual(next_folder, folder)
+        self.assertEqual(updated["notclean"], 2)
+        self.assertEqual((folder / "merged_posts_clean.jsonl").read_bytes(), before[1])
+
+    def test_export_fails_without_publishing_half_a_pair(self):
+        self.add(self.clean, 1)
+        with self.assertRaises(ValueError):
+            export_pair(self.runs)
+        self.add(self.raw, 1)
+        self.add(self.raw, 1, encoded=True)
+        with self.assertRaises(ValueError):
+            export_pair(self.runs)
+        self.assertEqual(list(self.clean.parent.iterdir()), [self.clean])
 
     def test_raw_never_seeds_clean_even_with_valid_caption(self):
         self.add(self.raw, 9)

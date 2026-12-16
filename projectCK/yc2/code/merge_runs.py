@@ -3,11 +3,13 @@
 import argparse
 import json
 import os
+import shutil
 import sqlite3
 from collections import Counter
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from core.layout import (PHOTO_RUNS, check_layout, clean_path, ensure_layout, legacy_path, migrate,
                          migration_plan, report_path)
@@ -207,11 +209,47 @@ def validate_archive(path, is_clean):
         raise ValueError(f"Invalid legacy data. Check {path} before moving files.")
 
 
+def export_pair(runs):
+    """Export a snapshot of clean and its legacy complement without editing either source."""
+    check_layout(runs)
+    clean = clean_path(runs)
+    raw = legacy_path(runs)
+    for path in (clean, raw):
+        if not path.is_file() or path.is_symlink() or not path.stat().st_size:
+            raise ValueError(f"Expected a nonempty local archive: {path}")
+    destination = clean.parent / datetime.now().strftime("drive_%Y%m%d_%H%M%S_%f")
+    with TemporaryDirectory(dir=clean.parent, prefix=".export-") as temp:
+        stage = Path(temp) / "pair"
+        stage.mkdir()
+        snapshot = stage / "merged_posts_clean.jsonl"
+        remaining = stage / "merged_posts_notclean.jsonl"
+        # W4 can replace clean.jsonl during an export. Classify only against our copy.
+        shutil.copyfile(clean, snapshot)
+        report = merge_history([], snapshot, cumulative=True)
+        if not report["complete_posts"]:
+            raise ValueError("No clean posts to export.")
+        counts = Counter()
+        with remaining.open("w", encoding="utf-8", newline="\n") as stream:
+            for _, row, status in classified(runs.parent.parent, photos=snapshot):
+                counts[status] += 1
+                if status != "seen_with_photo":
+                    stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+        check = validate(remaining, GROUP_ID)
+        if check["errors"] or check["rows"] != sum(counts.values()) - counts["seen_with_photo"]:
+            raise ValueError("Invalid legacy complement. Export cancelled.")
+        stage.rename(destination)
+    return destination, dict(clean=report["complete_posts"], notclean=check["rows"],
+                             pending_photo_check=counts["pending_photo_check"],
+                             excluded=check["rows"] - counts["pending_photo_check"],
+                             total_unique=report["complete_posts"] + check["rows"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--plan", action="store_true", help="preview migration without writing")
     action.add_argument("--migrate", action="store_true", help="move the old layout and merge saved results")
+    action.add_argument("--export", action="store_true", help="export clean and remaining legacy JSONL for Drive")
     action.add_argument("--audit", action="store_true", help="compare legacy IDs against clean.jsonl")
     action.add_argument("--validate", type=Path, metavar="FILE", help="check one JSONL file")
     parser.add_argument("--group-id", default=GROUP_ID)
@@ -242,6 +280,11 @@ def main():
             for source, target in moves:
                 print(f"{source.relative_to(runs.parent)} -> {target.relative_to(runs.parent)}")
             print(f"Planned moves: {len(moves)}. No changes made.")
+            return 0
+        if args.export:
+            folder, counts = export_pair(runs)
+            print(json.dumps(counts, indent=2))
+            print(f"Export folder: {folder}")
             return 0
         if args.audit:
             print(json.dumps(audit(runs.parent.parent), indent=2))
