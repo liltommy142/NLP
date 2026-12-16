@@ -4,9 +4,10 @@ import json
 import os
 import unittest
 from urllib.parse import parse_qs, urlencode
+from unittest.mock import patch
 
 from playwright.async_api import async_playwright
-from test_duo import Collector, Fixture, feed
+from test_duo import Collector, Fixture, duo, feed
 
 
 @unittest.skipUnless(os.getenv("DUO_BROWSER_TEST") == "1", "requires sandboxed Chromium")
@@ -47,3 +48,20 @@ class BrowserTests(Fixture, unittest.IsolatedAsyncioTestCase):
                 finally:
                     await browser.close()
             await asyncio.gather(one(self.a), one(self.b))
+
+
+@unittest.skipUnless(os.getenv("DUO_BROWSER_TEST") == "1", "requires sandboxed Chromium")
+class WorkerBrowserTests(Fixture, unittest.TestCase):
+    def test_production_workers_start_chromium_offline(self):
+        cookie_file = self.root / "cookies.json"
+        cookie_file.write_text(json.dumps([
+            {"name": name, "value": "offline-test", "domain": ".facebook.com"}
+            for name in ("c_user", "xs")
+        ]), encoding="utf-8")
+        selected = duo.settings()
+        goals = {group["id"]: 0 for group in selected.values()}
+        with patch.object(duo, "BASE", self.root), patch.object(duo, "SESSION", self.session.folder):
+            results, paused, interrupted = duo.supervise(selected, goals, False, cookie_file, True)
+        self.assertFalse(paused or interrupted)
+        self.assertEqual(set(results), {"A", "B"})
+        self.assertTrue(all(reason.startswith("Offline Chromium OK") for reason in results.values()), results)

@@ -63,5 +63,3 @@ def load_cookies(path: Path) -> list[dict[str, Any]]:
     if not {"c_user", "xs"} <= names:
         raise ValueError("Cookie file must contain non-empty c_user and xs cookies")
     return cookies
-
-
