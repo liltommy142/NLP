@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yc2-v2"
+version = "0.1.0"
+description = "Durable single-group Facebook collector for Project CK YC2"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["playwright==1.48.0"]
+
+[project.scripts]
+yc2-v2 = "yc2_v2.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
