@@ -1,9 +1,13 @@
 [groups.A]
 id = "322453387859386"
 target = 200000
+max_responses = 1000
+max_minutes = 120
 keywords = ["書法", "作品", "楷書", "行書", "隸書"]
 
 [groups.B]
 id = "1419233735117325"
-# Add a target here only when the second group's quota is known.
+# No target means open-ended in configured mode, within the limits per invocation.
+max_responses = 1000
+max_minutes = 120
 keywords = ["書法", "作品", "楷書", "行書", "隸書"]

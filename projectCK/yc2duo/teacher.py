@@ -6,6 +6,7 @@ Only the post's own photo attachments may supply a large image.
 import base64
 import re
 from datetime import datetime, timedelta, timezone
+from math import isfinite
 from urllib.parse import urlsplit
 
 MIN_CHINESE_CHARS = 4
@@ -62,7 +63,7 @@ def extract_cursor(obj):
 
 
 
-def extract_post_info(node):
+def extract_post_info(node, *, photo_evidence=None):
     story = nested_object(node, "comet_sections", "content", "story")
     caption = nested_object(story, "message").get("text") or nested_object(node, "message").get("text")
     images = set()
@@ -77,18 +78,21 @@ def extract_post_info(node):
                 return
             if obj.get("is_video") or obj.get("playable_url"):
                 return
-            if nested_object(obj, "target").get("__typename") in ("Video", "Reel", "ExternalUrl", "Link"):
+            if nested_object(obj, "target").get("__typename") in ("Video", "Reel", "Story", "ExternalUrl", "Link"):
                 return
             uri = obj.get("uri")
             if isinstance(uri, str):
                 try:
                     url = urlsplit(uri)
                     host = url.hostname or ""
+                    width = float(obj.get("width", 0))
                     if (url.scheme == "https" and host.endswith((".fbcdn.net", ".facebook.com"))
                             and ("scontent" in host or "fbcdn" in host)
-                            and (".png" in uri.lower() or "jpg" in uri.lower())
-                            and float(obj.get("width", 0)) > 400):
+                            and url.path.lower().endswith((".jpg", ".jpeg", ".png"))
+                            and isfinite(width) and width > 400):
                         images.add(uri)
+                        if photo_evidence is not None and width > photo_evidence.get("width", 0):
+                            photo_evidence.update(host=host, width=width)
                 except (TypeError, ValueError, OverflowError):
                     pass
             for key in ("styles", "attachment", "media", "all_subattachments", "subattachments",
@@ -224,23 +228,55 @@ def feed_nodes(obj):
         for value in obj:
             yield from feed_nodes(value)
     elif isinstance(obj, dict):
+        if "comet_sections" in obj and obj.get("id"):
+            yield obj
+            return
         node = obj.get("node")
         if isinstance(node, dict) and "comet_sections" in node and node.get("id"):
             yield node
             return
-        for field in ("data", "node", "group", "group_feed", "feed", "edges", "items", "incremental"):
+        for field in ("data", "node", "group", "group_feed", "feed", "edges", "items"):
             if field in obj:
                 yield from feed_nodes(obj[field])
 
 
-def feed_page_info(payload):
-    # Comments and suggestions may have independent pagination metadata.
-    for path in ((), ("data",), ("data", "node", "group_feed"), ("data", "group", "group_feed"),
-                 ("data", "group_feed"), ("data", "feed")):
+FEED_PATHS = (("node", "group_feed"), ("group", "group_feed"), ("group_feed",), ("feed",))
+
+
+def feed_fragments(payload):
+    """Yield envelopes and feed-only incremental fragments, as in YC2 V2 work."""
+    path = payload.get("path")
+    if path is None:
+        yield payload
+    elif isinstance(path, list):
+        for connection in FEED_PATHS:
+            if tuple(path[:len(connection)]) != connection:
+                continue
+            suffix = path[len(connection):]
+            if not suffix:
+                yield {"data": payload.get("data")}
+            elif suffix == ["page_info"]:
+                yield {"page_info": payload.get("data")}
+            elif (suffix[:1] == ["edges"] and len(suffix) in (2, 3) and type(suffix[1]) is int
+                  and suffix[2:] in ([], ["node"])):
+                yield {"data": payload.get("items", payload.get("data"))}
+            break
+    incremental = payload.get("incremental")
+    if isinstance(incremental, list):
+        for fragment in incremental:
+            if isinstance(fragment, dict):
+                yield from feed_fragments(fragment)
+
+
+def feed_page_info(payload, *, scoped):
+    # Allow bare page_info only for a verified group feed response.
+    paths = [("data", *connection) for connection in FEED_PATHS]
+    if scoped:
+        paths.extend(((), ("data",)))
+    for path in paths:
         info = nested_object(payload, *path, "page_info")
         if info:
-            return info
-    return {}
+            yield info
 
 
 def stories(value):
@@ -285,12 +321,12 @@ def verified_search_end(pages):
     return pages[-1][1].get("has_next_page") is False
 
 
-def candidate(node, gid, *, scoped=False, year=None, expected=None):
+def candidate(node, gid, *, scoped=False, year=None, expected=None, photo_evidence=None):
     """A matching URL alone never proves that the referenced post has a photo."""
     pid = yc2_post_id(node, node.get("id"), gid, scoped_feed=scoped)
     if not pid or (expected and pid != expected[0]):
         return None, "identity"
-    caption, images = extract_post_info(node)
+    caption, images = extract_post_info(node, photo_evidence=photo_evidence)
     reason = should_skip_caption(caption)
     if reason or not images:
         return None, reason or "no_large_photo"

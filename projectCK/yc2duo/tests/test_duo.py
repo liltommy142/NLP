@@ -1,12 +1,14 @@
 import ast
-import asyncio
 import base64
 import json
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
+from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -36,6 +38,39 @@ def feed(gid, ids, cursor="next"):
 
 def row(pid, gid=A):
     return teacher.candidate(story(pid, gid), gid)[0]
+
+
+def simulated_worker(name, config, goal, show, cookie_path, check, base, folder, stopped, pause_lock, results):
+    mode = config["mode"]
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{name}.ready").touch()
+    deadline = time.monotonic() + 10
+    while not all((folder / f"{group}.ready").exists() for group in "AB"):
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Workers did not overlap")
+        time.sleep(0.02)
+    session = Session(folder, stopped, pause_lock)
+    with closing(Store(base, config["id"])) as store:
+        if name == "A" and mode == "pause":
+            session.pause("Facebook HTTP 429", "60")
+        elif name == "B":
+            if mode == "pause":
+                if not stopped.wait(timeout=10):
+                    raise RuntimeError("Missing shared stop")
+                try:
+                    Collector(store, session, goal).consume([feed(store.gid, [1])], {"id": store.gid})
+                except Pause:
+                    results.put((name, "Peer paused"))
+                    return
+            else:
+                while not (folder / "A.done").exists():
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError("A did not finish")
+                    time.sleep(0.02)
+        if not stopped.is_set():
+            Collector(store, session, goal).consume([feed(store.gid, [1, 2, 3])], {"id": store.gid})
+        (folder / f"{name}.done").touch()
+        results.put((name, session.reason or "Fixture completed"))
 
 
 class Fixture:
@@ -112,6 +147,27 @@ class StorageTests(Fixture, unittest.TestCase):
         Collector(self.a, self.session, 4).consume([page], {"id": A})
         self.assertEqual((self.a.count, self.a.get("cursor")), (3, "next"))
 
+    def test_incremental_feed_page_and_unrelated_pagination(self):
+        connection = ["node", "group_feed"]
+        docs = [{"incremental": [
+            {"path": [*connection, "edges", 0], "data": {"node": story(1)}},
+            {"path": ["comments", "page_info"], "data": {"has_next_page": False}},
+            {"path": [*connection, "page_info"], "data": {"has_next_page": True, "end_cursor": "next"}},
+        ]}]
+        Collector(self.a, self.session, None).consume(docs, {"id": A})
+        self.assertEqual((self.a.count, self.a.get("cursor")), (1, "next"))
+        Collector(self.a, self.session, None).consume([feed(A, [2], "")], {"id": A, "cursor": "next"})
+        self.assertEqual(self.a.get("feed_ended"), "1")
+        self.assertTrue(Collector(self.a, self.session, None).ended)
+
+    def test_conflicting_fragments_cannot_commit_cursor(self):
+        docs = [feed(A, [1]), {"path": ["node", "group_feed", "page_info"],
+                               "data": {"has_next_page": True, "end_cursor": "other"}}]
+        Collector(self.a, self.session, 10).consume(docs, {"id": A})
+        self.assertEqual(self.a.get("cursor"), "")
+        Collector(self.a, self.session, 10).consume([feed(A, [1])], {"id": A})
+        self.assertEqual(self.a.get("cursor"), "next")
+
     def test_limit_stops_both_and_persists(self):
         with self.assertRaises(Pause):
             parse_body('{"errors":[{"code":1675004}]}', self.session)
@@ -130,6 +186,14 @@ class StorageTests(Fixture, unittest.TestCase):
             with self.assertRaises(ValueError):
                 duo.targets({"A": self.a}, duo.settings(), args)
 
+    def test_configured_goals_allow_uncapped_b_and_resume(self):
+        with patch.object(duo, "SESSION", self.root):
+            groups = duo.settings()
+            args = SimpleNamespace(command="run", configured=True)
+            self.assertEqual(duo.targets(self.stores, groups, args), {A: 200000, B: None})
+            args.command = "resume"
+            self.assertEqual(duo.targets(self.stores, groups, args), {A: 200000, B: None})
+
     def test_import_idempotent_and_disjoint_export(self):
         v1 = self.root / "v1"
         raw, clean = v1 / "legacy_raw/merged_posts.jsonl", v1 / "final_valid/clean.jsonl"
@@ -141,7 +205,7 @@ class StorageTests(Fixture, unittest.TestCase):
             self.a.import_v1(v1)
         self.assertEqual(self.a.count, 2)
         self.assertEqual(self.a.next_url()[0], "2")
-        self.assertEqual(self.a.next_search(["書法"], 2012), ("書法", 2026))
+        self.assertEqual(self.a.next_search(["書法"], 2012), ("書法", datetime.now().year))
         with self.assertRaises(ValueError):
             self.b.import_v1(v1)
         self.a.ingest([row(2)], "url", 10)
@@ -177,6 +241,7 @@ class StorageTests(Fixture, unittest.TestCase):
         page["data"]["node"]["group_feed"]["edges"] = [dict(node=node)]
         Collector(self.a, self.session, 1).consume([page], {"id": A})
         self.assertEqual(self.a.count, 1)
+        self.assertEqual(self.a.status()["with_photo_evidence"], 1)
         saved = self.a.publish() / "clean.jsonl"
         self.assertEqual(len(saved.read_text(encoding="utf-8").splitlines()), 1)
         self.assertEqual(list(json.loads(saved.read_text(encoding="utf-8"))),
@@ -210,23 +275,22 @@ class StorageTests(Fixture, unittest.TestCase):
         self.assertEqual(self.a.count, 2)
 
 
-class ParallelTests(Fixture, unittest.IsolatedAsyncioTestCase):
-    async def test_both_active_before_either_finishes(self):
-        ready = asyncio.Barrier(2)
-        async def launch(name, db):
-            await asyncio.wait_for(ready.wait(), 2)
-            Collector(db, self.session, 10).consume([feed(db.gid, range(12))], {"id": db.gid})
-            return "done"
-        results = await duo.supervise(self.stores, self.session, launch)
-        self.assertEqual(set(results), {"A", "B"})
-        self.assertEqual([s.count for s in self.stores.values()], [10, 10])
+class ParallelTests(Fixture, unittest.TestCase):
+    def launch(self, mode):
+        selected = {name: {"id": store.gid, "mode": mode} for name, store in self.stores.items()}
+        with patch.object(duo, "BASE", self.root), patch.object(duo, "SESSION", self.session.folder):
+            return duo.supervise(selected, {A: 1, B: None}, False, None, False, process_target=simulated_worker)
 
-    async def test_shared_pause_cancels_sibling(self):
-        async def launch(name, db):
-            if name == "A":
-                await asyncio.sleep(0)
-                self.session.pause("login")
-                return "paused"
-            await asyncio.sleep(60)
-        await asyncio.wait_for(duo.supervise(self.stores, self.session, launch), 2)
-        self.assertTrue(self.session.stop.is_set())
+    def test_both_start_and_b_continues_after_a_reaches_goal(self):
+        results, paused, interrupted = self.launch("normal")
+        self.assertEqual(results, {"A": "Fixture completed", "B": "Fixture completed"})
+        self.assertFalse(paused or interrupted)
+        self.assertEqual([s.status()["complete_posts"] for s in self.stores.values()], [1, 3])
+
+    def test_shared_rate_limit_stops_peer_and_persists(self):
+        results, paused, interrupted = self.launch("pause")
+        self.assertEqual(results, {"A": "Facebook HTTP 429", "B": "Peer paused"})
+        self.assertTrue(paused)
+        self.assertFalse(interrupted)
+        self.assertEqual(self.b.status()["complete_posts"], 0)
+        self.assertTrue((self.session.folder / "facebook_retry_after.txt").exists())

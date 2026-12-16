@@ -15,7 +15,9 @@ class BrowserTests(Fixture, unittest.IsolatedAsyncioTestCase):
         barrier = asyncio.Barrier(2)
         async with async_playwright() as pw:
             async def one(store):
-                browser = await pw.chromium.launch(chromium_sandbox=True)
+                browser = await pw.chromium.launch(
+                    chromium_sandbox=True, executable_path=os.environ.get("DUO_TEST_CHROMIUM")
+                )
                 try:
                     context = await browser.new_context(offline=True)
                     gid = store.gid

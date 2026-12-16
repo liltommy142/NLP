@@ -1,7 +1,7 @@
 name: YC2 Duo offline checks
 on:
   push:
-    branches: [yc2-parallel-check]
+    branches: [yc2-parallel-check, yc2-duo-rebuild]
     paths: ['projectCK/yc2duo/**', '.github/workflows/yc2-duo.yml']
 permissions:
   contents: read

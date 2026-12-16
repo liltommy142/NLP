@@ -64,6 +64,7 @@ class Store:
             PRAGMA journal_mode=WAL;
             PRAGMA synchronous=FULL;
             CREATE TABLE IF NOT EXISTS posts(pid TEXT PRIMARY KEY, body TEXT, source TEXT);
+            CREATE TABLE IF NOT EXISTS photos(pid TEXT PRIMARY KEY, host TEXT NOT NULL, width REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS legacy(pid TEXT PRIMARY KEY, body TEXT, state TEXT, retry REAL);
             CREATE INDEX IF NOT EXISTS pending ON legacy(state,retry);
             CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT);
@@ -89,18 +90,21 @@ class Store:
     def set(self, key, value):
         self.db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (key, value))
 
-    def ingest(self, rows, source, goal, cursor=None, completed=None):
+    def ingest(self, rows, source, goal, cursor=None, completed=None, *, evidence=None):
         """Stop mid-page without advancing past the uncommitted suffix."""
         added = duplicates = recovered = 0
         with self.db:
             for row in rows:
-                if self.count + added >= goal:
+                if goal is not None and self.count + added >= goal:
                     break
                 pid = identity(row, self.gid)
                 if should_skip_caption(row["caption"]):
                     raise ValueError("Rejected caption cannot enter the archive")
                 inserted = self.db.execute("INSERT OR IGNORE INTO posts VALUES(?,?,?)",
                                            (pid, encode(row), source)).rowcount
+                if evidence and (photo := evidence.get(pid)):
+                    self.db.execute("INSERT OR IGNORE INTO photos VALUES(?,?,?)",
+                                    (pid, photo["host"], photo["width"]))
                 if not inserted:
                     duplicates += 1
                     continue
@@ -109,6 +113,7 @@ class Store:
             else:
                 if cursor is not None:
                     self.set("cursor", cursor)
+                    self.set("feed_ended", "0" if cursor else "1")
                 if completed:
                     self.db.execute("INSERT OR REPLACE INTO searches VALUES(?,?,1,0)", completed)
         self.count += added
@@ -189,9 +194,21 @@ class Store:
         states = dict(self.db.execute("SELECT state,count(*) FROM legacy GROUP BY state"))
         return dict(group=self.gid, complete_posts=sum(sources.values()), sources=sources,
                     notclean=states.get("pending", 0)+states.get("excluded", 0),
-                    pending=states.get("pending", 0), excluded=states.get("excluded", 0))
+                    pending=states.get("pending", 0), excluded=states.get("excluded", 0),
+                    feed_checkpoint=bool(self.get("cursor")), feed_ended=self.get("feed_ended") == "1",
+                    with_photo_evidence=self.db.execute("SELECT count(*) FROM photos").fetchone()[0])
+
+    def validate(self):
+        count = 0
+        for pid, body in self.db.execute("SELECT pid,body FROM posts"):
+            row = json.loads(body)
+            if identity(row, self.gid) != pid or should_skip_caption(row["caption"]):
+                raise ValueError(f"Invalid clean post {pid}")
+            count += 1
+        return {"group": self.gid, "complete_posts": count, "valid": True}
 
     def publish(self, pair=False):
+        self.validate()
         stats = self.status()
         with TemporaryDirectory(dir=self.final) as tmp:
             stage = Path(tmp) / "files"
