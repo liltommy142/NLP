@@ -8,17 +8,10 @@ from pathlib import Path
 from typing import Iterable
 
 from .models import CommitResult, CrawlPlan, ParsedPage, Post, SessionState
+from .validation import validate_photo_evidence, validate_post
 
 
 SCHEMA_VERSION = "1"
-
-
-def validate_photo_evidence(post: Post) -> None:
-    if post.photo_width is None and post.photo_format is None:
-        return  # Records collected before photo evidence was stored.
-    if (type(post.photo_width) is not int or post.photo_width <= 400
-            or post.photo_format not in ("jpg", "jpeg", "png")):
-        raise ValueError(f"Invalid photo evidence for post {post.post_id}")
 
 
 class Store:
@@ -53,6 +46,30 @@ class Store:
                 first_seen REAL NOT NULL,
                 PRIMARY KEY(post_id, reason, detail)
             );
+            CREATE TABLE IF NOT EXISTS legacy_posts(
+                post_id TEXT PRIMARY KEY,
+                url TEXT NOT NULL,
+                caption TEXT NOT NULL,
+                date TEXT NOT NULL,
+                author TEXT NOT NULL,
+                issue TEXT NOT NULL,
+                recovered INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS legacy_imports(
+                digest TEXT PRIMARY KEY,
+                imported_at REAL NOT NULL
+            );
+            CREATE VIEW IF NOT EXISTS legacy_review AS
+                SELECT l.*,
+                    CASE WHEN p.post_id IS NOT NULL THEN 'in_clean'
+                         WHEN l.issue <> '' THEN 'excluded_caption'
+                         WHEN EXISTS (SELECT 1 FROM rejections r WHERE r.post_id=l.post_id)
+                            THEN 'rejected_by_feed'
+                         ELSE 'pending_photo_check' END AS state
+                FROM legacy_posts l LEFT JOIN posts p ON p.post_id=l.post_id;
+            CREATE VIEW IF NOT EXISTS legacy_pending AS
+                SELECT post_id,url,caption,date,author FROM legacy_review
+                WHERE state='pending_photo_check';
             CREATE TABLE IF NOT EXISTS checkpoints(
                 stream TEXT PRIMARY KEY,
                 cursor TEXT NOT NULL,
@@ -119,7 +136,7 @@ class Store:
     ) -> CommitResult:
         if not page.complete:
             raise ValueError("Refusing to commit a page without a verified boundary")
-        inserted = duplicates = rejected = 0
+        inserted = duplicates = rejected = recovered = legacy_matches = 0
         truncated = False
         now = time.time()
         with self.db:
@@ -138,6 +155,15 @@ class Store:
                 inserted += rowcount
                 duplicates += int(not rowcount)
                 validate_photo_evidence(post)
+                if self.db.execute("SELECT 1 FROM legacy_posts WHERE post_id=?", (post.post_id,)).fetchone():
+                    legacy_matches += 1
+                    if rowcount:
+                        # Only a newly verified feed record can promote an archive ID.
+                        validate_post(post, self.group_id)
+                        if post.photo_width is None:
+                            raise ValueError("Cannot recover a legacy post without photo evidence")
+                        self.db.execute("UPDATE legacy_posts SET recovered=1 WHERE post_id=?", (post.post_id,))
+                        recovered += 1
                 if post.photo_width is not None:
                     # Backfill evidence on replay without replacing the original post.
                     self.db.execute(
@@ -169,7 +195,7 @@ class Store:
                     "INSERT OR REPLACE INTO checkpoints VALUES(?,?,?,?)",
                     (source, page.next_cursor, int(page.ended), now),
                 )
-        return CommitResult(inserted, duplicates, rejected)
+        return CommitResult(inserted, duplicates, rejected, recovered, legacy_matches)
 
     def start_session(self, goal: int, max_pages: int, max_minutes: int) -> CrawlPlan:
         start = self.count
@@ -235,7 +261,26 @@ class Store:
         ):
             yield Post(*row)
 
+    def legacy_status(self) -> dict[str, int]:
+        counts = dict(indexed=0, in_clean=0, pending_photo_check=0, excluded_caption=0,
+                      rejected_by_feed=0, recovered=0)
+        for state, total, recovered in self.db.execute(
+            "SELECT state,count(*),sum(recovered) FROM legacy_review GROUP BY state"
+        ):
+            counts[state] = total
+            counts["indexed"] += total
+            counts["recovered"] += recovered
+        return counts
+
     def status(self) -> dict[str, object]:
+        # An ID may move from pending to clean while another process reads status.
+        self.db.execute("SAVEPOINT status_snapshot")
+        try:
+            return self._status()
+        finally:
+            self.db.execute("RELEASE status_snapshot")
+
+    def _status(self) -> dict[str, object]:
         rejection_counts = {row[0]: row[1] for row in self.db.execute(
             "SELECT reason,count(*) FROM rejections GROUP BY reason ORDER BY reason"
         )}
@@ -243,9 +288,13 @@ class Store:
             "SELECT id,started,finished,start_count,goal,state,reason FROM sessions ORDER BY id DESC LIMIT 1"
         ).fetchone()
         cursor, ended = self.cursor()
+        legacy = self.legacy_status()
+        clean = self.count
         return {
             "group_id": self.group_id,
-            "complete_posts": self.count,
+            "complete_posts": clean,
+            "legacy": legacy,
+            "unique_known_ids": clean + legacy["indexed"] - legacy["in_clean"],
             "feed_cursor_saved": bool(cursor),
             "feed_ended": ended,
             "rejections": rejection_counts,

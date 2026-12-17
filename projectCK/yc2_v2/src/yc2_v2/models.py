@@ -44,6 +44,12 @@ class CommitResult:
     inserted: int
     duplicates: int
     rejected: int
+    recovered: int = 0
+    legacy_matches: int = 0
+
+    @property
+    def new_posts(self) -> int:
+        return self.inserted - self.recovered
 
 
 @dataclass(frozen=True, slots=True)

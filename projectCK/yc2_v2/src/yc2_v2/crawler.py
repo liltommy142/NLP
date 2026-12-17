@@ -176,6 +176,8 @@ class FeedCollector:
                 self.received += 1
                 self.logger.info("page committed", extra={"fields": {
                     "inserted": result.inserted, "duplicates": result.duplicates,
+                    "new_posts": result.new_posts, "recovered": result.recovered,
+                    "legacy_matches": result.legacy_matches,
                     "rejected": result.rejected, "total": self.total,
                 }})
                 self.policy.committed_page()

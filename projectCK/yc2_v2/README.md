@@ -32,6 +32,44 @@ Muốn **bắt đầu mục tiêu mới**, dùng một trong hai lệnh sau. `--
 - HTTP 401/403, trang đăng nhập hoặc checkpoint của Facebook cần người dùng xử lý. HTTP 429/503 áp dụng `Retry-After` nếu hợp lệ. Mã GraphQL 1675004 và trường hợp thiếu thời gian chờ dùng một giờ. Kiểm tra `cooldown_until` trong `status` trước khi chạy lại.
 - Ctrl+C để ngừng. Có thể dùng lại `resume --auto` sau khi xử lý nguyên nhân. Mã thoát 0 cho biết lệnh thành công, 2 cho biết phiên đang tạm dừng hoặc chưa đủ mục tiêu, 1 báo lỗi cấu hình hoặc vận hành, 130 do Ctrl+C.
 
+## Đối chiếu JSONL từ các bản YC2 trước
+
+Mỗi lần gọi `run` hoặc `resume`, V2 tự kiểm tra các tệp `merged_posts*.jsonl` trong thư mục cha của thư mục chứa `config.toml`. Với cấu trúc mặc định, cả hai tệp `projectCK/merged_posts_group_A.jsonl` và `projectCK/merged_posts_group_B.jsonl` được đọc. Chỉ ID có URL Facebook đúng nhóm đang cấu hình mới được ghi vào SQLite. `plan` liệt kê các tệp tự động. `status` chỉ đọc trạng thái đã lưu.
+
+Để nhập thêm các tệp rời từ YC2 cũ và Duo, chạy tại `projectCK\yc2_v2`. Dừng crawler bằng Ctrl+C trước khi nhập thật. Các lệnh nhập chạy ngoại tuyến, giữ nguyên checkpoint, mục tiêu phiên, thời gian chờ và các tệp gốc.
+
+```powershell
+$py = '.\.venv\Scripts\python.exe'
+# Xem trước trên bản sao SQLite tạm
+& $py -X utf8 -m yc2_v2 import-legacy --root .. --dry-run
+
+# Quét projectCK và các thư mục con, gồm kho .runs của YC2 cũ và Duo
+& $py -X utf8 -m yc2_v2 import-legacy --root ..
+if ($LASTEXITCODE -ne 0) { throw 'Nhập kho chưa thành công.' }
+& $py -X utf8 -m yc2_v2 status
+```
+
+Không truyền đường dẫn thì `import-legacy` dùng cùng danh sách tự động với `run`. Để chọn nguồn riêng, có thể lặp `--input` cho từng tệp và `--root` cho từng thư mục ở các bản checkout khác. Ví dụ `import-legacy --input ..\merged_posts_group_A.jsonl --root ..\yc2\.runs`. Khi quét đệ quy, chương trình bỏ qua thư mục dữ liệu của chính V2 hiện tại, log trong `.runs/logs`, môi trường ảo và thư mục Git. Các tệp JSONL khác định dạng có thể làm tăng `invalid_rows`.
+
+Kho lịch sử là kho tích lũy. Chương trình bỏ qua nội dung đã nhập theo SHA-256 (`unchanged_files`). Một tệp đổi tên vẫn có cùng nội dung. Xóa tệp gốc không xóa ID đã lưu. Một bản có caption hợp lệ có thể thay bản bị loại của cùng ID. Bài sạch đã có không bị ghi đè. Các dòng sai URL, ID mâu thuẫn, ngày sai hoặc thiếu metadata được đếm riêng. ID GraphQL được chuẩn hóa trước khi so với ID số trên URL.
+
+### Đọc kết quả
+
+| Trường | Ý nghĩa |
+|---|---|
+| `complete_posts` | Tổng số bài trong bảng `posts`. Chỉ số này được dùng cho mục tiêu 200.000 bài. |
+| `legacy.indexed` | Số ID duy nhất của nhóm trong kho JSONL đã nhập. |
+| `legacy.in_clean` | Số ID giao nhau giữa kho JSONL và `posts`, gồm cả bài đã có trước lần nhập. |
+| `legacy.pending_photo_check` | Qua lọc caption, đang chờ kiểm tra ảnh. Danh sách nằm trong view SQLite `legacy_pending`. |
+| `legacy.excluded_caption` | Chưa có trong `posts` và caption kho cũ bị loại. |
+| `legacy.rejected_by_feed` | Qua lọc caption cũ nhưng đã bị từ chối khi cào và chưa được chấp nhận lại. |
+| `legacy.recovered` | Số bài chuyển vào `posts` sau khi đã biết ID trong JSONL. Đây là một phần của `in_clean`. |
+| `unique_known_ids` | Số ID khác nhau trong hai kho, bằng `complete_posts + legacy.indexed - legacy.in_clean`. Gồm cả ID chưa đạt chuẩn. |
+
+Trong log từng trang, `inserted = new_posts + recovered`. `new_posts` là bài mới ở cả hai kho, `recovered` là bài cũ vừa đạt chuẩn và `duplicates` là bài đã có trong `posts`. `legacy_matches` cho biết bao nhiêu bài đạt chuẩn được xử lý trên trang đó có ID trong JSONL, kể cả bài đã sạch. Không cộng trường này vào `inserted`.
+
+Nhập JSONL không làm tăng `complete_posts`. Khi feed gặp lại bài cũ và xác nhận đủ điều kiện, V2 dùng dữ liệu của bài đang cào để cập nhật kho sạch. Cờ ảnh tự khai trong JSONL không được dùng làm bằng chứng. V2 không tự mở từng URL đang chờ nên có thể còn ID chưa được gặp lại. Bản xuất `clean.jsonl` vẫn có đúng năm trường và không chứa các bài chỉ nằm trong hàng chờ.
+
 ## Cài mới trên Windows
 
 ```powershell

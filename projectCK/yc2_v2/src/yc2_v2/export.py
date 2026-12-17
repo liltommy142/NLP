@@ -2,30 +2,14 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TextIO
 
-from .models import FIELDS, Post
-from .parser import group_post_url_parts
-from .rules import should_skip_caption
-from .storage import Store, validate_photo_evidence
-
-
-def validate_post(post: Post, group_id: str) -> None:
-    if group_post_url_parts(post.url) != (group_id, post.post_id):
-        raise ValueError(f"Inconsistent URL for post {post.post_id}")
-    reason = should_skip_caption(post.caption)
-    if reason:
-        raise ValueError(f"Invalid caption for post {post.post_id}: {reason}")
-    if not post.author.strip():
-        raise ValueError(f"Missing author for post {post.post_id}")
-    if not re.fullmatch(r"\d{4}/\d{2}/\d{2}", post.date):
-        raise ValueError(f"Invalid date for post {post.post_id}")
-    datetime.strptime(post.date, "%Y/%m/%d")
-    validate_photo_evidence(post)
+from .models import FIELDS
+from .storage import Store
+from .validation import validate_post
 
 
 def validate_store(store: Store, *, output: TextIO | None = None) -> dict[str, object]:

@@ -14,6 +14,7 @@ from .checkpoint import WriterLock
 from .config import AppConfig, load_config
 from .crawler import run_collection
 from .export import export_store, validate_store
+from .legacy import import_archives, preview_archives, sources
 from .logging import configure_logging
 from .models import CrawlPlan, SessionState
 from .policy import CrawlStopped, PageBudgetExhausted
@@ -61,6 +62,10 @@ def run_crawler(config: AppConfig, args: argparse.Namespace, *, resume: bool) ->
     logger = configure_logging(config.paths.logs, verbose=args.verbose)
     with WriterLock(config.paths.session), Store(config.paths.database, config.group_id) as store:
         store.check_cooldown()
+        archives = sources(config)
+        if archives:
+            summary = import_archives(store, archives)
+            logger.info("Legacy archives synchronized", extra={"fields": summary})
         if resume:
             plan = store.resume_session()
         else:
@@ -109,10 +114,21 @@ def execute(args: argparse.Namespace) -> int:
             "max_pages": config.crawl.max_pages_per_run,
             "max_minutes": config.crawl.max_minutes_per_run,
             "database": config.paths.database,
+            "automatic_archives": sources(config),
         })
         return 0
     if args.command in {"run", "resume"}:
         return run_crawler(config, args, resume=args.command == "resume")
+    if args.command == "import-legacy":
+        paths = sources(config, args.input, args.root)
+        if not paths:
+            raise ValueError("No legacy JSONL files found. Specify --input FILE or --root FOLDER.")
+        if args.dry_run:
+            _print(preview_archives(config, paths))
+            return 0
+        with WriterLock(config.paths.session), Store(config.paths.database, config.group_id) as store:
+            _print(import_archives(store, paths))
+        return 0
     with Store(config.paths.database, config.group_id) as store:
         if args.command == "status":
             _print(store.status())
@@ -132,6 +148,10 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("status")
     commands.add_parser("validate")
     commands.add_parser("export")
+    legacy = commands.add_parser("import-legacy", help="Index legacy JSONL for this group offline")
+    legacy.add_argument("--input", type=Path, action="append", help="Specific JSONL file (repeatable)")
+    legacy.add_argument("--root", type=Path, action="append", help="Scan a folder recursively (repeatable)")
+    legacy.add_argument("--dry-run", action="store_true", help="Report projected counts on a temporary snapshot")
     doctor_cmd = commands.add_parser("doctor")
     doctor_cmd.add_argument("--show", action="store_true")
     run = commands.add_parser("run")
