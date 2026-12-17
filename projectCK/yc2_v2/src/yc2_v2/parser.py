@@ -191,12 +191,42 @@ def feed_nodes(value: Any) -> Iterable[dict[str, Any]]:
 
 
 def feed_page_info(payload: dict[str, Any]) -> dict[str, Any]:
-    for path in (("data", "node", "group_feed"), ("data", "group", "group_feed"),
-                 ("data", "group_feed"), ("data", "feed")):
+    paths = (
+        (),
+        ("data",),
+        ("data", "node", "group_feed"),
+        ("data", "group", "group_feed"),
+        ("data", "group_feed"),
+        ("data", "feed"),
+    )
+
+    for path in paths:
         info = nested_object(payload, *path, "page_info")
         if info:
             return info
+
+    fragment_path = payload.get("path")
+    data = payload.get("data")
+
+    if isinstance(fragment_path, list) and isinstance(data, dict):
+        allowed = (
+            ["node", "group_feed"],
+            ["group", "group_feed"],
+            ["group_feed"],
+            ["feed"],
+        )
+
+        for path in allowed:
+            if fragment_path == path:
+                info = data.get("page_info")
+                if isinstance(info, dict):
+                    return info
+
+            if fragment_path == path + ["page_info"]:
+                return data
+
     return {}
+
 
 
 def parse_feed_payloads(payloads: Iterable[dict[str, Any]], group_id: str, *, scoped: bool) -> ParsedPage:
@@ -231,7 +261,20 @@ def parse_feed_payloads(payloads: Iterable[dict[str, Any]], group_id: str, *, sc
     has_next = info.get("has_next_page")
     cursor = info.get("end_cursor")
     valid_boundary = page_scoped and (has_next is False or (has_next is True and isinstance(cursor, str) and cursor))
-    complete = not damaged and valid_boundary
+    complete = bool(not damaged and valid_boundary)
+    if not complete:
+        print("[PARSER DEBUG]", {
+            "infos_count": len(infos),
+            "infos_consistent": bool(infos) and all(
+                x == infos[0] for x in infos
+            ),
+            "damaged": damaged,
+            "page_scoped": page_scoped,
+            "has_next_page": has_next,
+            "cursor_exists": bool(cursor),
+            "cursor_type": type(cursor).__name__,
+            "valid_boundary": bool(valid_boundary),
+        })
     return ParsedPage(tuple(posts.values()), tuple(rejections),
                       "" if complete and has_next is False else cursor if complete else None,
                       bool(complete and has_next is False), complete)

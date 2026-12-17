@@ -17,10 +17,6 @@ from .models import SessionState
 from .policy import AuthenticationRequired, BudgetExhausted, CrawlStopped, RateLimited
 from .storage import Store
 
-
-ROOT = Path(__file__).resolve().parents[2]
-
-
 def _print(value: object) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2, default=str))
 
@@ -91,7 +87,7 @@ def execute(args: argparse.Namespace) -> int:
 
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(description="YC2 V2 single-group collector")
-    root.add_argument("--config", type=Path, default=ROOT / "config.toml")
+    root.add_argument("--config", type=Path, default=Path.cwd() / "config.toml")
     root.add_argument("--verbose", action="store_true")
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("plan")
