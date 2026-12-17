@@ -35,9 +35,6 @@ from core.yc2_browser import StartupError, add_cookies, load_cookies
 from core.yc2_filter import HAN, post_issue, caption_issue
 from core.yc2_progress import (Progress, complete_metadata, facebook_post_id, group_post_url_parts,
                           load_known_ids, save_session_cookies, is_rate_error, respect_retry_after, check_cooldown)
-# from ocr_api.clc_ocr import clc_ocr, clc_ocr_compare
-# from util.utils import update_data
-# from util.multiple_api import call_api
 
 load_dotenv()
 
@@ -53,7 +50,6 @@ OUTPUT_DIR     = Path(os.getenv("OUTPUT_DIR", "/data")).resolve()  # luon absolu
 HEADLESS       = os.getenv("HEADLESS", "1") != "0"
 MAX_DUPES_STOP = int(os.getenv("MAX_DUPES_STOP", "300"))
 MAX_RESTARTS   = int(os.getenv("MAX_RESTARTS", "0"))     # 0 = khong gioi han
-IMAGE_PATH = Path(os.getenv("IMAGE_PATH", "/data")).resolve()  # luon absolute
 
 # Telegram
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
@@ -75,31 +71,13 @@ DRY_RUN           = os.getenv("DRY_RUN", "0") == "1"               # chi dem bai
 INJECT_WAIT       = int(os.getenv("INJECT_WAIT", "60"))                # cho toi da N giay de chen cursor; qua han thi bo
 _empty_sessions = 0
 DOM_PRUNE_EVERY   = 50      # don DOM moi N buoc cuon
-CALL_TIMEOUT      = int(os.getenv("CALL_TIMEOUT", "90"))    # 1 lan goi OCR/phonetic (blocking) toi da N giay
+CALL_TIMEOUT      = int(os.getenv("CALL_TIMEOUT", "90"))
 POST_TIMEOUT      = int(os.getenv("POST_TIMEOUT", "600"))    # deadline toi thieu cho xu ly mot bai
-OCR_CONCURRENCY   = int(os.getenv("OCR_CONCURRENCY", "3"))  # so lan goi OCR/phonetic dong thoi
 CALL_RETRIES      = 2
 LOOP_FOREVER      = os.getenv("LOOP_FOREVER", "0") == "1"      # het feed/cham vung cu -> nghi roi cao lai tu dau feed
 LOOP_SLEEP        = int(os.getenv("LOOP_SLEEP", "600"))         # nghi N giay truoc khi quet lai
 SESSION_MAX_MIN   = int(os.getenv("SESSION_MAX_MIN", "30"))     # phien song toi da N phut roi tu mo lai (chong ro ri RAM)
 _from_top = False   # True: phien ke tiep bo qua checkpoint, quet tu dau feed de lay bai moi
-_sem = None
-
-async def blocking(fn, *args):
-    """Chay ham dong bo (requests/SDK) o thread rieng + timeout -> khong chan event loop,
-    khong treo vo han. Tra ve (ket_qua, None) hoac (None, loi). Thu lai CALL_RETRIES lan."""
-    global _sem
-    if _sem is None: _sem = asyncio.Semaphore(OCR_CONCURRENCY)
-    err = None
-    for a in range(CALL_RETRIES):
-        try:
-            async with _sem:
-                return await asyncio.wait_for(asyncio.to_thread(fn, *args), CALL_TIMEOUT), None
-        except Exception as e:
-            err = e if str(e) else TimeoutError(f"{fn.__name__} qua {CALL_TIMEOUT}s")
-            await asyncio.sleep(2 * (a + 1))
-    return None, err
-
 GROUP_ID = re.search(r"/groups/(\d+)", GROUP_URL)
 GROUP_ID = GROUP_ID.group(1) if GROUP_ID else ""
 
@@ -402,16 +380,8 @@ class State:
         return self.progress is not None and time.monotonic() - self.last_saved_t > NO_POST_STOP
 
 
-async def save_post(conn, pid, caption, image_urls, state):
-    """
-    Schema:
-      {
-        "id": "<post_id GraphQL hien tai>",
-        "post_id": "<post_url>",
-        "label": "<caption>",
-        "image": "/absolute/path/to/xxx.jpg"
-      }
-    """
+async def save_post(pid, caption, image_urls, state):
+    """One record per downloaded image in the optional image mode."""
     # thu muc con theo pid de tranh trung ten file
     safe_pid = pid.replace(":", "_").replace("=", "_")
     folder = OUTPUT_DIR / safe_pid
@@ -425,23 +395,13 @@ async def save_post(conn, pid, caption, image_urls, state):
 
     with open(POSTS_JSONL, "a", encoding="utf-8") as f:
         for img_path in files:
-            ocr_text = []
             record = {
                 "id": pid,              # post_id cu (GraphQL id)
                 "post_id": post_url,    # post_url
                 "caption": caption,
                 "image": img_path,
-                "ocr_text": ocr_text
+                "ocr_text": []
             }
-            # record, err = await blocking(update_data, record)  # <-- thêm phonetic + ground_truth
-            # if err:
-            #     failed = True
-            #     print(f"  [!] update_data loi {pid} | {Path(img_path).name}: {err!r}", flush=True)
-            #     continue
-            # if not str(record.get("ground_truth") or "").strip():
-            #     print(f"  [-] Bỏ record ground_truth rỗng: {pid} | {img_path}", flush=True)
-            #     continue
-
             json.dump(record, f, ensure_ascii=False)
             f.write("\n")
             f.flush()
@@ -695,7 +655,7 @@ async def handle_response(response, state, conn):
             state.post_timeout = max(state.post_timeout, timeout)
             state.tasks.append(asyncio.create_task(
                 run_background_task(
-                    save_post(conn, pid, caption, images, state), f"save_post {pid}",
+                    save_post(pid, caption, images, state), f"save_post {pid}",
                     timeout=timeout, on_failure=lambda: unmark_scraped(conn, pid),
                 )
             ))

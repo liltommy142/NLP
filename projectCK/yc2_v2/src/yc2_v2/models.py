@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
 
 
 FIELDS = ("post_id", "url", "caption", "date", "author")
@@ -67,6 +66,3 @@ class SessionState(StrEnum):
     STOPPED = "stopped"
     PAUSED = "paused"
     FAILED = "failed"
-
-
-JsonObject = dict[str, Any]

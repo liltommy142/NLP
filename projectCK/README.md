@@ -3,30 +3,36 @@
 | Phần | Công việc | Hướng dẫn |
 | --- | --- | --- |
 | YC1 | Căn chữ Hán–Nôm từ caption vào khung trên ảnh, duyệt và xuất JSONL | [Streamlit, CLI và Docker](yc1/README.md) |
-| YC2 | Thu thập bài Facebook, kiểm tra dữ liệu và tiếp tục từ checkpoint | [PowerShell, định dạng JSONL và Docker](yc2/README.md) |
-| YC2 V2 | Collector một nhóm, SQLite và checkpoint nguyên tử | [Kiến trúc, cài đặt và CLI](yc2_v2/README.md) |
+| YC2 V2 | Kho chính, gộp dữ liệu, cào tiếp và xuất JSONL | [Lệnh gộp và kiểm kê](yc2_v2/README.md#kho-chung-yc2) |
+| YC2 V1 | Tìm theo từ khóa, kiểm tra URL cũ, đăng nhập và Docker | [Công cụ V1](yc2/README.md) |
+| YC2 Duo | Thu thập hai nhóm song song | [Công cụ Duo](yc2duo/README.md) |
 
-## Cấu trúc thư mục
+## Kho dữ liệu YC2
+
+Dừng các tiến trình đang cào trước khi gộp. Trong PowerShell tại `projectCK`, chạy với môi trường và cấu hình V2 hiện có.
+
+```powershell
+Set-Location .\yc2_v2
+& .\.venv\Scripts\python.exe -X utf8 -m yc2_v2 merge --both
+```
+
+Mở `yc2_v2/.runs/merged/` để lấy một bản tổng hợp cho mỗi nhóm. Kho tổng hợp gồm cả bài đang chờ kiểm tra và bài bị loại. Xem [cách xuất dữ liệu đã qua bộ lọc V2](yc2_v2/README.md#kiểm-định-và-xuất-jsonl) khi cần báo cáo tiến độ. Các thư mục dữ liệu cũ vẫn là nguồn đối chiếu.
 
 ```text
 projectCK/
-├── reference/      Tài liệu và mã mẫu của giảng viên
-├── yc1/
-│   ├── scripts/    Streamlit, chuẩn hóa caption và xác minh JSONL
-│   ├── input/      JSONL và ảnh gốc, tạo trên máy khi cần
-│   └── output/     JSONL đã xử lý, tạo khi chạy
-├── yc2/
-    ├── code/                Lệnh chạy Python và thư viện dùng chung trong core/
-    ├── tests/               Kiểm thử checkpoint và lọc trùng
-    ├── keyword/             Trích xuất và xếp hạng từ khóa
+├── reference/         Tài liệu và mã mẫu của giảng viên
+├── yc1/               Streamlit, OCR và căn chỉnh caption
+├── yc2/               Công cụ V1 và dữ liệu cũ trong .runs/
+├── yc2duo/            Duo và kho từng nhóm trong .runs/
+└── yc2_v2/
+    ├── archives/      Hai JSONL gốc đã có trên Git
+    ├── src/yc2_v2/    Mã Python và CLI
+    ├── tests/         Kiểm thử ngoại tuyến
     └── .runs/
-        ├── legacy_raw/      Kho thô cần xác minh
-        ├── new_crawl/       Phiên cào và checkpoint
-        └── final_valid/     clean.jsonl và báo cáo kiểm định
-└── yc2_v2/                  Bản xây mới độc lập cho một nhóm Facebook
-    ├── src/yc2_v2/          Parser, crawler, SQLite, policy và CLI
-    ├── tests/               Unit, integration và browser test ngoại tuyến
-    └── .runs/               Database, phiên, log và bản xuất cục bộ
+        ├── crawler.sqlite3   Dữ liệu và checkpoint của nhóm đang cào
+        ├── groups/           SQLite riêng của nhóm còn lại khi gộp cả hai
+        ├── merged/           Tệp tổng hợp theo nhóm
+        └── exports/          Các lần xuất bài đã qua bộ lọc V2
 ```
 
 ## Tài liệu của giảng viên

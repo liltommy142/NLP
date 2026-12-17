@@ -2,6 +2,7 @@
 
 import json
 import logging
+import sqlite3
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -188,3 +189,93 @@ class LegacyTests(unittest.TestCase):
         self.assertEqual(self.db.legacy_status()["indexed"], 2)
         self.assertEqual(self.db.count, 0)
         self.assertEqual(self.db.status()["last_session"]["goal"], 10)
+
+    def test_merge_unifies_interrupted_session_and_history_without_promoting_pending(self):
+        write(self.archive, post(1), post(1), post(2), post(3), post(4, caption="書"), post(5))
+        first = replace(post(1, caption="新書法作品"), photo_width=None, photo_format=None)
+        plan = self.db.start_session(5317, 100, 30)
+        self.db.commit_page(page(first, post(2), post(6), rejected=(Rejection("5", "no_large_photo"),)))
+        self.db.finish_session(plan.session_id, SessionState.STOPPED, "Interrupted")
+        before = self.db.status()
+        self.assertEqual(self.command("merge"), 0)
+        report = json.loads(self.output.getvalue())
+        self.assertEqual(report["by_state"], {
+            "v2_with_photo": 2, "v2_unverified": 1, "pending_photo_check": 1,
+            "excluded_caption": 1, "rejected_by_feed": 1,
+        })
+        self.assertEqual((report["rows"], report["complete_posts"]), (6, 3))
+        path = Path(report["output"])
+        original = path.read_bytes()
+        rows = [json.loads(line) for line in original.splitlines()]
+        self.assertTrue(all(tuple(row) == FIELDS for row in rows))
+        self.assertEqual([r["post_id"] for r in rows], list("123456"))
+        self.assertEqual(rows[0], first.as_dict())
+        self.assertEqual(self.command("merge"), 0)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self.db.status()["last_session"], before["last_session"])
+        self.assertEqual(self.db.cursor(), ("p1", False))
+        self.assertEqual(self.db.resume_session(), plan)
+        self.db.commit_page(page(post(3, caption="回收舊文章"), post(7)))
+        self.assertEqual(self.command("merge"), 0)
+        rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+        self.assertEqual([r["post_id"] for r in rows], list("1234567"))
+        self.assertEqual(rows[2]["caption"], "回收舊文章")
+
+    def test_both_groups_separate_and_include_unexported_duo_and_external_v2(self):
+        seed = self.path.parent / "archives" / self.archive.name
+        write(seed, post(1), post(1, OTHER))
+        self.assertIn(seed, sources(self.config))
+        duo = self.root / "yc2duo" / ".runs" / "new_crawl" / GROUP / "history.db"
+        duo.parent.mkdir(parents=True)
+        db = sqlite3.connect(duo)
+        try:
+            db.executescript("CREATE TABLE meta(k TEXT, v TEXT); CREATE TABLE posts(pid TEXT,body TEXT);"
+                             "CREATE TABLE legacy(pid TEXT,body TEXT);")
+            db.execute("INSERT INTO meta VALUES('group',?)", (GROUP,))
+            db.execute("INSERT INTO posts VALUES('2',?)", (json.dumps(post(2).as_dict()),))
+            db.commit()
+        finally:
+            db.close()
+        with Store(self.root / "backup" / ".runs" / "crawler.sqlite3", OTHER) as db:
+            db.commit_page(page(post(3, OTHER)))
+        # Older V1 journals only contain IDs. They must not be treated as Duo.
+        v1 = self.root / "yc2" / ".runs" / "new_crawl" / "session" / "history.db"
+        v1.parent.mkdir(parents=True)
+        v1.write_bytes(b"unrelated")
+        self.command("merge", "--both")
+        report = json.loads(self.output.getvalue())
+        for gid, ids in ((GROUP, ["1", "2"]), (OTHER, ["1", "3"])):
+            rows = [json.loads(line) for line in Path(report[gid]["output"]).read_bytes().splitlines()]
+            self.assertEqual([row["post_id"] for row in rows], ids)
+            self.assertTrue(all(f"/groups/{gid}/" in row["url"] for row in rows))
+            self.assertEqual(report[gid]["complete_posts"], 0)
+        self.assertEqual(self.db.legacy_status()["indexed"], 2)
+        self.assertEqual(len(sources(self.config, roots=[self.root], databases=True)), 3)
+
+    def test_merge_preserves_previous_file_and_refuses_concurrent_writers(self):
+        write(self.archive, post(1))
+        with WriterLock(self.config.paths.session), self.assertRaisesRegex(ValueError, "already running"):
+            self.command("merge")
+        self.command("merge")
+        path = Path(json.loads(self.output.getvalue())["output"])
+        original = path.read_bytes()
+        write(self.archive, post(2))
+        with patch("yc2_v2.export.os.fsync", side_effect=OSError), self.assertRaises(OSError):
+            self.command("merge")
+        self.assertEqual(path.read_bytes(), original)
+        self.command("merge")
+        self.assertEqual(len(path.read_bytes().splitlines()), 2)
+        with self.db.db:
+            self.db.db.execute("DELETE FROM legacy_posts WHERE post_id='1'")
+        with self.assertRaisesRegex(ValueError, "missing from SQLite"):
+            self.command("merge")
+        self.assertEqual(len(path.read_bytes().splitlines()), 2)
+
+    def test_merge_list_is_read_only_and_never_reimports_output(self):
+        write(self.archive, post(1))
+        self.command("merge", "--list")
+        self.assertEqual(json.loads(self.output.getvalue())["inputs"], [str(self.archive)])
+        self.assertEqual(self.db.legacy_status()["indexed"], 0)
+        self.assertFalse((self.config.paths.runs / "merged").exists())
+        with self.assertRaisesRegex(ValueError, "into itself"):
+            self.command("merge", "--input", self.config.paths.database)

@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 import os
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TextIO
 
-from .models import FIELDS
+from .legacy_row import normalize_legacy
+from .models import FIELDS, Post
 from .storage import Store
 from .validation import validate_post
 
@@ -54,3 +56,44 @@ def export_store(store: Store, folder: Path) -> Path:
         )
         stage.rename(destination)
     return destination
+
+
+def export_merged(store: Store, folder: Path, expected: int) -> dict[str, object]:
+    """Publish one cumulative, five-field archive per group under the writer lock."""
+    folder.mkdir(parents=True, exist_ok=True)
+    destination = folder / f"all_posts_{store.group_id}.jsonl"
+    if destination.is_symlink():
+        raise ValueError("Refusing to replace a linked archive")
+    if expected == 0 and not destination.exists():
+        return {"output": None, "rows": 0, "by_state": {}}
+    counts: Counter[str] = Counter()
+    seen: set[str] = set()
+    with TemporaryDirectory(dir=folder) as temporary:
+        stage = Path(temporary) / destination.name
+        with stage.open("w", encoding="utf-8", newline="\n") as output:
+            for row in store.db.execute("SELECT * FROM all_posts ORDER BY post_id"):
+                post = Post(**{key: row[key] for key in FIELDS},
+                            photo_width=row["photo_width"], photo_format=row["photo_format"])
+                if row["state"].startswith("v2_"):
+                    validate_post(post, store.group_id)
+                else:
+                    # Recheck ID, group and metadata. Explicitly retain excluded captions.
+                    normalize_legacy(post.as_dict(), store.group_id)
+                if post.post_id in seen:
+                    raise ValueError("Duplicate ID in merged archive")
+                seen.add(post.post_id)
+                counts[row["state"]] += 1
+                output.write(json.dumps(post.as_dict(), ensure_ascii=False, separators=(",", ":")) + "\n")
+            output.flush()
+            os.fsync(output.fileno())
+        if not seen or len(seen) != expected:
+            raise ValueError("Empty or incomplete archive. Previous file preserved.")
+        # A moved/reset database must never shrink a previously published archive.
+        if destination.exists():
+            with destination.open(encoding="utf-8-sig") as previous:
+                for line in previous:
+                    record = json.loads(line)
+                    if not isinstance(record, dict) or str(record.get("post_id")) not in seen:
+                        raise ValueError("Previous archive has IDs missing from SQLite. Previous file preserved.")
+        stage.replace(destination)
+    return {"output": str(destination), "rows": len(seen), "by_state": dict(counts)}

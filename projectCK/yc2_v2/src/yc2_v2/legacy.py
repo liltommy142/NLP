@@ -1,4 +1,4 @@
-"""Offline, cumulative index of old YC2 JSONL files for one group."""
+"""Offline, cumulative index of YC2 archives for one group."""
 
 from __future__ import annotations
 
@@ -8,10 +8,12 @@ import os
 import sqlite3
 import time
 from collections import Counter
+from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from .archive_db import archive_rows
 from .config import AppConfig
 from .legacy_row import normalize_legacy
 from .storage import Store
@@ -21,17 +23,29 @@ def _raise_walk_error(error: OSError) -> None:
     raise error
 
 
-def sources(config: AppConfig, inputs: list[Path] | None = None, roots: list[Path] | None = None) -> list[Path]:
+def _archive_db(path: Path) -> bool:
+    # V1 also has history.db files, but these only hold a set of already seen IDs.
+    return (path.name == "history.db" and path.parent.name.isdecimal()
+            and path.parent.parent.name == "new_crawl") or (
+        path.name == "crawler.sqlite3" and path.parent.name == ".runs"
+    )
+
+
+def sources(config: AppConfig, inputs: list[Path] | None = None, roots: list[Path] | None = None,
+            *, databases: bool = False) -> list[Path]:
     """Prefer explicit files. Never recursively ingest V2's own exports or logs."""
     paths: dict[Path, None] = {}
     for path in inputs or ():
-        if not path.is_file() or path.suffix.lower() != ".jsonl":
-            raise ValueError(f"Expected a JSONL file: {path}")
+        if not path.is_file() or not (path.suffix.lower() == ".jsonl" or databases and _archive_db(path)):
+            raise ValueError(f"Invalid archive path: {path}")
+        if databases and path.resolve().is_relative_to(config.paths.runs):
+            raise ValueError("Cannot merge the current store into itself")
         paths[path.resolve()] = None
     if not inputs and not roots:
-        for path in sorted(config.paths.root.parent.glob("merged_posts*.jsonl")):
-            if path.is_file() and not path.is_symlink():
-                paths[path.resolve()] = None
+        for folder in (config.paths.root / "archives", config.paths.root.parent):
+            for path in sorted(folder.glob("merged_posts*.jsonl")):
+                if path.is_file() and not path.is_symlink():
+                    paths[path.resolve()] = None
     for root in roots or ():
         if not root.is_dir():
             raise ValueError(f"Missing archive folder: {root}")
@@ -48,7 +62,9 @@ def sources(config: AppConfig, inputs: list[Path] | None = None, roots: list[Pat
             ))
             for name in sorted(files):
                 path = folder / name
-                if path.suffix.lower() == ".jsonl" and not path.is_symlink() and path.is_file():
+                if (path.suffix.lower() == ".jsonl" or databases and _archive_db(path)) and (
+                    not path.is_symlink() and path.is_file()
+                ):
                     paths[path.resolve()] = None
     return list(paths)
 
@@ -67,6 +83,32 @@ def preview_archives(config: AppConfig, paths: list[Path]) -> dict[str, object]:
             return import_archives(store, paths) | {"dry_run": True}
 
 
+def _rows(store: Store, path: Path, counts: dict[str, int], issues: Counter[str]) -> Iterator[object]:
+    if path.suffix.lower() != ".jsonl":
+        yield from archive_rows(path, store.group_id)
+        return
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if store.db.execute("SELECT 1 FROM legacy_imports WHERE digest=?", (digest,)).fetchone():
+            counts["unchanged_files"] += 1
+            return
+        stream.seek(0)
+        actual = hashlib.sha256()
+        for line in stream:
+            actual.update(line)
+            if not line.strip():
+                continue
+            try:
+                yield json.loads(line.decode("utf-8-sig"))
+            except (ValueError, RecursionError):
+                counts["rows_read"] += 1
+                counts["invalid_rows"] += 1
+                issues["invalid_json"] += 1
+    if actual.hexdigest() != digest:
+        raise ValueError(f"Archive changed during import. Please retry: {path}")
+    store.db.execute("INSERT INTO legacy_imports VALUES(?,?)", (digest, time.time()))
+
+
 def import_archives(store: Store, paths: list[Path]) -> dict[str, object]:
     """Index rows only. Posts, sessions and feed checkpoints are never written here."""
     counts = dict(files=len(paths), unchanged_files=0, rows_read=0, invalid_rows=0,
@@ -75,53 +117,34 @@ def import_archives(store: Store, paths: list[Path]) -> dict[str, object]:
     with store.db:
         store.db.execute("BEGIN IMMEDIATE")
         for path in paths:
-            with path.open("rb") as stream:
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()
-                if store.db.execute("SELECT 1 FROM legacy_imports WHERE digest=?", (digest,)).fetchone():
-                    counts["unchanged_files"] += 1
-                    continue
-                stream.seek(0)
-                actual = hashlib.sha256()
-                for line in stream:
-                    actual.update(line)
-                    if not line.strip():
-                        continue
-                    counts["rows_read"] += 1
-                    try:
-                        row = json.loads(line.decode("utf-8-sig"))
-                    except (ValueError, RecursionError):
+            for row in _rows(store, path, counts, issues):
+                counts["rows_read"] += 1
+                try:
+                    post, issue = normalize_legacy(row, store.group_id)
+                except ValueError as exc:
+                    code = str(exc)
+                    if code == "outside_group":
+                        counts["outside_group"] += 1
+                    else:
                         counts["invalid_rows"] += 1
-                        issues["invalid_json"] += 1
-                        continue
-                    try:
-                        post, issue = normalize_legacy(row, store.group_id)
-                    except ValueError as exc:
-                        code = str(exc)
-                        if code == "outside_group":
-                            counts["outside_group"] += 1
-                        else:
-                            counts["invalid_rows"] += 1
-                            issues[code] += 1
-                        continue
+                        issues[code] += 1
+                    continue
 
-                    values = (post.post_id, post.url, post.caption, post.date, post.author, issue)
-                    inserted = store.db.execute(
-                        "INSERT INTO legacy_posts(post_id,url,caption,date,author,issue) "
-                        "VALUES(?,?,?,?,?,?) ON CONFLICT(post_id) DO NOTHING", values,
-                    ).rowcount
-                    counts["added_ids"] += inserted
-                    if not inserted:
-                        counts["duplicate_rows"] += 1
-                        if not issue:
-                            # Keep the first valid record. A bad caption must not block a better copy.
-                            counts["improved_ids"] += store.db.execute(
-                                "UPDATE legacy_posts SET caption=?,date=?,author=?,issue='' "
-                                "WHERE post_id=? AND issue<>''",
-                                (post.caption, post.date, post.author, post.post_id),
-                            ).rowcount
-                if actual.hexdigest() != digest:
-                    raise ValueError(f"Archive changed during import. Please retry: {path}")
-                store.db.execute("INSERT INTO legacy_imports VALUES(?,?)", (digest, time.time()))
+                values = (post.post_id, post.url, post.caption, post.date, post.author, issue)
+                inserted = store.db.execute(
+                    "INSERT INTO legacy_posts(post_id,url,caption,date,author,issue) "
+                    "VALUES(?,?,?,?,?,?) ON CONFLICT(post_id) DO NOTHING", values,
+                ).rowcount
+                counts["added_ids"] += inserted
+                if not inserted:
+                    counts["duplicate_rows"] += 1
+                    if not issue:
+                        # Keep the first valid record. A bad caption must not block a better copy.
+                        counts["improved_ids"] += store.db.execute(
+                            "UPDATE legacy_posts SET caption=?,date=?,author=?,issue='' "
+                            "WHERE post_id=? AND issue<>''",
+                            (post.caption, post.date, post.author, post.post_id),
+                        ).rowcount
         legacy = store.legacy_status()
         clean = store.count
         report = {"group_id": store.group_id, "dry_run": False, **counts,

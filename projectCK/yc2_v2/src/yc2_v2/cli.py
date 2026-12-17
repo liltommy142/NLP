@@ -13,7 +13,7 @@ from .browser import doctor
 from .checkpoint import WriterLock
 from .config import AppConfig, load_config
 from .crawler import run_collection
-from .export import export_store, validate_store
+from .export import export_merged, export_store, validate_store
 from .legacy import import_archives, preview_archives, sources
 from .logging import configure_logging
 from .models import CrawlPlan, SessionState
@@ -100,6 +100,36 @@ def run_crawler(config: AppConfig, args: argparse.Namespace, *, resume: bool) ->
         return result
 
 
+def merge(config: AppConfig, args: argparse.Namespace) -> int:
+    groups = [config.group_id]
+    if args.both:
+        pair = ("322453387859386", "1419233735117325")
+        if config.group_id not in pair:
+            raise ValueError("--both is only available for the two YC2 groups")
+        groups.extend(group for group in pair if group != config.group_id)
+    roots = args.root or ([] if args.input else [config.paths.root.parent])
+    paths = sources(config, args.input, roots, databases=True)
+    if args.list:
+        _print({"database": config.paths.database, "groups": groups, "inputs": paths})
+        return 0
+    reports = {}
+    folder = config.paths.runs / "merged"
+    with WriterLock(config.paths.session):
+        for group in groups:
+            database = config.paths.database
+            if group != config.group_id:
+                database = config.paths.runs / "groups" / group / "crawler.sqlite3"
+            with Store(database, group) as store:
+                report = import_archives(store, paths)
+                expected = report["unique_known_ids"]
+                result = export_merged(store, folder, expected)
+                reports[group] = report | result
+    if not any(report["rows"] for report in reports.values()):
+        raise ValueError("No valid posts found in SQLite or selected archives.")
+    _print(reports if args.both else reports[config.group_id])
+    return 0
+
+
 def execute(args: argparse.Namespace) -> int:
     config = load_config(args.config)
     if args.command == "doctor":
@@ -119,6 +149,8 @@ def execute(args: argparse.Namespace) -> int:
         return 0
     if args.command in {"run", "resume"}:
         return run_crawler(config, args, resume=args.command == "resume")
+    if args.command == "merge":
+        return merge(config, args)
     if args.command == "import-legacy":
         paths = sources(config, args.input, args.root)
         if not paths:
@@ -149,8 +181,12 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("validate")
     commands.add_parser("export")
     legacy = commands.add_parser("import-legacy", help="Index legacy JSONL for this group offline")
-    legacy.add_argument("--input", type=Path, action="append", help="Specific JSONL file (repeatable)")
-    legacy.add_argument("--root", type=Path, action="append", help="Scan a folder recursively (repeatable)")
+    combined = commands.add_parser("merge", help="Unify old archives and the active V2 database offline")
+    combined.add_argument("--both", action="store_true", help="Process both YC2 groups separately")
+    combined.add_argument("--list", action="store_true", help="List inputs without writing any data")
+    for command in (legacy, combined):
+        command.add_argument("--input", type=Path, action="append", help="Specific archive (repeatable)")
+        command.add_argument("--root", type=Path, action="append", help="Scan a folder recursively (repeatable)")
     legacy.add_argument("--dry-run", action="store_true", help="Report projected counts on a temporary snapshot")
     doctor_cmd = commands.add_parser("doctor")
     doctor_cmd.add_argument("--show", action="store_true")

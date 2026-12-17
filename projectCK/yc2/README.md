@@ -1,5 +1,7 @@
 # YC2 · Thu thập bài Facebook
 
+Để gộp các phiên cũ với V2, xem [kho chung YC2](../yc2_v2/README.md#kho-chung-yc2). Dừng crawler trước khi gộp và giữ nguyên thư mục `.runs`.
+
 Nhóm [322453387859386](https://www.facebook.com/groups/322453387859386/) có mục tiêu 200.000 bài duy nhất đủ trường. **Tệp cập nhật Drive là `.runs/final_valid/clean.jsonl`**. Có thể gửi kèm `merged_validation.json` trong cùng thư mục để báo cáo tiến độ.
 
 ## Ba thư mục dữ liệu

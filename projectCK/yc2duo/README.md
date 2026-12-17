@@ -1,5 +1,7 @@
 # YC2 Duo · Thu thập hai nhóm Facebook
 
+Để gộp các phiên cũ với V2, xem [kho chung YC2](../yc2_v2/README.md#kho-chung-yc2). Dừng crawler trước khi gộp và giữ nguyên thư mục `.runs`.
+
 Duo dùng bộ lọc từ [code.zip của giảng viên](../reference/code.zip) và cách phân trang từ [YC2 V2 trên nhánh `work`](https://github.com/liltommy142/NLP/tree/eaa950103f19faea281944b2b9e5baca907e002d/projectCK/yc2_v2). Bộ điều phối khởi chạy hai tiến trình Python song song. Mỗi nhóm có một Chromium sandboxed, SQLite, checkpoint và log riêng.
 
 | Nhóm | Nguồn | Mục tiêu |

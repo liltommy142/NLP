@@ -70,6 +70,15 @@ class Store:
             CREATE VIEW IF NOT EXISTS legacy_pending AS
                 SELECT post_id,url,caption,date,author FROM legacy_review
                 WHERE state='pending_photo_check';
+            CREATE VIEW IF NOT EXISTS all_posts AS
+                SELECT p.post_id,p.url,p.caption,p.date,p.author,
+                       CASE WHEN e.post_id IS NULL THEN 'v2_unverified'
+                            ELSE 'v2_with_photo' END AS state,
+                       e.width AS photo_width,e.format AS photo_format
+                FROM posts p LEFT JOIN photo_evidence e ON e.post_id=p.post_id
+                UNION ALL
+                SELECT post_id,url,caption,date,author,state,NULL,NULL
+                FROM legacy_review WHERE state <> 'in_clean';
             CREATE TABLE IF NOT EXISTS checkpoints(
                 stream TEXT PRIMARY KEY,
                 cursor TEXT NOT NULL,
