@@ -1,64 +1,74 @@
-# YC2 V2 - collector mot nhom Facebook
+# YC2 V2 · Thu thập bài trong một nhóm Facebook
 
-YC2 V2 duoc xay lai tu cach tiep can GraphQL trong `projectCK/reference/code.zip`.
-Du an chi xu ly **mot nhom**, mot Chromium va mot trang tai mot thoi diem. Chi su
-dung voi nhom va tai khoan duoc phep truy cap; khong dung de vuot checkpoint,
-CAPTCHA, gioi han dich vu hoac dieu khoan cua Facebook.
+SQLite lưu bài, tiến độ và phiên. Mỗi lần chỉ có một tiến trình ghi, một Chromium và một trang. Chỉ dùng với tài khoản và nhóm được phép truy cập. Chương trình dừng khi Facebook yêu cầu đăng nhập, xác minh hoặc giới hạn truy cập.
 
-## Nguyen tac
+## Chạy tiếp trên Windows
 
-- SQLite la nguon du lieu chuan; JSONL chi la ban xuat.
-- Bai va cursor cua mot trang duoc commit trong cung giao dich.
-- Mot `post_id` chi xuat hien mot lan.
-- Gap dang nhap, checkpoint, HTTP 401/403/429/503 hoac ma gioi han thi dung.
-- Khong tu khoi dong lai vo han, khong chay nhieu worker.
-- `cookies.json`, `config.toml` va `.runs/` khong duoc commit.
+Nếu đã cài YC2 V2 theo chế độ editable (`pip install -e .`), có thể dùng lại môi trường và cơ sở dữ liệu cũ. Dừng tiến trình cũ bằng Ctrl+C trước khi cập nhật. Giữ nguyên `config.toml`, `cookies.json` và thư mục `.runs`.
 
-## Cai dat tren Windows
+```powershell
+Set-Location D:\Study\NLP\projectCK\yc2_v2
+$py = '.\.venv\Scripts\python.exe'
+& $py -X utf8 -m yc2_v2 status
+& $py -X utf8 -u -m yc2_v2 resume --auto
+```
+
+`resume` giữ nguyên mục tiêu của phiên gần nhất còn dang dở. Ví dụ đã có 3.420 bài và phiên có mục tiêu 5.317 thì chương trình cần thêm 1.897 bài. Một phiên mới đã hoàn thành sẽ ngăn khôi phục nhầm phiên cũ hơn.
+
+Muốn **bắt đầu mục tiêu mới**, dùng một trong hai lệnh sau. `--limit` là số bài cần thêm. Tổng số bài luôn bị chặn ở `group.target_posts` khi tạo mục tiêu mới.
+
+```powershell
+# Thử thêm 10 bài và hiện trình duyệt
+& $py -X utf8 -u -m yc2_v2 run --limit 10 --show
+
+# Với cấu hình mẫu, chạy tới tổng 200.000 bài
+& $py -X utf8 -u -m yc2_v2 run --limit 200000 --auto
+```
+
+### Khi nào tự mở phiên mới?
+
+- Có `--auto`, mỗi lần hết `max_pages_per_run` chương trình đóng trình duyệt, lưu lý do dừng và mở phiên tiếp theo từ checkpoint. Mục tiêu và các giới hạn của phiên trước được giữ lại. Thiếu `--auto` thì chương trình dừng sau một phiên.
+- Chuỗi tự động dừng khi đạt mục tiêu, hết bài, hết thời gian một phiên, không nhận được trang mới, cursor lặp, ba phiên liên tiếp không thêm bài, phản hồi hỏng, sai phạm vi nhóm hoặc có lỗi trình duyệt. Nếu dừng giữa trang, lần đọc sau xử lý lại trang đó và loại trùng theo `post_id`.
+- HTTP 401/403, trang đăng nhập hoặc checkpoint của Facebook cần người dùng xử lý. HTTP 429/503 áp dụng `Retry-After` nếu hợp lệ. Mã GraphQL 1675004 và trường hợp thiếu thời gian chờ dùng một giờ. Kiểm tra `cooldown_until` trong `status` trước khi chạy lại.
+- Ctrl+C để ngừng. Có thể dùng lại `resume --auto` sau khi xử lý nguyên nhân. Mã thoát 0 cho biết lệnh thành công, 2 cho biết phiên đang tạm dừng hoặc chưa đủ mục tiêu, 1 báo lỗi cấu hình hoặc vận hành, 130 do Ctrl+C.
+
+## Cài mới trên Windows
 
 ```powershell
 Set-Location D:\Study\NLP\projectCK\yc2_v2
 py -3.12 -m venv .venv
-& .\.venv\Scripts\python.exe -m pip install -e .
-& .\.venv\Scripts\python.exe -m playwright install chromium
-Copy-Item config.example.toml config.toml
+$py = '.\.venv\Scripts\python.exe'
+& $py -m pip install -e .
+& $py -m playwright install chromium
+if (-not (Test-Path .\config.toml)) { Copy-Item config.example.toml config.toml }
+& $py -X utf8 -m yc2_v2 plan
 ```
 
-Dat Cookie-Editor JSON hop le tai `cookies.json`. Tep phai co cookie `c_user` va
-`xs`; chuong trinh khong in gia tri cookie ra log.
-
-## Lenh
+Đặt cookie Facebook hợp lệ của mình vào `cookies.json` cùng cấp với `config.toml`. Chấp nhận danh sách Cookie-Editor hoặc đối tượng chứa danh sách `cookies`. Cần có `c_user` và `xs`. Giữ kín tệp cookie và dữ liệu trong `.runs`. `doctor` kiểm tra Chromium và khả năng nạp cookie ngoại tuyến. Chỉ khi mở nhóm mới biết Facebook có chấp nhận phiên đăng nhập hay không.
 
 ```powershell
-& .\.venv\Scripts\python.exe -m yc2_v2 doctor
-& .\.venv\Scripts\python.exe -m yc2_v2 plan
-& .\.venv\Scripts\python.exe -m yc2_v2 run --limit 10 --show
-& .\.venv\Scripts\python.exe -m yc2_v2 resume --show
-& .\.venv\Scripts\python.exe -m yc2_v2 status
-& .\.venv\Scripts\python.exe -m yc2_v2 validate
-& .\.venv\Scripts\python.exe -m yc2_v2 export
+& $py -X utf8 -m yc2_v2 doctor
 ```
 
-`run` tao mot muc tieu co dinh va luu vao SQLite. `resume` giu nguyen muc tieu
-do. Ctrl+C dung an toan; trang dang xu ly se duoc doc lai neu cursor chua commit.
-
-## Tieu chi bai sach
-
-- URL, group ID va post ID phai nhat quan.
-- Caption co it nhat bon chu Han-Nom va khong trung nam mau loai tru cua giang vien.
-- Co tac gia va ngay `YYYY/MM/DD` theo UTC+7.
-- Attachment cua chinh bai co anh JPG/PNG tren CDN Facebook, rong hon 400 px.
-- Khong lay anh tu comment, avatar, video preview hoac shared story long ben trong.
-
-Ban xuat tai `.runs/exports/<timestamp>/` gom `clean.jsonl` va `report.json`.
-Moi dong `clean.jsonl` co dung nam truong: `post_id`, `url`, `caption`, `date`,
-`author`.
-
-## Kiem thu ngoai tuyen
+## Kiểm định và xuất JSONL
 
 ```powershell
-& .\.venv\Scripts\python.exe -m unittest discover -s tests -v
+& $py -X utf8 -m yc2_v2 status
+& $py -X utf8 -m yc2_v2 validate
+& $py -X utf8 -m yc2_v2 export
 ```
 
-Test trinh duyet chi chay khi dat `YC2_V2_BROWSER_TEST=1`; phan hoi trong test
-duoc mo phong cuc bo va khong ket noi Facebook.
+- Cấu hình mẫu dùng nhóm `322453387859386`. Cơ sở dữ liệu `.runs/crawler.sqlite3` chỉ dành cho một nhóm. Chuyển nhóm cần một thư mục dữ liệu riêng.
+- Bài phải có ID nhất quán với nhóm và URL, tác giả, ngày đăng `YYYY/MM/DD` theo UTC+7 và caption có ít nhất bốn chữ Hán–Nôm. Giữ năm mẫu loại trừ của giảng viên trong `reference/code.zip` và đếm thêm chữ Nôm ở các vùng Unicode mở rộng.
+- Chỉ nhận ảnh JPG, JPEG hoặc PNG từ CDN Facebook thuộc đính kèm của bài, rộng trên 400 pixel. Bỏ qua ảnh đại diện, bình luận, ảnh xem trước của video và bài chia sẻ lồng bên trong. Chương trình kiểm tra thông tin ảnh do Facebook cung cấp và lưu chiều rộng cùng định dạng. Không tải ảnh về để xác minh nội dung.
+- Bài và cursor được ghi trong cùng giao dịch. Khi xuất, chương trình kiểm tra và ghi từng bài từ cùng một lần đọc SQLite. Tệp nằm ở `.runs/exports/<thời_gian>/clean.jsonl` và `report.json`. Mỗi dòng JSONL gồm đúng `post_id`, `url`, `caption`, `date`, `author`.
+- Lần mở đầu tiên tự thêm bảng thông tin ảnh vào SQLite cũ. Bài cũ chưa có thông tin ảnh vẫn được giữ và xuất. `photos_unverified` đếm các bài này. Khi gặp lại bài đạt chuẩn, hệ thống cập nhật thông tin ảnh. `valid` xác nhận các trường và thông tin hiện có hợp lệ. Chỉ khi `all_photos_verified` là `true` thì mọi bài mới có đủ thông tin ảnh. Bản nâng cấp không tự khôi phục bài đã bỏ sót ở các lượt cào trước.
+
+## Kiểm thử ngoại tuyến
+
+```powershell
+$env:YC2_V2_BROWSER_TEST = '1'
+& $py -X utf8 -m unittest discover -s tests -v
+```
+
+Bộ kiểm thử dùng phản hồi giả và SQLite tạm. Ca Chromium dùng trang mô phỏng ngoại tuyến, không đọc cookie thật. Bỏ biến môi trường nếu chỉ cần kiểm tra phần Python.

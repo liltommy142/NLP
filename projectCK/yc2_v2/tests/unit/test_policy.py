@@ -26,6 +26,12 @@ class PolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.check_cooldown()
 
+    def test_completed_chunk_rate_error_persists_cooldown(self):
+        with self.assertRaises(RateLimited):
+            self.policy.inspect_payload({"completed": [{"errors": [{"code": "1675004"}]}]})
+        with self.assertRaises(ValueError):
+            self.store.check_cooldown()
+
     def test_last_allowed_page_can_finish_before_next_budget_check(self):
         policy = AccessPolicy(self.store, 1, 15)
         policy.committed_page()

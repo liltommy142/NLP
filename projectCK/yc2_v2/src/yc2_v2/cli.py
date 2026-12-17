@@ -7,18 +7,53 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from playwright.async_api import Error as BrowserError
+
 from .browser import doctor
 from .checkpoint import WriterLock
 from .config import AppConfig, load_config
 from .crawler import run_collection
 from .export import export_store, validate_store
 from .logging import configure_logging
-from .models import SessionState
-from .policy import AuthenticationRequired, BudgetExhausted, CrawlStopped, RateLimited
+from .models import CrawlPlan, SessionState
+from .policy import CrawlStopped, PageBudgetExhausted
 from .storage import Store
+
 
 def _print(value: object) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2, default=str))
+
+
+def run_session(config: AppConfig, store: Store, plan: CrawlPlan, logger, show: bool) -> tuple[int, bool]:
+    """Return the exit code and whether the stop was a planned page boundary."""
+    page_limit = False
+    try:
+        if store.count >= plan.goal:
+            reason = "target reached"
+        elif store.cursor()[1]:
+            reason = "feed already ended"
+        else:
+            reason = asyncio.run(run_collection(config, store, plan, logger, show=show))
+        state = SessionState.COMPLETED if store.count >= plan.goal else SessionState.STOPPED
+    except CrawlStopped as exc:
+        reason = str(exc)
+        state = SessionState(exc.state)
+        page_limit = isinstance(exc, PageBudgetExhausted)
+    except BrowserError:
+        # Playwright errors can include request or session data.
+        reason = "Chromium unavailable or disconnected. Check doctor, then resume."
+        state = SessionState.PAUSED
+    except KeyboardInterrupt:
+        store.finish_session(plan.session_id, SessionState.STOPPED, "Interrupted")
+        raise
+    except Exception as exc:
+        store.finish_session(plan.session_id, SessionState.FAILED, type(exc).__name__)
+        raise
+    store.finish_session(plan.session_id, state, reason)
+    if state == SessionState.PAUSED:
+        store.event("warning", "paused", reason)
+        print(f"PAUSED: {reason}", file=sys.stderr)
+    return (0 if state == SessionState.COMPLETED else 2), page_limit
 
 
 def run_crawler(config: AppConfig, args: argparse.Namespace, *, resume: bool) -> int:
@@ -34,27 +69,30 @@ def run_crawler(config: AppConfig, args: argparse.Namespace, *, resume: bool) ->
                 raise ValueError("--limit must be positive")
             goal = min(store.count + amount, config.target_posts)
             plan = store.start_session(goal, config.crawl.max_pages_per_run, config.crawl.max_minutes_per_run)
-        try:
-            show = args.show or not config.browser.headless
-            reason = asyncio.run(run_collection(config, store, plan, logger, show=show))
-            complete = store.count >= plan.goal
-            state = SessionState.COMPLETED if complete else SessionState.STOPPED
-            store.finish_session(plan.session_id, state, reason)
-            _print(store.status() | {"result": reason})
-            return 0 if complete else 2
-        except (AuthenticationRequired, RateLimited) as exc:
-            store.finish_session(plan.session_id, SessionState.PAUSED, str(exc))
-            store.event("error", "paused", str(exc), error=type(exc).__name__)
-            print(f"PAUSED: {exc}", file=sys.stderr)
-            return 2
-        except BudgetExhausted as exc:
-            store.finish_session(plan.session_id, SessionState.STOPPED, str(exc))
-            _print(store.status() | {"result": str(exc)})
-            return 2
-        except BaseException as exc:
-            state = SessionState.STOPPED if isinstance(exc, KeyboardInterrupt) else SessionState.FAILED
-            store.finish_session(plan.session_id, state, str(exc) or type(exc).__name__)
-            raise
+        show = args.show or not config.browser.headless
+        empty_sessions = 0
+        boundaries = {store.cursor()[0]}
+        while True:
+            before = store.count
+            result, page_limit = run_session(config, store, plan, logger, show)
+            cursor, ended = store.cursor()
+            total = store.count
+            if not (args.auto and page_limit and not ended and total < plan.goal):
+                break
+            empty_sessions = empty_sessions + 1 if total == before else 0
+            if not cursor or cursor in boundaries or empty_sessions >= 3:
+                reason = "Repeated checkpoint" if not cursor or cursor in boundaries else "No new posts in 3 sessions"
+                store.finish_session(plan.session_id, SessionState.STOPPED, reason)
+                break
+            store.check_cooldown()
+            boundaries.add(cursor)
+            logger.info("Page budget reached. Continuing from checkpoint", extra={"fields": {
+                "session": plan.session_id, "total": total, "goal": plan.goal,
+            }})
+            plan = store.start_session(plan.goal, plan.max_pages, plan.max_minutes)
+        status = store.status()
+        _print(status | {"result": status["last_session"]["reason"]})
+        return result
 
 
 def execute(args: argparse.Namespace) -> int:
@@ -97,10 +135,12 @@ def parser() -> argparse.ArgumentParser:
     doctor_cmd = commands.add_parser("doctor")
     doctor_cmd.add_argument("--show", action="store_true")
     run = commands.add_parser("run")
-    run.add_argument("--limit", type=int)
-    run.add_argument("--show", action="store_true")
+    run.add_argument("--limit", type=int, help="Additional posts, capped at group.target_posts")
     resume = commands.add_parser("resume")
-    resume.add_argument("--show", action="store_true")
+    for command in (run, resume):
+        command.add_argument("--show", action="store_true")
+        command.add_argument("--auto", action="store_true",
+                             help="Start the next session only on a page limit, keeping the same goal")
     return root
 
 
@@ -111,6 +151,9 @@ def main() -> int:
     except KeyboardInterrupt:
         print("Stopped safely. Use resume to continue the saved goal.", file=sys.stderr)
         return 130
+    except BrowserError:
+        print("YC2 V2: Chromium could not start or accept cookies. Check the local setup.", file=sys.stderr)
+        return 1
     except (ValueError, OSError, sqlite3.Error, CrawlStopped) as exc:
         print(f"YC2 V2: {exc}", file=sys.stderr)
         return 1

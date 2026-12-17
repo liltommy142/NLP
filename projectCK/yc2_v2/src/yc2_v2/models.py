@@ -15,6 +15,9 @@ class Post:
     caption: str
     date: str
     author: str
+    # Local evidence only. Keep signed CDN URLs and internal fields out of JSONL.
+    photo_width: int | None = None
+    photo_format: str | None = None
 
     def as_dict(self) -> dict[str, str]:
         return {name: getattr(self, name) for name in FIELDS}

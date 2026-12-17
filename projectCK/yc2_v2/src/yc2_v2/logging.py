@@ -24,7 +24,9 @@ class JsonFormatter(logging.Formatter):
 def configure_logging(folder: Path, *, verbose: bool = False) -> logging.Logger:
     folder.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger("yc2_v2")
-    logger.handlers.clear()
+    for handler in logger.handlers[:]:
+        logger.removeHandler(handler)
+        handler.close()
     logger.setLevel(logging.DEBUG if verbose else logging.INFO)
     formatter = JsonFormatter()
     console = logging.StreamHandler(sys.stdout)

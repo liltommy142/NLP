@@ -1,4 +1,4 @@
-"""Caption rules preserved from projectCK/reference/code.zip."""
+"""Teacher's threshold and exclusions, with supplementary Han for chữ Nôm."""
 
 import re
 
@@ -14,7 +14,11 @@ SKIP_PATTERNS = [
 
 
 def filter_chinese(text):
-    return "".join(re.findall(r"[一-鿿㐀-䶿]+", text or ""))
+    return "".join(re.findall(
+        r"[一-鿿㐀-䶿\U00020000-\U0002A6DF\U0002A700-\U0002B73F"
+        r"\U0002B740-\U0002B81F\U0002B820-\U0002CEAF\U0002CEB0-\U0002EBEF"
+        r"\U0002EBF0-\U0002EE5F\U00030000-\U000323AF]+", text or ""
+    ))
 
 
 def should_skip_caption(caption):

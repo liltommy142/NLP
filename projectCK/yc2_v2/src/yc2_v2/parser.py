@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import binascii
 import re
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 from urllib.parse import urlsplit
@@ -115,48 +116,65 @@ def canonical_post_id(node: dict[str, Any], group_id: str, *, scoped: bool) -> s
     return next(iter(ids)) if groups or scoped else None
 
 
-def _image_urls(story: dict[str, Any]) -> tuple[str, ...]:
-    found: set[str] = set()
+def _photo_size(image: dict[str, Any]) -> tuple[int, str] | None:
+    uri = image.get("uri")
+    if not isinstance(uri, str):
+        return None
+    try:
+        url = urlsplit(uri)
+        host = url.hostname or ""
+        width = float(image.get("width", 0))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if url.scheme != "https" or url.username is not None:
+        return None
+    facebook_cdn = host.endswith(".facebook.com") and host.startswith(("scontent.", "scontent-", "fbcdn.", "fbcdn-"))
+    if not (host.endswith(".fbcdn.net") or facebook_cdn):
+        return None
+    extension = url.path.rpartition(".")[2].lower()
+    if extension not in ("jpg", "jpeg", "png") or not width.is_integer() or not 400 < width < 2**63:
+        return None
+    return int(width), extension
 
-    def walk(value: Any) -> None:
+
+def _photo_evidence(story: dict[str, Any]) -> tuple[int, str] | None:
+    """Keep dimensions and format for one qualifying photo, never its signed URL."""
+    excluded = ("Video", "Reel", "Story", "User", "Page", "Comment", "Link", "ExternalUrl", "Profile")
+
+    def walk(value: Any, *, photo: bool = False) -> Iterable[tuple[int, str]]:
         if isinstance(value, list):
             for item in value:
-                walk(item)
+                yield from walk(item, photo=photo)
             return
         if not isinstance(value, dict):
             return
-        kind = value.get("__typename")
-        target_kind = nested_object(value, "target").get("__typename")
-        if kind in {"Video", "Reel", "Story", "User", "Page", "Comment", "Link", "ExternalUrl"}:
-            return
-        if target_kind in {"Video", "Reel", "Story", "ExternalUrl", "Link"}:
-            return
-        if value.get("is_video") or value.get("playable_url"):
-            return
-        uri = value.get("uri")
-        if isinstance(uri, str):
-            try:
-                url = urlsplit(uri)
-                host = (url.hostname or "").lower()
-                lower = uri.lower()
-                width = float(value.get("width", 0))
-                if (url.scheme == "https" and host.endswith((".fbcdn.net", ".facebook.com"))
-                        and ("scontent" in host or "fbcdn" in host)
-                        and any(ext in lower for ext in (".jpg", ".jpeg", ".png")) and width > 400):
-                    found.add(uri)
-            except (TypeError, ValueError, OverflowError):
-                pass
-        for key in ("styles", "attachment", "media", "all_subattachments", "subattachments",
-                    "nodes", "edges", "node", "image", "large_image", "photo_image", "viewer_image"):
-            walk(value.get(key))
-        if target_kind == "Photo":
-            walk(value.get("target"))
+        media = nested_object(value, "media")
+        target = nested_object(value, "target")
+        # Video previews and profile pictures can be siblings of media or target.
+        for source in (value, media, target):
+            if source.get("__typename") in excluded or source.get("is_video") or source.get("playable_url"):
+                return
+        photo = photo or any(source.get("__typename") == "Photo" for source in (value, media, target))
+        if photo and (evidence := _photo_size(value)):
+            yield evidence
+        if media:
+            # Some feeds omit __typename on the attachment's own media.
+            yield from walk(media, photo=media.get("__typename") in (None, "Photo"))
+        if target.get("__typename") == "Photo":
+            yield from walk(target)
+        for key in ("image", "large_image", "photo_image", "viewer_image"):
+            if key in value and (photo or key == "photo_image"):
+                yield from walk(value[key], photo=True)
+        for key in ("styles", "attachment", "all_subattachments", "subattachments", "nodes", "edges", "node"):
+            if key in value:
+                yield from walk(value[key])
 
-    walk(story.get("attachments"))
-    return tuple(sorted(found))
+    return max(walk(story.get("attachments")), default=None)
 
 
 def parse_candidate(node: dict[str, Any], group_id: str, *, scoped: bool) -> tuple[Post | None, Rejection | None]:
+    if node.get("__typename") not in (None, "Story", "Post", "GroupPost"):
+        return None, Rejection(None, "identity")
     pid = canonical_post_id(node, group_id, scoped=scoped)
     if not pid:
         return None, Rejection(None, "identity")
@@ -166,115 +184,148 @@ def parse_candidate(node: dict[str, Any], group_id: str, *, scoped: bool) -> tup
     reason = should_skip_caption(caption)
     if reason:
         return None, Rejection(pid, reason)
-    if not _image_urls(story):
+    photo = _photo_evidence(story)
+    if not photo:
         return None, Rejection(pid, "no_large_photo")
     author, date = extract_metadata(node)
     if not author:
         return None, Rejection(pid, "missing_author")
     if not date:
         return None, Rejection(pid, "missing_date")
-    return Post(pid, f"https://www.facebook.com/groups/{group_id}/posts/{pid}/", caption, date, author), None
+    return Post(pid, f"https://www.facebook.com/groups/{group_id}/posts/{pid}/", caption, date, author,
+                photo_width=photo[0], photo_format=photo[1]), None
 
 
-def feed_nodes(value: Any) -> Iterable[dict[str, Any]]:
-    if isinstance(value, list):
-        for item in value:
-            yield from feed_nodes(item)
-    elif isinstance(value, dict):
-        node = value.get("node")
-        if isinstance(node, dict) and "comet_sections" in node and node.get("id"):
-            yield node
-            return
-        for key in ("data", "node", "group", "group_feed", "feed", "edges", "items", "incremental"):
-            if key in value:
-                yield from feed_nodes(value[key])
+FEED_PATHS = (("node", "group_feed"), ("group", "group_feed"), ("group_feed",), ("feed",))
 
 
-def feed_page_info(payload: dict[str, Any]) -> dict[str, Any]:
-    paths = (
-        (),
-        ("data",),
-        ("data", "node", "group_feed"),
-        ("data", "group", "group_feed"),
-        ("data", "group_feed"),
-        ("data", "feed"),
-    )
+def _feed_connections(fragment: dict[str, Any]) -> Iterable[tuple[tuple[str, ...] | None, Any]]:
+    """Normalize only the feed itself and its direct edges, never nested connections."""
+    path = fragment.get("path", [])
+    data = fragment.get("data", fragment if not path else None)
+    if path in ([], ["node"], ["group"]):
+        root = data if not path else {path[0]: data}
+        for connection in FEED_PATHS:
+            parent = nested_object(root, *connection[:-1])
+            if connection[-1] in parent:
+                yield connection, parent[connection[-1]]
+        # A request-scoped connection can also be returned without a wrapper.
+        if isinstance(root, dict) and ("edges" in root or "items" in root):
+            yield (), root
+        elif isinstance(root, dict) and "page_info" in root and root.keys() <= {
+            "page_info", "extensions", "hasNext", "path", "incremental", "label", "errors", "completed",
+        }:
+            # A standalone page_info must be paired with exactly one feed below.
+            yield None, root
+        return
 
-    for path in paths:
-        info = nested_object(payload, *path, "page_info")
-        if info:
-            return info
-
-    fragment_path = payload.get("path")
-    data = payload.get("data")
-
-    if isinstance(fragment_path, list) and isinstance(data, dict):
-        allowed = (
-            ["node", "group_feed"],
-            ["group", "group_feed"],
-            ["group_feed"],
-            ["feed"],
-        )
-
-        for path in allowed:
-            if fragment_path == path:
-                info = data.get("page_info")
-                if isinstance(info, dict):
-                    return info
-
-            if fragment_path == path + ["page_info"]:
-                return data
-
-    return {}
-
+    if not isinstance(path, list):
+        return
+    for connection in FEED_PATHS:
+        if tuple(path[:len(connection)]) != connection:
+            continue
+        suffix = path[len(connection):]
+        if not suffix:
+            yield connection, data
+        elif suffix == ["page_info"]:
+            yield connection, {"page_info": data}
+        elif suffix == ["edges"]:
+            yield connection, {"edges": fragment.get("items", data)}
+        elif (len(suffix) in (2, 3) and suffix[0] == "edges" and type(suffix[1]) is int
+              and suffix[1] >= 0 and suffix[2:] in ([], ["node"])):
+            # @stream returns items, while a deferred edge or node returns data.
+            edges = fragment.get("items", data if isinstance(data, list) else [data])
+            yield connection, {"edges": edges}
+        return
 
 
 def parse_feed_payloads(payloads: Iterable[dict[str, Any]], group_id: str, *, scoped: bool) -> ParsedPage:
-    posts: dict[str, Post] = {}
-    rejections: list[Rejection] = []
-    infos: list[dict[str, Any]] = []
-    damaged = False
-    page_scoped = scoped
-    for payload in payloads:
-        if not isinstance(payload, dict) or payload.get("errors"):
-            damaged = True
-            continue
-        parent = nested_object(payload, "data", "node")
-        source = str(parent.get("id")) if "group_feed" in parent and parent.get("id") else ""
-        if source:
-            page_scoped = True
-            if source != group_id:
-                damaged = True
+    incomplete = ParsedPage((), (), None, False, False)
+    fragments = deque(payloads)
+    pending = False
+    sources: dict[str, set[str]] = {"node": set(), "group": set()}
+    path: tuple[str, ...] | None = None
+    info: dict[str, Any] | None = None
+    saw_edges = False
+    nodes: list[dict[str, Any]] = []
+
+    while fragments:
+        fragment = fragments.popleft()
+        if not isinstance(fragment, dict) or fragment.get("errors"):
+            return incomplete
+        if "hasNext" in fragment:
+            # This is the transport flag, independent of page_info.has_next_page.
+            pending = fragment["hasNext"]
+            if not isinstance(pending, bool):
+                return incomplete
+        # A deferred operation may also report an error when it completes.
+        for field in ("incremental", "completed"):
+            if field not in fragment:
                 continue
-        info = feed_page_info(payload)
-        if info:
-            infos.append(info)
-        for node in feed_nodes(payload):
-            post, rejection = parse_candidate(node, group_id, scoped=page_scoped)
-            if post:
-                posts[post.post_id] = post
-            elif rejection:
-                rejections.append(rejection)
-    if not infos or any(info != infos[0] for info in infos[1:]):
-        damaged = True
-    info = infos[0] if infos else {}
+            parts = fragment[field]
+            if not isinstance(parts, list):
+                return incomplete
+            fragments.extendleft(reversed(parts))
+
+        # Resolve the parent across all fragments, even if its ID arrives last.
+        fragment_path = fragment.get("path", [])
+        for key in sources:
+            if fragment_path == []:
+                parent = nested_object(fragment.get("data", fragment), key)
+            elif fragment_path == [key]:
+                parent = nested_object(fragment, "data")
+            else:
+                continue
+            if parent.get("id") is not None:
+                sources[key].add(str(parent["id"]))
+
+        for connection, chunk in _feed_connections(fragment):
+            if not isinstance(chunk, dict):
+                return incomplete
+            if connection is None:
+                if not scoped:
+                    return incomplete
+            elif path is not None and path != connection:
+                return incomplete
+            else:
+                path = connection
+            if "page_info" in chunk:
+                value = chunk["page_info"]
+                if not isinstance(value, dict) or (info is not None and info != value):
+                    return incomplete
+                info = value
+            if "edges" not in chunk and "items" not in chunk:
+                continue
+            edges = chunk.get("edges", chunk.get("items"))
+            if not isinstance(edges, list):
+                return incomplete
+            saw_edges = True
+            for edge in edges:
+                if not isinstance(edge, dict):
+                    return incomplete
+                node = edge.get("node", edge)
+                if not isinstance(node, dict) or not node:
+                    return incomplete
+                nodes.append(node)
+
+    if pending or not saw_edges or not info:
+        return incomplete
+    groups = sources[path[0]] if path and path[0] in sources else set()
+    if (groups and groups != {group_id}) or not (groups or scoped):
+        return incomplete
     has_next = info.get("has_next_page")
     cursor = info.get("end_cursor")
-    valid_boundary = page_scoped and (has_next is False or (has_next is True and isinstance(cursor, str) and cursor))
-    complete = bool(not damaged and valid_boundary)
-    if not complete:
-        print("[PARSER DEBUG]", {
-            "infos_count": len(infos),
-            "infos_consistent": bool(infos) and all(
-                x == infos[0] for x in infos
-            ),
-            "damaged": damaged,
-            "page_scoped": page_scoped,
-            "has_next_page": has_next,
-            "cursor_exists": bool(cursor),
-            "cursor_type": type(cursor).__name__,
-            "valid_boundary": bool(valid_boundary),
-        })
-    return ParsedPage(tuple(posts.values()), tuple(rejections),
-                      "" if complete and has_next is False else cursor if complete else None,
-                      bool(complete and has_next is False), complete)
+    if has_next is False:
+        cursor = ""
+    elif has_next is not True or not isinstance(cursor, str) or not cursor.strip():
+        return incomplete
+
+    posts: dict[str, Post] = {}
+    rejections: list[Rejection] = []
+    for node in nodes:
+        post, rejection = parse_candidate(node, group_id, scoped=True)
+        if post:
+            posts[post.post_id] = post
+        elif rejection:
+            rejections.append(rejection)
+    return ParsedPage(tuple(posts.values()), tuple(rejections), cursor, has_next is False, True)

@@ -24,6 +24,10 @@ class BudgetExhausted(CrawlStopped):
     state = "stopped"
 
 
+class PageBudgetExhausted(BudgetExhausted):
+    """Only a planned page boundary can start another automatic session."""
+
+
 def retry_timestamp(value: str | None) -> float:
     now = time.time()
     if not value:
@@ -35,10 +39,18 @@ def retry_timestamp(value: str | None) -> float:
 
 
 def is_rate_payload(payload: object) -> bool:
-    return isinstance(payload, dict) and any(
-        isinstance(error, dict) and str(error.get("code")) == "1675004"
-        for error in (payload.get("errors") or [])
-    )
+    if not isinstance(payload, dict):
+        return False
+    errors = payload.get("errors")
+    if isinstance(errors, list) and any(
+        isinstance(error, dict) and str(error.get("code")) == "1675004" for error in errors
+    ):
+        return True
+    for key in ("incremental", "completed"):
+        chunks = payload.get(key)
+        if isinstance(chunks, list) and any(is_rate_payload(chunk) for chunk in chunks):
+            return True
+    return False
 
 
 @dataclass(slots=True)
@@ -70,7 +82,7 @@ class AccessPolicy:
         self.pages += 1
 
     def check_budget(self) -> None:
-        if self.pages >= self.max_pages:
-            raise BudgetExhausted(f"Page budget reached ({self.max_pages})")
         if time.monotonic() - self.started >= self.max_minutes * 60:
             raise BudgetExhausted(f"Time budget reached ({self.max_minutes} minutes)")
+        if self.pages >= self.max_pages:
+            raise PageBudgetExhausted(f"Page budget reached ({self.max_pages})")

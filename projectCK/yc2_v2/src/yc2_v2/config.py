@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 import tomllib
 from dataclasses import dataclass
@@ -53,7 +54,7 @@ def _positive(value: object, name: str) -> int:
 
 
 def _positive_number(value: object, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
         raise ValueError(f"{name} must be positive")
     return float(value)
 
@@ -79,7 +80,8 @@ def load_config(path: Path) -> AppConfig:
         raise ValueError("group.url must be a string")
     parts = urlsplit(url)
     match = re.fullmatch(r"/groups/([0-9]+)/?", parts.path)
-    if parts.scheme != "https" or parts.netloc.lower() not in {"facebook.com", "www.facebook.com"} or not match:
+    if (parts.scheme != "https" or parts.netloc.lower() not in {"facebook.com", "www.facebook.com"}
+            or not match or parts.query or parts.fragment):
         raise ValueError("group.url must be a canonical Facebook group URL")
     if match.group(1) != gid:
         raise ValueError("group.id does not match group.url")

@@ -1,4 +1,5 @@
 import ast
+import re
 import unittest
 import zipfile
 from pathlib import Path
@@ -18,15 +19,25 @@ class RuleTests(unittest.TestCase):
         def selected(tree):
             return [ast.dump(node) for node in tree.body if (
                 isinstance(node, ast.FunctionDef)
-                and node.name in {"filter_chinese", "should_skip_caption", "find_has_next", "extract_cursor"}
+                and node.name in {"should_skip_caption", "find_has_next", "extract_cursor"}
                 or isinstance(node, ast.Assign)
                 and getattr(node.targets[0], "id", "") in {"SKIP_PATTERNS", "MIN_CHINESE_CHARS"}
             )]
 
-        self.assertEqual(len(selected(original)), 6)
+        self.assertEqual(len(selected(original)), 5)
         self.assertEqual(selected(current), selected(original))
+        original_filter = next(node for node in original.body
+                               if isinstance(node, ast.FunctionDef) and node.name == "filter_chinese")
+        pattern = next(node.args[0].value for node in ast.walk(original_filter)
+                       if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                       and node.func.attr == "findall")
+        bmp = "".join(map(chr, range(0x10000)))
+        self.assertEqual(rules.filter_chinese(bmp), "".join(re.findall(pattern, bmp)))
 
     def test_caption_rules(self):
+        self.assertIsNone(rules.should_skip_caption("𠊛𡗶𡥵𡦂"))
+        self.assertEqual(rules.should_skip_caption("𠊛𡗶𡥵❤️"), "thieu chu Han")
+        self.assertEqual(rules.should_skip_caption("每日一字𠊛𡗶𡥵𡦂"), "blacklist")
         self.assertIsNone(rules.should_skip_caption("書法同好"))
         self.assertEqual(rules.should_skip_caption("書法"), "thieu chu Han")
         self.assertEqual(rules.should_skip_caption("每日一字書法"), "blacklist")

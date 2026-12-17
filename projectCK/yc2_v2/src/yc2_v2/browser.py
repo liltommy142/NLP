@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
-from playwright.async_api import Browser, BrowserContext, Playwright, async_playwright
+from playwright.async_api import Browser, BrowserContext, Error as BrowserError, Playwright, async_playwright
 
 from .config import AppConfig
 
@@ -50,7 +51,18 @@ def load_cookies(path: Path) -> list[dict[str, Any]]:
         data = data.get("cookies")
     if not isinstance(data, list):
         raise ValueError("Cookie file must contain a JSON list or a cookies list")
-    cookies = [_cookie(item, index) for index, item in enumerate(data, 1)]
+    cookies = []
+    for index, item in enumerate(data, 1):
+        cookie = _cookie(item, index)
+        if "domain" in cookie:
+            host = cookie["domain"].lstrip(".").lower()
+        else:
+            url = urlsplit(cookie["url"])
+            if url.scheme != "https":
+                continue
+            host = url.hostname or ""
+        if host == "facebook.com" or host.endswith(".facebook.com"):
+            cookies.append(cookie)
     names = {item["name"] for item in cookies if item["value"]}
     if not {"c_user", "xs"} <= names:
         raise ValueError("Cookie file must contain non-empty c_user and xs cookies")
@@ -66,7 +78,10 @@ async def launch_context(
             viewport={"width": config.browser.viewport_width, "height": config.browser.viewport_height},
             offline=offline,
         )
-        await context.add_cookies(cookies)
+        try:
+            await context.add_cookies(cookies)
+        except BrowserError:
+            raise ValueError("Chromium rejected the local Facebook cookies") from None
         active = await context.cookies("https://www.facebook.com/")
         if not {"c_user", "xs"} <= {item["name"] for item in active if item.get("value")}:
             raise ValueError("Required Facebook cookies were not accepted by Chromium")

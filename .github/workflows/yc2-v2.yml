@@ -1,0 +1,32 @@
+name: YC2 V2 offline checks
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'projectCK/yc2_v2/**'
+      - 'projectCK/reference/code.zip'
+      - '.github/workflows/yc2-v2.yml'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: projectCK/yc2_v2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            projectCK/yc2_v2
+            projectCK/reference
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e .
+      - run: python -m playwright install chromium
+      - run: python -X utf8 -m unittest discover -s tests -v
+        env:
+          YC2_V2_BROWSER_TEST: '1'
