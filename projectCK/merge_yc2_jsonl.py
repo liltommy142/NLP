@@ -17,13 +17,9 @@ PROJECT_GROUPS = ("322453387859386", "1419233735117325")
 
 
 def discover(root):
-    for folder, dirs, files in os.walk(root):
-        dirs[:] = [name for name in dirs if name not in {".git", "__pycache__", "legacy_raw"}
-                   and not name.startswith((".venv", "venv"))]
+    for folder, _, files in os.walk(root):
         for name in files:
-            if name in {"clean.jsonl", "merged_posts_clean.jsonl"} or (
-                name == "merged_posts.jsonl" and Path(folder).name == "photos"
-            ):
+            if Path(name).suffix.lower() == ".jsonl":
                 yield Path(folder, name).resolve()
 
 
@@ -82,11 +78,11 @@ def merge(paths, output, allowed_groups):
         staged = Path(temp) / output.name
         with staged.open("w", encoding="utf-8", newline="\n") as dest:
             for path in paths:
-                with path.open(encoding="utf-8-sig") as source:
+                with path.open("rb") as source:
                     for line_no, line in enumerate(source, 1):
                         counts["input_rows"] += 1
                         try:
-                            gid, row = normalize(json.loads(line))
+                            gid, row = normalize(json.loads(line.decode("utf-8-sig")))
                         except ValueError as error:
                             counts["invalid_rows"] += 1
                             if len(errors) < 20:
@@ -117,7 +113,8 @@ def merge(paths, output, allowed_groups):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", action="append", type=Path, default=[], help="Scan a checkout or backup folder")
+    parser.add_argument("--root", action="append", type=Path, default=[],
+                        help="Recursively scan all .jsonl files under a folder")
     parser.add_argument("--input", action="append", type=Path, default=[], help="Read a specific JSONL first")
     parser.add_argument("--group", action="append",
                         help="Keep a specific group (repeatable). Default: the two configured YC2 groups.")
