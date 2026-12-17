@@ -59,6 +59,12 @@ class Store:
                 digest TEXT PRIMARY KEY,
                 imported_at REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS worker_retry(
+                kind TEXT NOT NULL,
+                task TEXT NOT NULL,
+                retry_after REAL NOT NULL,
+                PRIMARY KEY(kind, task)
+            );
             CREATE VIEW IF NOT EXISTS legacy_review AS
                 SELECT l.*,
                     CASE WHEN p.post_id IS NOT NULL THEN 'in_clean'
@@ -167,7 +173,7 @@ class Store:
                 if self.db.execute("SELECT 1 FROM legacy_posts WHERE post_id=?", (post.post_id,)).fetchone():
                     legacy_matches += 1
                     if rowcount:
-                        # Only a newly verified feed record can promote an archive ID.
+                        # A promotion requires a validated record with photo evidence.
                         validate_post(post, self.group_id)
                         if post.photo_width is None:
                             raise ValueError("Cannot recover a legacy post without photo evidence")
@@ -180,6 +186,7 @@ class Store:
                         "ON CONFLICT(post_id) DO UPDATE SET width=excluded.width, format=excluded.format",
                         (post.post_id, post.photo_width, post.photo_format),
                     )
+                    self.db.execute("DELETE FROM worker_retry WHERE kind='url' AND task=?", (post.post_id,))
             page_key = None
             for index, item in enumerate(page.rejections):
                 detail = item.detail
@@ -281,6 +288,18 @@ class Store:
             counts["recovered"] += recovered
         return counts
 
+    def review_queue(self, pending: int, clean: int) -> dict[str, int]:
+        unverified = clean - self.db.execute("SELECT count(*) FROM photo_evidence").fetchone()[0]
+        sleeping = self.db.execute("""
+            SELECT count(*) FROM worker_retry r
+            WHERE kind='url' AND retry_after>? AND (
+                EXISTS (SELECT 1 FROM posts WHERE post_id=r.task)
+                OR EXISTS (SELECT 1 FROM legacy_pending WHERE post_id=r.task)
+            )
+        """, (time.time(),)).fetchone()[0]
+        return {"v2_unverified": unverified, "pending_photo_check": pending,
+                "deferred": sleeping, "ready": pending + unverified - sleeping}
+
     def status(self) -> dict[str, object]:
         # An ID may move from pending to clean while another process reads status.
         self.db.execute("SAVEPOINT status_snapshot")
@@ -304,6 +323,7 @@ class Store:
             "complete_posts": clean,
             "legacy": legacy,
             "unique_known_ids": clean + legacy["indexed"] - legacy["in_clean"],
+            "review_queue": self.review_queue(legacy["pending_photo_check"], clean),
             "feed_cursor_saved": bool(cursor),
             "feed_ended": ended,
             "rejections": rejection_counts,

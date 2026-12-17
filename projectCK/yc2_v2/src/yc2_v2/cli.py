@@ -9,6 +9,7 @@ from pathlib import Path
 
 from playwright.async_api import Error as BrowserError
 
+from .backup import backup, check_backup
 from .browser import doctor
 from .checkpoint import WriterLock
 from .config import AppConfig, load_config
@@ -19,6 +20,7 @@ from .logging import configure_logging
 from .models import CrawlPlan, SessionState
 from .policy import CrawlStopped, PageBudgetExhausted
 from .storage import Store
+from .workers import KEYWORDS, Options, run_workers
 
 
 def _print(value: object) -> None:
@@ -57,15 +59,46 @@ def run_session(config: AppConfig, store: Store, plan: CrawlPlan, logger, show: 
     return (0 if state == SessionState.COMPLETED else 2), page_limit
 
 
+def sync_archives(config: AppConfig, store: Store, logger) -> None:
+    archives = sources(config)
+    if archives:
+        summary = import_archives(store, archives)
+        logger.info("Legacy archives synchronized", extra={"fields": summary})
+
+
+def paired_collection(config: AppConfig, args: argparse.Namespace) -> int:
+    limit = config.crawl.max_pages_per_run
+    urls = min(5, limit) if args.urls is None else args.urls
+    if not (0 <= args.searches <= limit and 0 <= urls <= limit and urls + args.searches > 0):
+        raise ValueError(f"Use 0 to {limit} searches and URLs per batch, with at least one enabled")
+    keywords = tuple(dict.fromkeys(term.strip() for term in (args.keyword or KEYWORDS)))
+    if any(not term or len(term) > 80 or not term.isprintable() for term in keywords):
+        raise ValueError("Each keyword must contain 1 to 80 printable characters")
+    options = Options(args.searches, urls, keywords, args.auto)
+    logger = configure_logging(config.paths.logs, verbose=args.verbose)
+    with WriterLock(config.paths.session), Store(config.paths.database, config.group_id) as store:
+        store.check_cooldown()
+        sync_archives(config, store, logger)
+        show = args.show or not config.browser.headless
+        code = 0
+        try:
+            reason = asyncio.run(run_workers(config, store, options, logger, show=show))
+        except CrawlStopped as exc:
+            code, reason = 2, str(exc)
+        except BrowserError:
+            code, reason = 2, "Chromium disconnected or timed out. Check doctor and rerun workers."
+        if code:
+            print(f"PAUSED: {reason}", file=sys.stderr)
+        _print(store.status() | {"workers_result": reason})
+        return code
+
+
 def run_crawler(config: AppConfig, args: argparse.Namespace, *, resume: bool) -> int:
     config.paths.session.mkdir(parents=True, exist_ok=True)
     logger = configure_logging(config.paths.logs, verbose=args.verbose)
     with WriterLock(config.paths.session), Store(config.paths.database, config.group_id) as store:
         store.check_cooldown()
-        archives = sources(config)
-        if archives:
-            summary = import_archives(store, archives)
-            logger.info("Legacy archives synchronized", extra={"fields": summary})
+        sync_archives(config, store, logger)
         if resume:
             plan = store.resume_session()
         else:
@@ -132,6 +165,14 @@ def merge(config: AppConfig, args: argparse.Namespace) -> int:
 
 def execute(args: argparse.Namespace) -> int:
     config = load_config(args.config)
+    if args.command == "backup":
+        _print(backup(config))
+        return 0
+    if args.command == "check-backup":
+        _print(check_backup(config, args.folder))
+        return 0
+    if args.command == "workers":
+        return paired_collection(config, args)
     if args.command == "doctor":
         print(asyncio.run(doctor(config, show=args.show or not config.browser.headless)))
         return 0
@@ -180,6 +221,15 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("status")
     commands.add_parser("validate")
     commands.add_parser("export")
+    commands.add_parser("backup", help="Back up the primary and secondary stores and test restoration")
+    check = commands.add_parser("check-backup", help="Test restoring a snapshot without replacing live data")
+    check.add_argument("folder", type=Path)
+    pair = commands.add_parser("workers", help="Discover unseen posts and verify old photo evidence together")
+    pair.add_argument("--searches", type=int, default=1, help="Keywords per batch (default 1, 0 disables)")
+    pair.add_argument("--urls", type=int, help="Permalinks per batch (default up to 5, 0 disables)")
+    pair.add_argument("--keyword", action="append", help="Use custom keywords instead of defaults (repeatable)")
+    pair.add_argument("--show", action="store_true")
+    pair.add_argument("--auto", action="store_true", help="Continue while making progress and access is allowed")
     legacy = commands.add_parser("import-legacy", help="Index legacy JSONL for this group offline")
     combined = commands.add_parser("merge", help="Unify old archives and the active V2 database offline")
     combined.add_argument("--both", action="store_true", help="Process both YC2 groups separately")
@@ -205,7 +255,7 @@ def main() -> int:
     try:
         return execute(args)
     except KeyboardInterrupt:
-        print("Stopped safely. Use resume to continue the saved goal.", file=sys.stderr)
+        print("Stopped. Completed transactions are saved.", file=sys.stderr)
         return 130
     except BrowserError:
         print("YC2 V2: Chromium could not start or accept cookies. Check the local setup.", file=sys.stderr)

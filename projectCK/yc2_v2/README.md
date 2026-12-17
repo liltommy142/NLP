@@ -1,8 +1,51 @@
 # YC2 V2 · Thu thập bài trong một nhóm Facebook
 
-SQLite lưu bài, tiến độ và phiên. Mỗi lần chỉ có một tiến trình ghi, một Chromium và một trang. Chỉ dùng với tài khoản và nhóm được phép truy cập. Chương trình dừng khi Facebook yêu cầu đăng nhập, xác minh hoặc giới hạn truy cập.
+SQLite lưu bài, tiến độ và phiên. Mỗi lần chỉ có một tiến trình ghi và một Chromium. Lệnh `workers` mở tối đa hai tab dùng chung phiên đăng nhập trong nhóm đã cấu hình. Chỉ dùng với tài khoản và nhóm được phép truy cập. Chương trình dừng khi Facebook yêu cầu đăng nhập, xác minh hoặc giới hạn truy cập.
 
-## Chạy tiếp trên Windows
+## Tìm bài mới và kiểm tra ảnh bài cũ song song
+
+Sau khi đã gộp kho bằng `merge --both`, dừng tiến trình ghi cũ bằng Ctrl+C. Chạy các lệnh sau trong PowerShell để sao lưu rồi thử một lượt.
+
+```powershell
+Set-Location D:\Study\NLP\projectCK\yc2_v2
+$py = '.\.venv\Scripts\python.exe'
+& $py -X utf8 -m yc2_v2 backup
+if ($LASTEXITCODE -ne 0) { throw 'Sao lưu chưa thành công.' }
+& $py -X utf8 -u -m yc2_v2 workers --show --searches 1 --urls 5
+```
+
+| Tab | Việc thực hiện | Chỉ số |
+|---|---|---|
+| Tìm bài | Tìm theo từ khóa trong nhóm, áp dụng cùng bộ lọc với feed. Bỏ qua ID đã có trong `posts` hoặc `legacy_posts`, kể cả bài đang chờ. | `new_posts` tăng cả số ID duy nhất lẫn số bài trong `posts`. |
+| Kiểm tra URL | Luân phiên mở bài V2 thiếu thông tin ảnh và bài cũ qua lọc caption. Kiểm tra nhóm, ID, caption, đính kèm và đối chiếu tác giả, ngày đăng khi Facebook trả về. | `photo_backfilled` bổ sung thông tin ảnh cho bài V2 đã tính. `recovered` đưa bài cũ vào `posts` và tăng `complete_posts`. |
+
+Thông tin ảnh gồm chiều rộng và định dạng. Công cụ không đánh giá nội dung chữ trong ảnh. Kết quả `inconclusive` nghĩa là chưa đủ bằng chứng. Bài vẫn nằm trong kho và được hoãn 24 giờ. Lần sau ưu tiên URL chưa kiểm tra. Trường `review_queue.ready` trong `status` bằng `v2_unverified + pending_photo_check - deferred`. Ví dụ 4.087 bài V2 thiếu thông tin ảnh và 38.312 bài cũ đang chờ tạo thành 42.399 URL nếu chưa hoãn bài nào.
+
+Sau lượt thử, có thể chạy tiếp bằng lệnh sau. Bỏ `--show` để dùng cấu hình `browser.headless`.
+
+```powershell
+& $py -X utf8 -u -m yc2_v2 workers --auto
+```
+
+- Mỗi lượt mặc định thử một từ khóa và tối đa năm URL. Mỗi tham số `--searches` và `--urls` được giới hạn riêng bởi `crawl.max_pages_per_run`. Đặt một tham số bằng 0 để tắt tab đó. Hai tab cách nhau ít nhất `page_pause_seconds` giữa các lần bắt đầu điều hướng hoặc cuộn. Mỗi lượt có giới hạn `max_minutes_per_run`.
+- Có 26 từ khóa thư pháp mặc định. Dùng `--keyword 楷書 --keyword 行書` để thay danh sách. Mỗi từ khóa được cuộn tối đa năm lần và tối đa `max_idle_scrolls`. Lấy mẫu chưa chứng minh đã hết bài. Nếu nhận được bài hợp lệ thì hoãn từ khóa 24 giờ, nếu chưa nhận được thì hoãn một giờ. Khi hết từ khóa đến hạn, tab kiểm tra URL có thể tiếp tục riêng.
+- `--auto` dừng khi đạt `group.target_posts`, hết việc đến hạn, ba lượt liên tiếp không thêm bài hoặc thông tin ảnh, hết thời gian một lượt hay gặp lỗi truy cập. Lỗi đăng nhập hoặc giới hạn Facebook dừng cả hai tab. Tôn trọng `cooldown_until` chung với feed trước khi chạy lại.
+- Dùng `status` và `validate` ở terminal khác để theo dõi. `complete_posts` vẫn gồm bài V2 chưa có thông tin ảnh. Số đã có thông tin ảnh bằng `complete_posts - review_queue.v2_unverified`. Tệp kiểm kê được cập nhật khi chạy lại `merge --both` sau khi dừng.
+- Sau Ctrl+C, chạy lại lệnh `workers` để tiếp tục từ những bài và lịch thử đã lưu. Từ khóa đang dở có thể được đọc lại, ID đã lưu sẽ được loại trùng. Mục `last_session` và cursor vẫn thuộc feed. Dùng `resume --auto` khi muốn quay lại feed. Không chạy hai lệnh ghi cùng lúc.
+
+### Kiểm tra bản sao lưu
+
+`backup` chụp SQLite nhóm chính và các nhóm phụ trong `.runs/groups/`, gồm cả giao dịch đã ghi trong WAL. Chương trình khôi phục thử ở thư mục tạm, kiểm tra SHA-256, tính toàn vẹn SQLite, khóa ngoại và ID nhóm. Chỉ khi đạt mới lưu bản sao tại `.runs/backups/<thời_gian>/` cùng `manifest.json`. Thư mục này có dữ liệu bài đăng, cần giữ riêng tư. Bản sao không gồm cookie, cấu hình hay tệp nguồn JSONL. Giữ nguyên kho gốc.
+
+Để kiểm tra lại bản gần nhất mà không ghi đè dữ liệu đang dùng, chạy
+
+```powershell
+$folder = Get-ChildItem .\.runs\backups -Directory | Sort-Object Name -Descending | Select-Object -First 1
+if (-not $folder) { throw 'Chưa có bản sao lưu.' }
+& $py -X utf8 -m yc2_v2 check-backup $folder.FullName
+```
+
+## Chạy tiếp feed trên Windows
 
 Nếu đã cài YC2 V2 theo chế độ editable (`pip install -e .`), có thể dùng lại môi trường và cơ sở dữ liệu cũ. Dừng tiến trình cũ bằng Ctrl+C trước khi cập nhật. Giữ nguyên `config.toml`, `cookies.json` và thư mục `.runs`.
 
@@ -58,7 +101,7 @@ Mỗi tệp là **kho tổng hợp để kiểm kê**, gồm cả bài chờ xá
 
 ## Đối chiếu JSONL từ các bản YC2 trước
 
-Mỗi lần gọi `run` hoặc `resume`, V2 tự kiểm tra các tệp `merged_posts*.jsonl` trong `yc2_v2/archives/` và tại thư mục cha `projectCK/` để tương thích với bản cũ. Chỉ ID có URL Facebook đúng nhóm đang cấu hình mới được ghi vào SQLite. `plan` liệt kê các tệp tự động. `status` chỉ đọc trạng thái đã lưu.
+Mỗi lần gọi `run`, `resume` hoặc `workers`, V2 tự kiểm tra các tệp `merged_posts*.jsonl` trong `yc2_v2/archives/` và tại thư mục cha `projectCK/` để tương thích với bản cũ. Chỉ ID có URL Facebook đúng nhóm đang cấu hình mới được ghi vào SQLite. `plan` liệt kê các tệp tự động. `status` chỉ đọc trạng thái đã lưu.
 
 Để nhập thêm các tệp rời từ YC2 cũ và Duo, chạy tại `projectCK\yc2_v2`. Dừng crawler bằng Ctrl+C trước khi nhập thật. Các lệnh nhập chạy ngoại tuyến, giữ nguyên checkpoint, mục tiêu phiên, thời gian chờ và các tệp gốc.
 
@@ -92,7 +135,7 @@ Kho lịch sử là kho tích lũy. Chương trình bỏ qua nội dung đã nh�
 
 Trong log từng trang, `inserted = new_posts + recovered`. `new_posts` là bài mới ở cả hai kho, `recovered` là bài cũ vừa đạt chuẩn và `duplicates` là bài đã có trong `posts`. `legacy_matches` cho biết bao nhiêu bài đạt chuẩn được xử lý trên trang đó có ID trong JSONL, kể cả bài đã sạch. Không cộng trường này vào `inserted`.
 
-Nhập JSONL không làm tăng `complete_posts`. Khi feed gặp lại bài cũ và xác nhận đủ điều kiện, V2 dùng dữ liệu của bài đang cào để cập nhật kho sạch. Cờ ảnh tự khai trong JSONL không được dùng làm bằng chứng. V2 không tự mở từng URL đang chờ nên có thể còn ID chưa được gặp lại. Bản xuất `clean.jsonl` vẫn có đúng năm trường và không chứa các bài chỉ nằm trong hàng chờ.
+Nhập JSONL không làm tăng `complete_posts`. Khi feed gặp lại bài cũ và xác nhận đủ điều kiện, V2 dùng dữ liệu của bài đang cào để cập nhật kho sạch. Cờ ảnh tự khai trong JSONL không được dùng làm bằng chứng. Lệnh `workers` có thể mở từng URL đang chờ để đối chiếu. Bản xuất `clean.jsonl` vẫn có đúng năm trường và không chứa các bài chỉ nằm trong hàng chờ.
 
 ## Cài mới trên Windows
 
