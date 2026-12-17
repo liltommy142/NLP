@@ -224,7 +224,7 @@ class LegacyTests(unittest.TestCase):
     def test_both_groups_separate_and_include_unexported_duo_and_external_v2(self):
         seed = self.path.parent / "archives" / self.archive.name
         write(seed, post(1), post(1, OTHER))
-        self.assertIn(seed, sources(self.config))
+        self.assertIn(seed.resolve(), sources(self.config))
         duo = self.root / "yc2duo" / ".runs" / "new_crawl" / GROUP / "history.db"
         duo.parent.mkdir(parents=True)
         db = sqlite3.connect(duo)
@@ -274,7 +274,7 @@ class LegacyTests(unittest.TestCase):
     def test_merge_list_is_read_only_and_never_reimports_output(self):
         write(self.archive, post(1))
         self.command("merge", "--list")
-        self.assertEqual(json.loads(self.output.getvalue())["inputs"], [str(self.archive)])
+        self.assertEqual(json.loads(self.output.getvalue())["inputs"], [str(self.archive.resolve())])
         self.assertEqual(self.db.legacy_status()["indexed"], 0)
         self.assertFalse((self.config.paths.runs / "merged").exists())
         with self.assertRaisesRegex(ValueError, "into itself"):
