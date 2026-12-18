@@ -4,6 +4,7 @@ import hashlib
 import json
 import sqlite3
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Iterable
 
@@ -15,9 +16,10 @@ SCHEMA_VERSION = "1"
 
 
 class Store:
-    def __init__(self, path: Path, group_id: str):
+    def __init__(self, path: Path, group_id: str, *, on_insert: Callable[[Post], None] | None = None):
         path.parent.mkdir(parents=True, exist_ok=True)
         self.group_id = group_id
+        self.on_insert = on_insert
         self.db = sqlite3.connect(path, timeout=5)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
@@ -166,6 +168,7 @@ class Store:
         if not page.complete:
             raise ValueError("Refusing to commit a page without a verified boundary")
         inserted = duplicates = rejected = recovered = legacy_matches = backfilled = 0
+        saved = []
         truncated = False
         now = time.time()
         with self.db:
@@ -182,6 +185,8 @@ class Store:
                         (post.post_id, post.url, post.caption, post.date, post.author, source, now),
                     ).rowcount
                 inserted += rowcount
+                if rowcount and self.on_insert:
+                    saved.append(post)
                 duplicates += int(not rowcount)
                 validate_photo_evidence(post)
                 if self.db.execute("SELECT 1 FROM legacy_posts WHERE post_id=?", (post.post_id,)).fetchone():
@@ -236,6 +241,10 @@ class Store:
                     "INSERT OR REPLACE INTO checkpoints VALUES(?,?,?,?)",
                     (source, page.next_cursor, int(page.ended), now),
                 )
+        # Only preview successful inserts, never a rolled-back page or a duplicate.
+        if self.on_insert:
+            for post in saved:
+                self.on_insert(post)
         return CommitResult(inserted, duplicates, rejected, recovered, legacy_matches, backfilled)
 
     def _session_stream(self, session_id: int) -> str:

@@ -245,7 +245,7 @@ class FeedCollector:
                 self.consumed.add(requested_cursor)
                 self.received += 1
                 self.logger.info("page committed", extra={"fields": {
-                    "stream": self.plan.stream,
+                    "stream": self.plan.stream, "page": self.received,
                     "inserted": result.inserted, "duplicates": result.duplicates,
                     "new_posts": result.new_posts, "recovered": result.recovered,
                     "photo_backfilled": result.photo_backfilled,

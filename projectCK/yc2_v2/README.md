@@ -34,11 +34,37 @@ Sau lượt thử, có thể chạy tiếp bằng lệnh sau. Bỏ `--show` đ�
 - Dùng `status` và `validate` ở terminal khác để theo dõi. `complete_posts` vẫn gồm bài V2 chưa có thông tin ảnh. Số đã có thông tin ảnh bằng `complete_posts - review_queue.v2_unverified`. Tệp kiểm kê được cập nhật khi chạy lại `merge --both` sau khi dừng.
 - Sau Ctrl+C, chạy lại `workers --auto` để dùng tiếp checkpoint theo thời gian, kho bài và lịch thử đã lưu. Từ khóa đang dở có thể được đọc lại, ID đã lưu sẽ được loại trùng. `workers` giữ nguyên `last_session` của lệnh `run`. Không chạy hai lệnh ghi cùng lúc.
 
+### Đọc log trên PowerShell
+
+`workers`, `run` và `resume` mặc định hiện biểu tượng, giờ địa phương và tiến độ bằng tiếng Việt khi chạy trực tiếp trong terminal. Muốn xem cả ngày đăng, tác giả và 20 chữ Hán–Nôm đầu của mỗi bài vừa lưu, dùng `--show-posts`.
+
+```powershell
+& $py -X utf8 -u -m yc2_v2 workers --auto --wait-on-limit --show-posts
+```
+
+Ví dụ minh họa khi lưu một bài rồi Facebook giới hạn phân trang.
+
+```text
+[09:20:00] ▶ Phiên 1 · 6.998/200.000 bài · Từ checkpoint
+[09:20:00] 🌐 https://www.facebook.com/groups/322453387859386/?sorting_setting=CHRONOLOGICAL
+[09:20:00] 📖 Bảng tin mới đến cũ · Tối đa 5 trang
+[09:20:02]   [+] 1 · 2026/12/17 · Minh Anh · 書法同好
+[09:20:02] 📥 HTML đầu trang · 1 bài đạt bộ lọc · +1 mới · Tổng 6.999
+[09:20:03] ⚠️ Facebook giới hạn truy cập 1675004 (1/5) · Đã lưu +1 bài · Checkpoint giữ nguyên · Tổng 6.999
+[09:20:03] ⏳ Nghỉ 300s · Thử lại lúc 09:25:03 ngày 17/12 · Ctrl+C để dừng
+```
+
+- `[+]` đếm bài vừa thêm vào bảng `posts` trong lần chạy lệnh này, kể cả bài cũ vừa đạt chuẩn. Số đếm tiếp tục qua các phiên tự thử lại. Bài trùng và bài chỉ bổ sung thông tin ảnh không có dòng `[+]`.
+- 📄 cho biết kết quả từng trang. 💾 tổng kết cả lượt. 📊 ước tính tốc độ tìm ID mới của từng nguồn. Các dòng này mô tả cùng dữ liệu nên không cộng dồn với nhau.
+- `--show` mở Chromium. `--show-posts` chỉ bật xem trước trên log dạng đẹp. Bỏ `--show-posts` khi chia sẻ màn hình. Tệp `.runs/logs/crawler.jsonl` luôn giữ JSON và không lưu bản xem trước.
+- Khi chuyển hướng đầu ra hoặc dùng pipe, chế độ mặc định `--log-format auto` giữ JSON. Có thể chọn `--log-format json` hoặc `--log-format pretty` để cố định định dạng. Nếu chuyển hướng chế độ `pretty` kèm `--show-posts`, tệp chuyển hướng sẽ chứa cả bản xem trước.
+- Các lệnh `status`, `stats` và `validate` vẫn xuất JSON.
+
 ### Bài đầu trang và giới hạn của Facebook
 
 Khi mở bảng tin, `workers`, `run` và `resume` đọc các bài nhúng trong HTML trước khi xử lý phản hồi phân trang. Công cụ đọc cả HTML ban đầu và nội dung còn lại trong trình duyệt, áp dụng cùng bộ lọc nhóm, ảnh, caption, tác giả và ngày. Bài hợp lệ được lưu ngay vào SQLite. Trùng ID chỉ tính một lần vào kho. HTML thiếu thông tin không tạo bản ghi loại vĩnh viễn và không làm thay đổi vị trí phân trang.
 
-Nếu hai phiên đều thấy một bài nhúng nhưng chỉ phiên đầu ghi thêm bài, hãy xem `duplicates` của phiên sau để biết ID đã có trong kho hay chưa.
+Nếu hai phiên đều thấy một bài nhúng nhưng chỉ phiên đầu ghi thêm bài, hãy xem số bài trùng của phiên sau. Bảng dưới đây giải thích các trường tương ứng trong `.runs/logs/crawler.jsonl`.
 
 | Log | Cách đọc |
 |---|---|

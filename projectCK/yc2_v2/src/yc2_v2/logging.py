@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .console import ConsoleFormatter
+
 
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
@@ -21,7 +23,7 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
 
-def configure_logging(folder: Path, *, verbose: bool = False) -> logging.Logger:
+def configure_logging(folder: Path, *, verbose: bool = False, pretty: bool = False) -> logging.Logger:
     folder.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger("yc2_v2")
     for handler in logger.handlers[:]:
@@ -30,7 +32,7 @@ def configure_logging(folder: Path, *, verbose: bool = False) -> logging.Logger:
     logger.setLevel(logging.DEBUG if verbose else logging.INFO)
     formatter = JsonFormatter()
     console = logging.StreamHandler(sys.stdout)
-    console.setFormatter(formatter)
+    console.setFormatter(ConsoleFormatter() if pretty else formatter)
     file_handler = logging.FileHandler(folder / "crawler.jsonl", encoding="utf-8")
     file_handler.setFormatter(formatter)
     logger.addHandler(console)

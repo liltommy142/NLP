@@ -17,6 +17,7 @@ from .backup import backup, check_backup
 from .browser import doctor
 from .checkpoint import WriterLock
 from .config import AppConfig, load_config
+from .console import Console
 from .crawler import run_collection
 from .export import export_merged, export_store, validate_store
 from .legacy import import_archives, preview_archives, sources
@@ -30,6 +31,19 @@ from .workers import KEYWORDS, Options, run_workers
 
 def _print(value: object) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2, default=str))
+
+
+def _report(console: Console, store: Store, goal: int, code: int, *, workers_result: str | None = None) -> int:
+    status = store.status()
+    workers = workers_result is not None
+    reason = workers_result if workers else status["last_session"]["reason"]
+    if console.pretty:
+        console.finish(status, reason, goal, paused=bool(code))
+    else:
+        if code and (workers or status["last_session"]["state"] == SessionState.PAUSED):
+            print(f"PAUSED: {reason}", file=sys.stderr)
+        _print(status | {("workers_result" if workers else "result"): reason})
+    return code
 
 
 def run_session(config: AppConfig, store: Store, plan: CrawlPlan, logger, show: bool) -> tuple[int, bool]:
@@ -62,7 +76,6 @@ def run_session(config: AppConfig, store: Store, plan: CrawlPlan, logger, show: 
     store.finish_session(plan.session_id, state, reason)
     if state == SessionState.PAUSED:
         store.event("warning", "paused", reason)
-        print(f"PAUSED: {reason}", file=sys.stderr)
     return (0 if state == SessionState.COMPLETED else 2), page_limit
 
 
@@ -100,24 +113,30 @@ def paired_collection(config: AppConfig, args: argparse.Namespace) -> int:
     if any(not term or len(term) > 80 or not term.isprintable() for term in keywords):
         raise ValueError("Each keyword must contain 1 to 80 printable characters")
     options = Options(searches, urls, keywords, args.auto, feed_pages=pages)
-    logger = configure_logging(config.paths.logs, verbose=args.verbose)
+    console = Console(args.log_format, args.show_posts)
+    logger = configure_logging(config.paths.logs, verbose=args.verbose, pretty=console.pretty)
     show = args.show or not config.browser.headless
     limited = 0
     while True:
-        with WriterLock(config.paths.session), Store(config.paths.database, config.group_id) as store:
+        with WriterLock(config.paths.session), Store(
+            config.paths.database, config.group_id, on_insert=console.on_insert
+        ) as store:
             until = float(store.meta("cooldown_until", "0"))
             if not args.wait_on_limit:
                 store.check_cooldown()
             if until <= time.time() or store.count >= config.target_posts:
                 if store.count >= config.target_posts:
-                    _print(store.status() | {"workers_result": "target reached"})
-                    return 0
+                    return _report(console, store, config.target_posts, 0, workers_result="target reached")
                 if not limited:
                     sync_archives(config, store, logger)
                 if args.wait_on_limit:
                     options = replace(options, limit_delay=LIMIT_DELAYS[limited])
                 before = store.count
                 checkpoint = store.cursor("feed_chronological")
+                use_feed = pages and not checkpoint[1]
+                console.start(limited + 1, before, config.target_posts,
+                              config.feed_url("feed_chronological") if use_feed else config.group_url,
+                              bool(checkpoint[0]) if use_feed else None)
                 retry = False
                 code = 0
                 try:
@@ -130,6 +149,7 @@ def paired_collection(config: AppConfig, args: argparse.Namespace) -> int:
                              and store.count < config.target_posts and until > time.time())
                     logger.warning("Facebook rate limit", extra={"fields": {
                         "reason": reason, "limited_sessions": limited, "will_retry": retry,
+                        "max_limited_sessions": len(LIMIT_DELAYS) if args.wait_on_limit else 1,
                         "added_to_posts": store.count - before, "total": store.count,
                         "feed_advanced": store.cursor("feed_chronological") != checkpoint,
                         "cooldown_until": until,
@@ -139,10 +159,7 @@ def paired_collection(config: AppConfig, args: argparse.Namespace) -> int:
                 except BrowserError:
                     code, reason = 2, "Chromium disconnected or timed out. Check doctor and rerun workers."
                 if not retry:
-                    if code:
-                        print(f"PAUSED: {reason}", file=sys.stderr)
-                    _print(store.status() | {"workers_result": reason})
-                    return code
+                    return _report(console, store, config.target_posts, code, workers_result=reason)
         # Both tabs, Chromium and the writer lock have been released. Recheck
         # the persisted deadline under the lock before starting any new request.
         _wait_for_access(until, logger)
@@ -150,8 +167,11 @@ def paired_collection(config: AppConfig, args: argparse.Namespace) -> int:
 
 def run_crawler(config: AppConfig, args: argparse.Namespace, *, resume: bool) -> int:
     config.paths.session.mkdir(parents=True, exist_ok=True)
-    logger = configure_logging(config.paths.logs, verbose=args.verbose)
-    with WriterLock(config.paths.session), Store(config.paths.database, config.group_id) as store:
+    console = Console(args.log_format, args.show_posts)
+    logger = configure_logging(config.paths.logs, verbose=args.verbose, pretty=console.pretty)
+    with WriterLock(config.paths.session), Store(
+        config.paths.database, config.group_id, on_insert=console.on_insert
+    ) as store:
         store.check_cooldown()
         sync_archives(config, store, logger)
         if resume:
@@ -169,6 +189,9 @@ def run_crawler(config: AppConfig, args: argparse.Namespace, *, resume: bool) ->
         boundaries = {store.cursor(plan.stream)[0]}
         while True:
             before = store.count
+            cursor, ended = store.cursor(plan.stream)
+            if before < plan.goal and not ended:
+                console.start(plan.session_id, before, plan.goal, config.feed_url(plan.stream), bool(cursor))
             result, page_limit = run_session(config, store, plan, logger, show)
             cursor, ended = store.cursor(plan.stream)
             total = store.count
@@ -185,9 +208,7 @@ def run_crawler(config: AppConfig, args: argparse.Namespace, *, resume: bool) ->
                 "session": plan.session_id, "total": total, "goal": plan.goal,
             }})
             plan = store.start_session(plan.goal, plan.max_pages, plan.max_minutes, stream=plan.stream)
-        status = store.status()
-        _print(status | {"result": status["last_session"]["reason"]})
-        return result
+        return _report(console, store, plan.goal, result)
 
 
 def merge(config: AppConfig, args: argparse.Namespace) -> int:
@@ -311,6 +332,11 @@ def parser() -> argparse.ArgumentParser:
                      help="Feed order for a new session. Resume preserves the original order")
     run.add_argument("--limit", type=int, help="Additional posts, capped at group.target_posts")
     resume = commands.add_parser("resume")
+    for command in (pair, run, resume):
+        command.add_argument("--log-format", choices=("auto", "pretty", "json"), default="auto",
+                             help="Vietnamese console in a terminal, JSON when redirected (default: auto)")
+        command.add_argument("--show-posts", action="store_true",
+                             help="Preview newly saved date, author and Han text on the pretty console only")
     for command in (run, resume):
         command.add_argument("--show", action="store_true")
         command.add_argument("--auto", action="store_true",
@@ -320,14 +346,24 @@ def parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = parser().parse_args()
+    console = Console(getattr(args, "log_format", "json"), False)
     try:
         return execute(args)
     except KeyboardInterrupt:
-        print("Stopped. Completed transactions are saved.", file=sys.stderr)
+        if console.pretty:
+            console.write("⏹ Đã dừng · Các bài ghi thành công vẫn được lưu")
+        else:
+            print("Stopped. Completed transactions are saved.", file=sys.stderr)
         return 130
     except BrowserError:
-        print("YC2 V2: Chromium could not start or accept cookies. Check the local setup.", file=sys.stderr)
+        if console.pretty:
+            console.write("❌ Chromium không khởi động được hoặc không nhận cookie · Chạy doctor để kiểm tra")
+        else:
+            print("YC2 V2: Chromium could not start or accept cookies. Check the local setup.", file=sys.stderr)
         return 1
     except (ValueError, OSError, sqlite3.Error, CrawlStopped) as exc:
-        print(f"YC2 V2: {exc}", file=sys.stderr)
+        if console.pretty:
+            console.error(str(exc))
+        else:
+            print(f"YC2 V2: {exc}", file=sys.stderr)
         return 1
