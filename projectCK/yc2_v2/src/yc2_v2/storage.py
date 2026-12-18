@@ -145,13 +145,27 @@ class Store:
         row = self.db.execute("SELECT cursor,ended FROM checkpoints WHERE stream=?", (stream,)).fetchone()
         return (str(row[0]), bool(row[1])) if row else ("", False)
 
+    def _record_chronological_page(self, page: ParsedPage, truncated: bool) -> None:
+        # Parsed YYYY/MM/DD dates include duplicates, recoveries and posts awaiting replay.
+        if page.posts:
+            dates = [post.date for post in page.posts]
+            oldest = self.meta("feed_chronological_oldest_date", dates[0])
+            newest = self.meta("feed_chronological_newest_date", dates[0])
+            self.set_meta("feed_chronological_oldest_date", min(oldest, min(dates)))
+            self.set_meta("feed_chronological_newest_date", max(newest, max(dates)))
+        # Count only advancing boundaries, once a page has been fully processed.
+        if truncated or page.next_cursor is None:
+            return
+        if (page.next_cursor, page.ended) != self.cursor("feed_chronological"):
+            self.set_meta("feed_chronological_pages", int(self.meta("feed_chronological_pages", "0")) + 1)
+
     def commit_page(
         self, page: ParsedPage, *, source: str = "feed", max_new: int | None = None,
         request_cursor: str = "",
     ) -> CommitResult:
         if not page.complete:
             raise ValueError("Refusing to commit a page without a verified boundary")
-        inserted = duplicates = rejected = recovered = legacy_matches = 0
+        inserted = duplicates = rejected = recovered = legacy_matches = backfilled = 0
         truncated = False
         now = time.time()
         with self.db:
@@ -180,10 +194,19 @@ class Store:
                         self.db.execute("UPDATE legacy_posts SET recovered=1 WHERE post_id=?", (post.post_id,))
                         recovered += 1
                 if post.photo_width is not None:
-                    # Backfill evidence on replay without replacing the original post.
+                    # A replay must not certify a stale caption or overwrite existing proof.
+                    if not rowcount:
+                        old = self.db.execute(
+                            "SELECT p.caption,p.date,p.author FROM posts p LEFT JOIN photo_evidence e "
+                            "ON p.post_id=e.post_id WHERE p.post_id=? AND e.post_id IS NULL",
+                            (post.post_id,),
+                        ).fetchone()
+                        if (not old or old["caption"].split() != post.caption.split()
+                                or old["date"] != post.date or old["author"].strip() != post.author.strip()):
+                            continue
+                        backfilled += 1
                     self.db.execute(
-                        "INSERT INTO photo_evidence(post_id,width,format) VALUES(?,?,?) "
-                        "ON CONFLICT(post_id) DO UPDATE SET width=excluded.width, format=excluded.format",
+                        "INSERT INTO photo_evidence(post_id,width,format) VALUES(?,?,?)",
                         (post.post_id, post.photo_width, post.photo_format),
                     )
                     self.db.execute("DELETE FROM worker_retry WHERE kind='url' AND task=?", (post.post_id,))
@@ -200,6 +223,8 @@ class Store:
                     "INSERT OR IGNORE INTO rejections VALUES(?,?,?,?)",
                     (item.post_id or "", item.reason, detail, now),
                 ).rowcount
+            if source == "feed_chronological":
+                self._record_chronological_page(page, truncated)
             if truncated and request_cursor:
                 # The very first request can already have a nonempty cursor.
                 self.db.execute(
@@ -211,9 +236,13 @@ class Store:
                     "INSERT OR REPLACE INTO checkpoints VALUES(?,?,?,?)",
                     (source, page.next_cursor, int(page.ended), now),
                 )
-        return CommitResult(inserted, duplicates, rejected, recovered, legacy_matches)
+        return CommitResult(inserted, duplicates, rejected, recovered, legacy_matches, backfilled)
 
-    def start_session(self, goal: int, max_pages: int, max_minutes: int) -> CrawlPlan:
+    def _session_stream(self, session_id: int) -> str:
+        # Original v1 sessions have no stream tag and always use the default feed.
+        return self.meta(f"session_stream:{session_id}", "feed")
+
+    def start_session(self, goal: int, max_pages: int, max_minutes: int, stream: str = "feed") -> CrawlPlan:
         start = self.count
         if goal <= start:
             raise ValueError("Session goal must be greater than the current post count")
@@ -222,7 +251,10 @@ class Store:
                 "INSERT INTO sessions(started,start_count,goal,max_pages,max_minutes,state) VALUES(?,?,?,?,?,?)",
                 (time.time(), start, goal, max_pages, max_minutes, SessionState.RUNNING),
             )
-        return CrawlPlan(int(cursor.lastrowid), start, goal, max_pages, max_minutes)
+            plan = CrawlPlan(int(cursor.lastrowid), start, goal, max_pages, max_minutes, stream)
+            if stream != "feed":
+                self.set_meta(f"session_stream:{plan.session_id}", stream)
+        return plan
 
     def resume_session(self) -> CrawlPlan:
         row = self.db.execute(
@@ -232,7 +264,7 @@ class Store:
         ).fetchone()
         if not row:
             raise ValueError("No resumable session. Start with run.")
-        plan = CrawlPlan(*map(int, row))
+        plan = CrawlPlan(*map(int, row), stream=self._session_stream(row["id"]))
         if self.count >= plan.goal:
             # A crash after the final page commit may leave a running session.
             self.finish_session(plan.session_id, SessionState.COMPLETED, "target reached")
@@ -316,6 +348,7 @@ class Store:
             "SELECT id,started,finished,start_count,goal,state,reason FROM sessions ORDER BY id DESC LIMIT 1"
         ).fetchone()
         cursor, ended = self.cursor()
+        chronological_cursor, chronological_ended = self.cursor("feed_chronological")
         legacy = self.legacy_status()
         clean = self.count
         return {
@@ -326,7 +359,14 @@ class Store:
             "review_queue": self.review_queue(legacy["pending_photo_check"], clean),
             "feed_cursor_saved": bool(cursor),
             "feed_ended": ended,
+            "feed_chronological": {
+                "cursor_saved": bool(chronological_cursor),
+                "ended": chronological_ended,
+                "oldest_date": self.meta("feed_chronological_oldest_date") or None,
+                "newest_date": self.meta("feed_chronological_newest_date") or None,
+                "pages": int(self.meta("feed_chronological_pages", "0")),
+            },
             "rejections": rejection_counts,
             "cooldown_until": float(self.meta("cooldown_until", "0")),
-            "last_session": dict(last) if last else None,
+            "last_session": dict(last, stream=self._session_stream(last["id"])) if last else None,
         }

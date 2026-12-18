@@ -1,4 +1,4 @@
-"""Keyword discovery and permalink reviews share a browser, access policy and writer."""
+"""Chronological discovery, keyword fallback and URL review share one session."""
 
 from __future__ import annotations
 
@@ -12,10 +12,11 @@ from playwright.async_api import Error as BrowserError, async_playwright
 
 from .browser import launch_context, load_cookies
 from .config import AppConfig
-from .crawler import LOGIN_PATH, facebook_path
-from .models import ParsedPage, Post
+from .crawler import LOGIN_PATH, FeedCollector, facebook_path
+from .metrics import Discovery
+from .models import CrawlPlan, ParsedPage, Post
 from .permalink import verify_url
-from .policy import AccessPolicy, AuthenticationRequired, CrawlStopped
+from .policy import AccessPolicy, AuthenticationRequired, CrawlStopped, PageBudgetExhausted
 from .search import search_group
 from .storage import Store
 from .validation import validate_post
@@ -31,6 +32,7 @@ class Options:
     urls: int
     keywords: tuple[str, ...]
     auto: bool
+    feed_pages: int = 0
 
 
 def next_keyword(store: Store, keywords: tuple[str, ...]) -> str | None:
@@ -84,6 +86,12 @@ def commit_new(store: Store, posts: tuple[Post, ...], target: int) -> tuple[int,
 
 
 def commit_review(store: Store, pool: str, candidate: Post, evidence: Post | None) -> str:
+    # A feed commit can arrive while the other tab is loading this post.
+    if not store.db.execute(
+        "SELECT 1 FROM all_posts WHERE post_id=? AND state IN ('v2_unverified','pending_photo_check')",
+        (candidate.post_id,),
+    ).fetchone():
+        return "already_processed"
     if evidence is None:
         defer(store, "url", candidate.post_id, 86400)
         outcome = "inconclusive"
@@ -113,6 +121,8 @@ class Pair:
         self.stop: CrawlStopped | None = None
         self.stop_signal = asyncio.Event()
         self.stats: Counter[str] = Counter()
+        self.boundaries = {store.cursor("feed_chronological")[0]}
+        self.search_sample = Discovery()
 
     def emit(self, message: str, **fields) -> None:
         self.logger.info(message, extra={"fields": {**fields, "total": self.store.count}})
@@ -153,19 +163,61 @@ class Pair:
     def on_page(self, posts: tuple[Post, ...]) -> bool:
         self.guard()
         added, known = commit_new(self.store, posts, self.config.target_posts)
+        self.search_sample.new_posts += added
+        self.search_sample.known_ids += known
         self.stats.update(new_posts=added, known_ids=known)
         self.emit("search results", new_posts=added, known_ids=known)
         return not self.reached_goal()
 
+    async def chronological(self, page) -> bool:
+        """Allow keyword fallback only at end or after a verified batch without new IDs."""
+        stream = "feed_chronological"
+        if self.store.cursor(stream)[1]:
+            return True
+        plan = CrawlPlan(0, self.store.count, self.config.target_posts, self.options.feed_pages,
+                         self.config.crawl.max_minutes_per_run, stream=stream)
+        # Only the feed consumes its page budget. Both tabs share the cooldown and batch deadline.
+        policy = AccessPolicy(self.store, plan.max_pages, plan.max_minutes)
+        collector = FeedCollector(self.config, self.store, plan, policy, self.logger)
+        self.emit("chronological feed started", max_pages=plan.max_pages)
+        try:
+            result = await collector.collect(page, pace=self.pace)
+        except PageBudgetExhausted:
+            result = "page budget reached"
+        self.guard()
+        sample = collector.sample
+        self.stats.update(feed_pages=collector.received, new_posts=sample.new_posts,
+                          known_ids=sample.known_ids, recovered=sample.recovered,
+                          photo_backfilled=sample.photo_backfilled)
+        if self.reached_goal():
+            return False
+        cursor, ended = self.store.cursor(stream)
+        if not collector.received:
+            raise CrawlStopped("No chronological page confirmed. Checkpoint retained.")
+        if not ended and (not cursor or cursor in self.boundaries):
+            raise CrawlStopped("Repeated chronological checkpoint")
+        self.boundaries.add(cursor)
+        self.emit("chronological batch", pages=collector.received, result=result)
+        return ended or sample.new_posts == 0
+
     async def discover(self, page) -> None:
+        if self.options.feed_pages and not await self.chronological(page):
+            return
         for _ in range(self.options.searches):
             self.guard()
             keyword = next_keyword(self.store, self.options.keywords)
             if not keyword or self.reached_goal():
                 break
             self.emit("search started")
-            count = await search_group(page, self.config, self.policy, keyword,
-                                       pace=self.pace, on_page=self.on_page)
+            started = time.monotonic()
+            self.search_sample = Discovery()
+            count = None
+            try:
+                count = await search_group(page, self.config, self.policy, keyword,
+                                           pace=self.pace, on_page=self.on_page)
+            finally:
+                if count is not None or self.search_sample.known_ids or self.search_sample.new_posts:
+                    self.search_sample.record(self.store, self.logger, "search", time.monotonic() - started)
             self.guard()
             # A sample is never a claim that a keyword has been exhausted.
             defer(self.store, "search", keyword, 86400 if count else 3600)
@@ -196,7 +248,8 @@ class Pair:
         lanes = []
         tasks = []
         try:
-            for enabled, worker in ((self.options.searches, self.discover), (self.options.urls, self.review)):
+            discovery = self.options.feed_pages or self.options.searches
+            for enabled, worker in ((discovery, self.discover), (self.options.urls, self.review)):
                 if enabled:
                     page = await context.new_page()
                     lanes.append((worker, page))
@@ -237,7 +290,7 @@ class Pair:
                 self.emit("batch saved", **self.stats)
                 if self.reached_goal():
                     break
-                if not (self.stats["urls"] or self.stats["searches"]):
+                if not (self.stats["urls"] or self.stats["searches"] or self.stats["feed_pages"]):
                     return "no eligible work"
                 if not self.options.auto:
                     return "batch finished"

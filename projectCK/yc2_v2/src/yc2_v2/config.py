@@ -5,7 +5,9 @@ import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
+
+
+_CHRONOLOGICAL_QUERY = "?sorting_setting=CHRONOLOGICAL"
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +48,13 @@ class AppConfig:
     crawl: CrawlConfig
     paths: PathsConfig
 
+    def feed_url(self, stream: str) -> str:
+        if stream == "feed":
+            return self.group_url
+        if stream == "feed_chronological":
+            return self.group_url + _CHRONOLOGICAL_QUERY
+        raise ValueError(f"Unknown feed stream: {stream}")
+
 
 def _positive(value: object, name: str) -> int:
     if type(value) is not int or value <= 0:
@@ -78,10 +87,9 @@ def load_config(path: Path) -> AppConfig:
         raise ValueError("group.id must contain digits only")
     if not isinstance(url, str):
         raise ValueError("group.url must be a string")
-    parts = urlsplit(url)
-    match = re.fullmatch(r"/groups/([0-9]+)/?", parts.path)
-    if (parts.scheme != "https" or parts.netloc.lower() not in {"facebook.com", "www.facebook.com"}
-            or not match or parts.query or parts.fragment):
+    url = url.removesuffix(_CHRONOLOGICAL_QUERY)
+    match = re.fullmatch(r"(?i:https://(?:www\.)?facebook\.com)/groups/([0-9]+)/?", url, re.ASCII)
+    if not match:
         raise ValueError("group.url must be a canonical Facebook group URL")
     if match.group(1) != gid:
         raise ValueError("group.id does not match group.url")

@@ -3,13 +3,16 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from playwright.async_api import BrowserContext, Error as BrowserError, Response, Route, async_playwright
+from playwright.async_api import BrowserContext, Error as BrowserError, Page, Response, Route, async_playwright
 
 from .browser import launch_context, load_cookies
 from .config import AppConfig
+from .metrics import Discovery
 from .models import CrawlPlan
 from .parser import FACEBOOK_HOSTS, parse_feed_payloads
 from .policy import AccessPolicy, AuthenticationRequired, CrawlStopped, PageBudgetExhausted
@@ -50,6 +53,12 @@ def request_group(data: dict[str, Any]) -> str:
     return str(data.get("groupID") or data.get("groupId") or data.get("group_id") or data.get("id") or "")
 
 
+def _chronological(variables: dict[str, Any], sorted_url: bool) -> bool:
+    orders = [variables[key] for key in ("sortingSetting", "sorting_setting")
+              if variables.get(key) is not None]
+    return all(x == "CHRONOLOGICAL" for x in orders) if orders else sorted_url
+
+
 def response_payloads(text: str) -> tuple[list[dict[str, Any]], bool]:
     payloads: list[dict[str, Any]] = []
     damaged = False
@@ -76,8 +85,11 @@ class FeedCollector:
         self.plan = plan
         self.policy = policy
         self.logger = logger
-        self.cursor, self.ended = store.cursor()
-        self.total = store.count  # The CLI holds the single-writer lock.
+        self.cursor, self.ended = store.cursor(plan.stream)
+        self.total = store.count
+        self.sample = Discovery()
+        self.chronological = plan.stream == "feed_chronological"
+        self.sorted_url = False
         self.first_request = True
         self.expected = self.cursor or None
         self.consumed: set[str] = set()
@@ -98,6 +110,15 @@ class FeedCollector:
             try:
                 variables = request_variables(body)
                 if request_group(variables) == self.config.group_id:
+                    if self.chronological and self.cursor:
+                        # The first request can precede DOMContentLoaded and guard().
+                        url = getattr(getattr(request, "frame", None), "url", "")
+                        order = parse_qs(urlsplit(url).query, keep_blank_values=True).get("sorting_setting")
+                        if (order is not None and order != ["CHRONOLOGICAL"]) or not _chronological(
+                            variables, order == ["CHRONOLOGICAL"] or self.sorted_url
+                        ):
+                            await route.fallback()
+                            return
                     # Pin the first request before responses can arrive out of order.
                     self.first_request = False
                     if not self.cursor:
@@ -120,6 +141,11 @@ class FeedCollector:
             raise AuthenticationRequired("Facebook login or checkpoint required")
         if path.rstrip("/") != f"/groups/{self.config.group_id}":
             raise AuthenticationRequired("Group is inaccessible or the page left the configured group")
+        if self.chronological:
+            order = parse_qs(urlsplit(page.url).query, keep_blank_values=True).get("sorting_setting")
+            if order is not None and order != ["CHRONOLOGICAL"]:
+                raise CrawlStopped("Facebook changed the feed order. Checkpoint retained.")
+            self.sorted_url = bool(order)
 
     async def drain(self) -> int:
         committed = 0
@@ -144,6 +170,8 @@ class FeedCollector:
                     raise CrawlStopped("Feed request lacks group identity. Checkpoint retained.")
                 if group != self.config.group_id:
                     continue
+                if self.chronological and not _chronological(variables, self.sorted_url):
+                    raise CrawlStopped("Chronological feed order unavailable. Checkpoint retained.")
                 requested_cursor = variables.get("cursor") or ""
                 if not isinstance(requested_cursor, str):
                     raise ValueError("Invalid cursor")
@@ -166,17 +194,28 @@ class FeedCollector:
                 if not page.ended and (page.next_cursor == requested_cursor or page.next_cursor in self.consumed):
                     raise CrawlStopped("Repeated feed cursor. Checkpoint retained.")
                 self.policy.check_budget()
+                # The URL tab may have promoted old IDs while this response was loading.
+                self.total = self.store.count
                 remaining = self.plan.goal - self.total
-                result = self.store.commit_page(page, max_new=remaining, request_cursor=requested_cursor)
+                if remaining <= 0:
+                    break
+                result = self.store.commit_page(page, source=self.plan.stream, max_new=remaining,
+                                                request_cursor=requested_cursor)
+                self.sample.new_posts += result.new_posts
+                self.sample.known_ids += result.duplicates + result.recovered
+                self.sample.recovered += result.recovered
+                self.sample.photo_backfilled += result.photo_backfilled
                 committed += result.inserted
                 self.total += result.inserted
-                self.cursor, self.ended = self.store.cursor()
+                self.cursor, self.ended = self.store.cursor(self.plan.stream)
                 self.expected = self.cursor
                 self.consumed.add(requested_cursor)
                 self.received += 1
                 self.logger.info("page committed", extra={"fields": {
+                    "stream": self.plan.stream,
                     "inserted": result.inserted, "duplicates": result.duplicates,
                     "new_posts": result.new_posts, "recovered": result.recovered,
+                    "photo_backfilled": result.photo_backfilled,
                     "legacy_matches": result.legacy_matches,
                     "rejected": result.rejected, "total": self.total,
                 }})
@@ -194,11 +233,22 @@ class FeedCollector:
         if self.ended:
             return "feed already ended"
         page = await context.new_page()
-        page.set_default_timeout(self.config.browser.navigation_timeout_seconds * 1000)
-        await page.route("**/*", self.route)
-        page.on("response", self.observe)
         try:
-            navigation = await page.goto(self.config.group_url, wait_until="domcontentloaded")
+            return await self.collect(page)
+        finally:
+            await page.close()
+
+    async def collect(self, page: Page, *, pace: Callable[[], Awaitable[None]] | None = None) -> str:
+        """Run on an owned tab or borrow the discovery tab from the worker pair."""
+        page.set_default_timeout(self.config.browser.navigation_timeout_seconds * 1000)
+        handler = self.route
+        await page.route("**/*", handler)
+        page.on("response", self.observe)
+        started = time.monotonic()
+        try:
+            if pace:
+                await pace()
+            navigation = await page.goto(self.config.feed_url(self.plan.stream), wait_until="domcontentloaded")
             if navigation:
                 self.policy.inspect_response(navigation.status, navigation.headers)
             if not navigation or navigation.status != 200:
@@ -212,6 +262,9 @@ class FeedCollector:
             while self.total < self.plan.goal and not self.ended:
                 self.policy.check_budget()
                 before = self.received
+                if pace:
+                    await pace()
+                    await self.guard(page)
                 await page.keyboard.press("PageDown")
                 await page.keyboard.press("PageDown")
                 await page.wait_for_timeout(int(self.config.crawl.page_pause_seconds * 1000))
@@ -236,7 +289,10 @@ class FeedCollector:
             raise
         finally:
             page.remove_listener("response", self.observe)
-            await page.close()
+            if self.received:
+                self.sample.record(self.store, self.logger, self.plan.stream, time.monotonic() - started)
+            if pace:
+                await page.unroute("**/*", handler)
 
 
 async def run_collection(config: AppConfig, store: Store, plan: CrawlPlan, logger, *, show: bool) -> str:

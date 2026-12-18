@@ -11,12 +11,12 @@ Set-Location D:\Study\NLP\projectCK\yc2_v2
 $py = '.\.venv\Scripts\python.exe'
 & $py -X utf8 -m yc2_v2 backup
 if ($LASTEXITCODE -ne 0) { throw 'Sao lưu chưa thành công.' }
-& $py -X utf8 -u -m yc2_v2 workers --show --searches 1 --urls 5
+& $py -X utf8 -u -m yc2_v2 workers --show --feed-pages 3 --urls 5
 ```
 
 | Tab | Việc thực hiện | Chỉ số |
 |---|---|---|
-| Tìm bài | Tìm theo từ khóa trong nhóm, áp dụng cùng bộ lọc với feed. Bỏ qua ID đã có trong `posts` hoặc `legacy_posts`, kể cả bài đang chờ. | `new_posts` tăng cả số ID duy nhất lẫn số bài trong `posts`. |
+| Bảng tin và từ khóa | Ưu tiên bài mới đến cũ bằng `?sorting_setting=CHRONOLOGICAL`. Nếu đã hết feed hoặc đọc được trang hợp lệ nhưng cả lượt không gặp ID mới, tab này chuyển sang tìm từ khóa. | `new_posts` là ID mới trong cả hai kho. Feed còn có thể xác minh lại bài cũ. Tìm kiếm chỉ thêm ID chưa từng có. |
 | Kiểm tra URL | Luân phiên mở bài V2 thiếu thông tin ảnh và bài cũ qua lọc caption. Kiểm tra nhóm, ID, caption, đính kèm và đối chiếu tác giả, ngày đăng khi Facebook trả về. | `photo_backfilled` bổ sung thông tin ảnh cho bài V2 đã tính. `recovered` đưa bài cũ vào `posts` và tăng `complete_posts`. |
 
 Thông tin ảnh gồm chiều rộng và định dạng. Công cụ không đánh giá nội dung chữ trong ảnh. Kết quả `inconclusive` nghĩa là chưa đủ bằng chứng. Bài vẫn nằm trong kho và được hoãn 24 giờ. Lần sau ưu tiên URL chưa kiểm tra. Trường `review_queue.ready` trong `status` bằng `v2_unverified + pending_photo_check - deferred`. Ví dụ 4.087 bài V2 thiếu thông tin ảnh và 38.312 bài cũ đang chờ tạo thành 42.399 URL nếu chưa hoãn bài nào.
@@ -27,11 +27,24 @@ Sau lượt thử, có thể chạy tiếp bằng lệnh sau. Bỏ `--show` đ�
 & $py -X utf8 -u -m yc2_v2 workers --auto
 ```
 
-- Mỗi lượt mặc định thử một từ khóa và tối đa năm URL. Mỗi tham số `--searches` và `--urls` được giới hạn riêng bởi `crawl.max_pages_per_run`. Đặt một tham số bằng 0 để tắt tab đó. Hai tab cách nhau ít nhất `page_pause_seconds` giữa các lần bắt đầu điều hướng hoặc cuộn. Mỗi lượt có giới hạn `max_minutes_per_run`.
+- Mỗi lượt mặc định đọc tối đa năm trang feed và kiểm tra tối đa năm URL, có một từ khóa dự phòng. Mỗi tham số `--feed-pages`, `--searches`, `--urls` được giới hạn riêng bởi `crawl.max_pages_per_run`. Hai tab dùng chung khoảng cách `page_pause_seconds` giữa các lần bắt đầu điều hướng hoặc cuộn. Mỗi lượt có giới hạn `max_minutes_per_run`.
+- Các lệnh cũ có `--searches` hoặc `--keyword` mà không có `--feed-pages` vẫn chạy theo chế độ từ khóa. Để dùng từ khóa riêng làm dự phòng, chạy `workers --feed-pages 3 --keyword 楷書`. Dùng `workers --feed-pages 3 --searches 0 --urls 0` để chỉ cào feed và `workers --searches 0 --urls 5` để chỉ xác minh URL.
 - Có 26 từ khóa thư pháp mặc định. Dùng `--keyword 楷書 --keyword 行書` để thay danh sách. Mỗi từ khóa được cuộn tối đa năm lần và tối đa `max_idle_scrolls`. Lấy mẫu chưa chứng minh đã hết bài. Nếu nhận được bài hợp lệ thì hoãn từ khóa 24 giờ, nếu chưa nhận được thì hoãn một giờ. Khi hết từ khóa đến hạn, tab kiểm tra URL có thể tiếp tục riêng.
 - `--auto` dừng khi đạt `group.target_posts`, hết việc đến hạn, ba lượt liên tiếp không thêm bài hoặc thông tin ảnh, hết thời gian một lượt hay gặp lỗi truy cập. Lỗi đăng nhập hoặc giới hạn Facebook dừng cả hai tab. Tôn trọng `cooldown_until` chung với feed trước khi chạy lại.
 - Dùng `status` và `validate` ở terminal khác để theo dõi. `complete_posts` vẫn gồm bài V2 chưa có thông tin ảnh. Số đã có thông tin ảnh bằng `complete_posts - review_queue.v2_unverified`. Tệp kiểm kê được cập nhật khi chạy lại `merge --both` sau khi dừng.
-- Sau Ctrl+C, chạy lại lệnh `workers` để tiếp tục từ những bài và lịch thử đã lưu. Từ khóa đang dở có thể được đọc lại, ID đã lưu sẽ được loại trùng. Mục `last_session` và cursor vẫn thuộc feed. Dùng `resume --auto` khi muốn quay lại feed. Không chạy hai lệnh ghi cùng lúc.
+- Sau Ctrl+C, chạy lại `workers --auto` để dùng tiếp checkpoint theo thời gian, kho bài và lịch thử đã lưu. Từ khóa đang dở có thể được đọc lại, ID đã lưu sẽ được loại trùng. `workers` giữ nguyên `last_session` của lệnh `run`. Không chạy hai lệnh ghi cùng lúc.
+
+### Theo dõi tiến độ và so sánh
+
+```powershell
+& $py -X utf8 -m yc2_v2 status
+& $py -X utf8 -m yc2_v2 stats
+```
+
+- `status.feed_chronological` cho biết đã lưu vị trí chưa, đã hết bảng tin chưa, số trang đã xử lý trọn vẹn và ngày cũ nhất, mới nhất của bài qua bộ lọc đã thấy. Ngày có thể gồm bài trùng hoặc bài ở trang đang xử lý dở. Khoảng ngày này không chứng minh đã lấy đủ bài trong khoảng đó. `feed_cursor_saved` và `feed_ended` vẫn mô tả feed cũ.
+- `stats` tổng hợp các lượt đã ghi từ bản này cho từng nguồn `feed_chronological`, `search` và `feed`. Nguồn chưa có mẫu sẽ chưa hiện. `new_posts_per_hour` bằng tổng ID mới nhân 3.600 chia cho số giây thu thập của nguồn đó, gồm thời gian chờ giữa các thao tác. Tốc độ tính trên lượt ngắn có thể dao động nhiều.
+- `known_percent` bằng 100 × số lượt gặp ID đã biết chia cho tổng lượt gặp ID đã biết và ID mới sau lọc. Bài khôi phục từ kho cũ cũng là ID đã biết. `recovered` và `photo_backfilled` trong `stats` chỉ tính kết quả của nguồn tìm bài, không cộng công việc của tab URL.
+- Để so sánh riêng trong điều kiện tương tự, dùng `workers --feed-pages 5 --searches 0 --urls 0` rồi `workers --feed-pages 0 --searches 1 --urls 0`. Xem log `discovery sample` của từng lượt. Cả hai dùng chung kho ID nên lượt sau có thể gặp nhiều bài trùng hơn.
 
 ### Kiểm tra bản sao lưu
 
@@ -56,7 +69,9 @@ $py = '.\.venv\Scripts\python.exe'
 & $py -X utf8 -u -m yc2_v2 resume --auto
 ```
 
-`resume` giữ nguyên mục tiêu của phiên gần nhất còn dang dở. Ví dụ đã có 3.420 bài và phiên có mục tiêu 5.317 thì chương trình cần thêm 1.897 bài. Một phiên mới đã hoàn thành sẽ ngăn khôi phục nhầm phiên cũ hơn.
+`resume` giữ nguyên mục tiêu và chế độ của phiên gần nhất còn dang dở. Phiên cũ chưa có thông tin sắp xếp vẫn dùng `feed`. Phiên mới tạo bằng `run` mặc định dùng `feed_chronological` và chia sẻ vị trí theo thời gian với `workers`. Dùng `run --order default` để tiếp tục từ vị trí bảng tin cũ với một mục tiêu mới. Cả hai dùng chung kho bài nhưng có checkpoint riêng.
+
+Giữ nguyên URL nhóm trong `config.toml`. Chương trình tự thêm tham số khi mở bảng tin theo thời gian. Cũng có thể nhập URL có đuôi `?sorting_setting=CHRONOLOGICAL`. Lệnh `plan` hiển thị `default_feed_url`. Nếu Facebook báo chế độ khác hoặc mất cả dấu hiệu sắp xếp trên URL lẫn trong yêu cầu phân trang, chương trình dừng và giữ checkpoint. Lỗi truy cập, trang hỏng hoặc giới hạn dịch vụ không kích hoạt tìm kiếm dự phòng.
 
 Muốn **bắt đầu mục tiêu mới**, dùng một trong hai lệnh sau. `--limit` là số bài cần thêm. Tổng số bài luôn bị chặn ở `group.target_posts` khi tạo mục tiêu mới.
 

@@ -17,6 +17,7 @@ from .crawler import run_collection
 from .export import export_merged, export_store, validate_store
 from .legacy import import_archives, preview_archives, sources
 from .logging import configure_logging
+from .metrics import discovery_stats
 from .models import CrawlPlan, SessionState
 from .policy import CrawlStopped, PageBudgetExhausted
 from .storage import Store
@@ -33,7 +34,7 @@ def run_session(config: AppConfig, store: Store, plan: CrawlPlan, logger, show: 
     try:
         if store.count >= plan.goal:
             reason = "target reached"
-        elif store.cursor()[1]:
+        elif store.cursor(plan.stream)[1]:
             reason = "feed already ended"
         else:
             reason = asyncio.run(run_collection(config, store, plan, logger, show=show))
@@ -42,6 +43,8 @@ def run_session(config: AppConfig, store: Store, plan: CrawlPlan, logger, show: 
         reason = str(exc)
         state = SessionState(exc.state)
         page_limit = isinstance(exc, PageBudgetExhausted)
+        if page_limit and store.count >= plan.goal:
+            state, reason, page_limit = SessionState.COMPLETED, "target reached", False
     except BrowserError:
         # Playwright errors can include request or session data.
         reason = "Chromium unavailable or disconnected. Check doctor, then resume."
@@ -69,12 +72,18 @@ def sync_archives(config: AppConfig, store: Store, logger) -> None:
 def paired_collection(config: AppConfig, args: argparse.Namespace) -> int:
     limit = config.crawl.max_pages_per_run
     urls = min(5, limit) if args.urls is None else args.urls
-    if not (0 <= args.searches <= limit and 0 <= urls <= limit and urls + args.searches > 0):
-        raise ValueError(f"Use 0 to {limit} searches and URLs per batch, with at least one enabled")
+    # Keep existing explicit keyword and URL-only commands working.
+    pages = args.feed_pages
+    if pages is None:
+        pages = 0 if args.keyword or args.searches is not None else min(5, limit)
+    searches = 1 if args.searches is None else args.searches
+    counts = (pages, searches, urls)
+    if not all(0 <= n <= limit for n in counts) or not any(counts):
+        raise ValueError(f"Use 0 to {limit} feed pages, searches and URLs per batch, with at least one enabled")
     keywords = tuple(dict.fromkeys(term.strip() for term in (args.keyword or KEYWORDS)))
     if any(not term or len(term) > 80 or not term.isprintable() for term in keywords):
         raise ValueError("Each keyword must contain 1 to 80 printable characters")
-    options = Options(args.searches, urls, keywords, args.auto)
+    options = Options(searches, urls, keywords, args.auto, feed_pages=pages)
     logger = configure_logging(config.paths.logs, verbose=args.verbose)
     with WriterLock(config.paths.session), Store(config.paths.database, config.group_id) as store:
         store.check_cooldown()
@@ -106,14 +115,16 @@ def run_crawler(config: AppConfig, args: argparse.Namespace, *, resume: bool) ->
             if amount <= 0:
                 raise ValueError("--limit must be positive")
             goal = min(store.count + amount, config.target_posts)
-            plan = store.start_session(goal, config.crawl.max_pages_per_run, config.crawl.max_minutes_per_run)
+            stream = "feed_chronological" if args.order == "chronological" else "feed"
+            plan = store.start_session(goal, config.crawl.max_pages_per_run, config.crawl.max_minutes_per_run,
+                                       stream=stream)
         show = args.show or not config.browser.headless
         empty_sessions = 0
-        boundaries = {store.cursor()[0]}
+        boundaries = {store.cursor(plan.stream)[0]}
         while True:
             before = store.count
             result, page_limit = run_session(config, store, plan, logger, show)
-            cursor, ended = store.cursor()
+            cursor, ended = store.cursor(plan.stream)
             total = store.count
             if not (args.auto and page_limit and not ended and total < plan.goal):
                 break
@@ -127,7 +138,7 @@ def run_crawler(config: AppConfig, args: argparse.Namespace, *, resume: bool) ->
             logger.info("Page budget reached. Continuing from checkpoint", extra={"fields": {
                 "session": plan.session_id, "total": total, "goal": plan.goal,
             }})
-            plan = store.start_session(plan.goal, plan.max_pages, plan.max_minutes)
+            plan = store.start_session(plan.goal, plan.max_pages, plan.max_minutes, stream=plan.stream)
         status = store.status()
         _print(status | {"result": status["last_session"]["reason"]})
         return result
@@ -180,6 +191,7 @@ def execute(args: argparse.Namespace) -> int:
         _print({
             "group_id": config.group_id,
             "group_url": config.group_url,
+            "default_feed_url": config.feed_url("feed_chronological"),
             "target_posts": config.target_posts,
             "default_run_posts": config.crawl.max_posts_per_run,
             "max_pages": config.crawl.max_pages_per_run,
@@ -205,6 +217,8 @@ def execute(args: argparse.Namespace) -> int:
     with Store(config.paths.database, config.group_id) as store:
         if args.command == "status":
             _print(store.status())
+        elif args.command == "stats":
+            _print(discovery_stats(store))
         elif args.command == "validate":
             _print(validate_store(store))
         elif args.command == "export":
@@ -219,13 +233,17 @@ def parser() -> argparse.ArgumentParser:
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("plan")
     commands.add_parser("status")
+    commands.add_parser("stats", help="Compare unseen IDs per hour and known-ID percentages by source")
     commands.add_parser("validate")
     commands.add_parser("export")
     commands.add_parser("backup", help="Back up the primary and secondary stores and test restoration")
     check = commands.add_parser("check-backup", help="Test restoring a snapshot without replacing live data")
     check.add_argument("folder", type=Path)
     pair = commands.add_parser("workers", help="Discover unseen posts and verify old photo evidence together")
-    pair.add_argument("--searches", type=int, default=1, help="Keywords per batch (default 1, 0 disables)")
+    pair.add_argument("--feed-pages", type=int,
+                      help="Chronological pages per batch (default up to 5, 0 for keyword mode)")
+    pair.add_argument("--searches", type=int,
+                      help="Keywords per batch (default 1). Set --feed-pages too to use as fallback")
     pair.add_argument("--urls", type=int, help="Permalinks per batch (default up to 5, 0 disables)")
     pair.add_argument("--keyword", action="append", help="Use custom keywords instead of defaults (repeatable)")
     pair.add_argument("--show", action="store_true")
@@ -241,6 +259,8 @@ def parser() -> argparse.ArgumentParser:
     doctor_cmd = commands.add_parser("doctor")
     doctor_cmd.add_argument("--show", action="store_true")
     run = commands.add_parser("run")
+    run.add_argument("--order", choices=("chronological", "default"), default="chronological",
+                     help="Feed order for a new session. Resume preserves the original order")
     run.add_argument("--limit", type=int, help="Additional posts, capped at group.target_posts")
     resume = commands.add_parser("resume")
     for command in (run, resume):

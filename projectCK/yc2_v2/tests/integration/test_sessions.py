@@ -55,7 +55,7 @@ class SessionTests(unittest.TestCase):
             return "target reached"
 
         with patch.object(cli, "run_collection", collect):
-            self.assertEqual(self.command("run", "--limit", "4"), 2)
+            self.assertEqual(self.command("run", "--order", "default", "--limit", "4"), 2)
             self.assertEqual(seen, [("", 4)])
             self.assertEqual(self.command("resume", "--auto"), 0)
         self.assertEqual(seen, [("", 4), ("P1", 4), ("P2", 4), ("P3", 4)])
@@ -95,7 +95,7 @@ class SessionTests(unittest.TestCase):
 
     def test_auto_stops_on_empty_sessions_or_stale_checkpoint(self):
         async def empty(config, store, plan, *args, **kwargs):
-            store.commit_page(ParsedPage((), (), f"P{plan.session_id}", False, True))
+            store.commit_page(ParsedPage((), (), f"P{plan.session_id}", False, True), source=plan.stream)
             raise PageBudgetExhausted("page limit")
 
         with patch.object(cli, "run_collection", side_effect=empty) as call:

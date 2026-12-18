@@ -45,6 +45,7 @@ class CommitResult:
     rejected: int
     recovered: int = 0
     legacy_matches: int = 0
+    photo_backfilled: int = 0
 
     @property
     def new_posts(self) -> int:
@@ -58,6 +59,11 @@ class CrawlPlan:
     goal: int
     max_pages: int
     max_minutes: int
+    stream: str = "feed"
+
+    def __post_init__(self) -> None:
+        if self.stream not in ("feed", "feed_chronological"):
+            raise ValueError("Unknown feed stream")
 
 
 class SessionState(StrEnum):
