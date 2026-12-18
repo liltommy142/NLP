@@ -107,6 +107,22 @@ Mặc định `workers --auto` dừng khi bị giới hạn. Để tự chờ r�
 - Với mã GraphQL `1675004`, bốn lần chờ tối thiểu lần lượt là 5, 10, 20 và 40 phút. Nếu có thời gian chờ dài hơn từ Facebook hoặc SQLite, chương trình giữ mốc muộn hơn. HTTP 429/503 thiếu `Retry-After` dùng một giờ. Đến phiên bị giới hạn thứ năm trong cùng lệnh, chương trình lưu thời hạn và dừng. Nhiều phản hồi lỗi trong cùng phiên chỉ tính một lần.
 - Đăng nhập lại, xác minh tài khoản, lỗi trình duyệt hoặc dữ liệu hỏng cần xử lý riêng. Ctrl+C khi đang chờ vẫn giữ thời hạn và dữ liệu. Để tiếp tục, chạy lại cùng lệnh.
 
+### Khi gặp `Cannot read feed page. Checkpoint retained.`
+
+Chương trình giữ nguyên các bài và vị trí của trang gần nhất đã ghi thành công. Với `workers --auto`, nếu Chromium không đọc được nội dung phản hồi hoặc hết thời gian đọc, chương trình mở lại tab bảng tin **tối đa một lần trong mỗi phiên**. Tab mới dùng chung phiên đăng nhập và tiếp tục từ checkpoint. Chương trình bỏ các trang tải trước nằm sau chỗ lỗi, nhưng vẫn kiểm tra tín hiệu giới hạn truy cập trong các phản hồi đó.
+
+- Dòng `feed read retry` ghi mã checkpoint được dùng lại. Lượt dở dang có `partial=true` và vẫn tính các bài đã lưu. Lượt này không làm tăng bộ đếm `--idle-batches`.
+- Nếu lỗi lặp lại, hãy kiểm tra `last_feed_error` trước khi chạy lại cùng lệnh. Đừng xóa SQLite, đổi cookie hoặc tăng `--idle-batches` chỉ vì gặp lỗi đọc.
+- Lỗi đăng nhập, giới hạn truy cập, phản hồi thiếu, dữ liệu sai hoặc lỗi ghi không kích hoạt cơ chế mở lại tab này. `--wait-on-limit` vẫn áp dụng riêng cho giới hạn truy cập.
+
+```powershell
+$s = & $py -X utf8 -m yc2_v2 status | ConvertFrom-Json
+$s.last_feed_error
+$s.feed_chronological
+```
+
+`last_feed_error` là lỗi đọc gần nhất trong lịch sử, kể cả khi đã khôi phục thành công. Kiểm tra thời gian `time`. Bản cũ chỉ ghi loại ngoại lệ `error`. Bản mới còn ghi mã vị trí `checkpoint_tag` và bước xảy ra lỗi `stage` gồm đọc phản hồi (`body`), giải mã (`decode`), kiểm tra yêu cầu (`request`), phân tích bài (`parse`) hoặc ghi dữ liệu (`commit`).
+
 ### Theo dõi tiến độ và so sánh
 
 Tìm dòng `batch saved` trong `.runs/logs/crawler.jsonl` để đọc các chỉ số cuối lượt của `workers`.

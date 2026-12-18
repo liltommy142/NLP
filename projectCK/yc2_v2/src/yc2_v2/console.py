@@ -60,6 +60,10 @@ _REASONS = {
     "Repeated feed cursor. Checkpoint retained.": "Facebook trả lại vị trí đã đọc · Giữ checkpoint",
     "Feed queue full. Checkpoint retained.": "Quá nhiều trang tải trước · Giữ checkpoint",
     "Feed checkpoint changed outside the active tab.": "Checkpoint đã đổi bên ngoài tab đang chạy",
+    "Cannot read feed page. Checkpoint retained.": "Chưa đọc được phản hồi bảng tin · Đã giữ checkpoint",
+    "Invalid feed encoding. Checkpoint retained.": "Không giải mã được phản hồi bảng tin · Đã giữ checkpoint",
+    "Invalid feed data. Checkpoint retained.": "Dữ liệu bảng tin không hợp lệ · Đã giữ checkpoint",
+    "Incomplete feed response. Checkpoint retained.": "Phản hồi bảng tin chưa đầy đủ · Đã giữ checkpoint",
     "No new posts in 3 sessions": "3 phiên liên tiếp chưa thêm bài",
     "Repeated checkpoint": "Vị trí phân trang bị lặp",
     "Repeated chronological checkpoint": "Vị trí phân trang theo thời gian bị lặp",
@@ -116,6 +120,12 @@ def _event(message: str, f: dict) -> str:
             return f"📑 Bảng tin · Đã xử lý {f['pages']} trang{position}"
         case "cursor mismatch":
             return f"⚠️ Sai thứ tự trang · Chờ {f['expected_tag']} · Nhận {f['request_tag']}"
+        case "feed response error":
+            stage = {"body": "đọc phản hồi", "decode": "giải mã", "request": "kiểm tra yêu cầu",
+                     "parse": "phân tích bài", "commit": "ghi dữ liệu"}[f["stage"]]
+            return f"⚠️ Lỗi {stage} ({f['error']}) · Checkpoint {f['checkpoint_tag']}"
+        case "feed read retry":
+            return f"🔄 Mở lại bảng tin từ {f['checkpoint_tag']} · Thử lại 1/1"
         case "search paused":
             return "⏸ 3 từ khóa liên tiếp không có ID mới · Tạm nghỉ tìm kiếm 1 giờ"
         case "search started":
@@ -134,6 +144,8 @@ def _event(message: str, f: dict) -> str:
             return f"📊 {source} · {f['seconds']:g}s · {f['new_posts']} ID mới · {f['known_ids']} đã biết{speed}"
         case "batch saved":
             n = f" {f['batch']}" if "batch" in f else ""
+            if f.get("partial"):
+                n += " (dở dang)"
             urls = f" · {f['urls']} URL đã kiểm tra" if f.get("urls") else ""
             idle = f" · Chưa tiến triển {f['idle_batches']}/{f['idle_limit']}" if f.get("idle_batches") else ""
             return f"💾 Đã lưu lượt{n}{urls} · {_progress(f)}{idle}"

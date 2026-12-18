@@ -8,9 +8,10 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import parse_qs
 
-from playwright.async_api import Error as BrowserError, async_playwright
+from playwright.async_api import Error as BrowserError, Response, async_playwright
 
 from yc2_v2.config import load_config
 from yc2_v2.crawler import FEED_QUERY
@@ -23,6 +24,12 @@ from .test_feed import GROUP, ROOT, feed
 @unittest.skipUnless(os.getenv("YC2_V2_BROWSER_TEST") == "1", "set YC2_V2_BROWSER_TEST=1")
 class ContinuousBrowserTests(unittest.IsolatedAsyncioTestCase):
     async def test_cold_resume_keeps_prefetch_and_scroll_in_one_tab(self):
+        await self.run_feed(lose_second_body=False)
+
+    async def test_reopen_uses_last_committed_cursor_after_missing_response_body(self):
+        await self.run_feed(lose_second_body=True)
+
+    async def run_feed(self, *, lose_second_body):
         config = load_config(ROOT / "config.example.toml")
         config = replace(config, target_posts=3, crawl=replace(config.crawl, page_pause_seconds=.1))
         database = Path(self.enterContext(tempfile.TemporaryDirectory())) / "test.sqlite3"
@@ -84,6 +91,20 @@ class ContinuousBrowserTests(unittest.IsolatedAsyncioTestCase):
             if response.url == graphql and len(requests) == 2:
                 prefetched.set()
 
+        if lose_second_body:
+            original = Response.text
+            reads = 0
+
+            async def read(response):
+                nonlocal reads
+                if response.url == graphql:
+                    reads += 1
+                    if reads == 2:
+                        raise BrowserError("Simulated missing response body")
+                return await original(response)
+
+            self.enterContext(patch.object(Response, "text", read))
+
         async with async_playwright() as playwright:
             try:
                 browser = await playwright.chromium.launch(chromium_sandbox=True)
@@ -105,10 +126,15 @@ class ContinuousBrowserTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await browser.close()
 
-        self.assertEqual(len(tabs), 1)
+        self.assertEqual(len(tabs), 2 if lose_second_body else 1)
         self.assertEqual(documents, tabs)
-        self.assertEqual(requests, [(tabs[0], variables | {"cursor": c}) for c in ("resume", "P1", "P2")])
-        self.assertEqual(sum(r.msg == "initial HTML" for r in logs.records), 1)
+        expected = [(tabs[0], variables | {"cursor": c}) for c in ("resume", "P1")]
+        if lose_second_body:
+            expected.append((tabs[1], variables | {"cursor": "P1"}))
+        expected.append((tabs[-1], variables | {"cursor": "P2"}))
+        self.assertEqual(requests, expected)
+        self.assertEqual(sum(r.msg == "initial HTML" for r in logs.records), len(tabs))
+        self.assertEqual(sum(r.msg == "feed read retry" for r in logs.records), int(lose_second_body))
         self.assertEqual([r.fields["feed_pages"] for r in logs.records if r.msg == "batch saved"], [1, 1, 1])
         self.assertEqual(commits, [
             ("42", 1, ("P1", False)), ("43", 2, ("P2", False)), ("44", 3, ("P3", False)),

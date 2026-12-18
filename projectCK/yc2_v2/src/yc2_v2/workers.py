@@ -12,7 +12,7 @@ from playwright.async_api import Error as BrowserError, async_playwright
 
 from .browser import launch_context, load_cookies
 from .config import AppConfig
-from .crawler import LOGIN_PATH, FeedCollector, cursor_tag, facebook_path
+from .crawler import LOGIN_PATH, FeedCollector, FeedReadError, cursor_tag, facebook_path
 from .metrics import BatchMetrics, Discovery
 from .models import CrawlPlan, ParsedPage, Post
 from .permalink import verify_url
@@ -364,22 +364,43 @@ class Pair:
     async def run(self, context) -> str:
         context.on("response", self.inspect)
         idle = 0
+        retry_available = self.options.auto
         try:
             while not self.reached_goal():
                 self.stats.clear()
                 self.batch_no += 1
+                interrupted = False
                 # On Python 3.12 for Windows a prefetched batch can fit inside one monotonic tick.
                 started = time.perf_counter()
                 try:
                     async with asyncio.timeout(self.config.crawl.max_minutes_per_run * 60):
-                        await self.batch(context)
+                        try:
+                            await self.batch(context)
+                        except FeedReadError:
+                            # batch() has joined both lanes. Do not retry navigation, authentication,
+                            # rate limits, parsing, validation or database errors.
+                            self.guard()
+                            if (not retry_available or self.feed_tab is None or self.collector is None
+                                    or self.collector.ended or self.reached_goal()):
+                                raise
+                            await self.collector.prepare_reopen()
+                            await self.feed_tab.close()
+                            self.feed_tab = None
+                            self.guard()
+                            retry_available = False
+                            interrupted = True
+                            self.emit("feed read retry", checkpoint_tag=cursor_tag(self.collector.cursor),
+                                      pages_saved=self.collector.session_pages)
                 except TimeoutError:
                     raise CrawlStopped("Worker time budget reached") from None
-                if not (self.stats["urls"] or self.stats["searches"] or self.stats["feed_pages"]
+                if not (interrupted or self.stats["urls"] or self.stats["searches"] or self.stats["feed_pages"]
                         or self.reached_goal()):
                     return "no eligible work"
                 goal, progress = self.progress_key()
-                idle = 0 if progress else idle + 1
+                if progress:
+                    idle = 0
+                elif not interrupted:
+                    idle += 1
                 if self.collector and "feed_pages" in self.stats:
                     self.stats.update(self.collector.stats)
                     for field in ("feed_wait_ms", "feed_parse_ms", "feed_commit_ms"):
@@ -387,7 +408,8 @@ class Pair:
                 metrics = self.metrics.record(self.stats, time.perf_counter() - started,
                                               self.store.count, self.config.target_posts)
                 reasons = dict(self.collector.reject_reasons) if self.collector and self.stats["feed_total"] else {}
-                self.emit("batch saved", batch=self.batch_no, mode=self.options.mode, idle_batches=idle,
+                self.emit("batch saved", batch=self.batch_no, mode=self.options.mode, partial=interrupted,
+                          idle_batches=idle,
                           idle_limit=self.options.idle_batches, feed_rejection_counts=reasons, **self.stats, **metrics)
                 if "feed_pages" in self.stats:
                     self.logger.debug("feed timing", extra={"fields": {

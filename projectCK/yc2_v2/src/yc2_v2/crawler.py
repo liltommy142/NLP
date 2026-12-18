@@ -84,6 +84,10 @@ def response_payloads(text: str) -> tuple[list[dict[str, Any]], bool]:
 MAX_FEED_QUEUE = 32
 
 
+class FeedReadError(CrawlStopped):
+    """The browser could not deliver a response body. Its contents are unknown."""
+
+
 def cursor_tag(cursor: str) -> str:
     """Correlate checkpoints without exposing a replayable Facebook cursor."""
     return hashlib.sha256(cursor.encode("utf-8")).hexdigest()[:12] if cursor else "start"
@@ -250,7 +254,11 @@ class FeedCollector:
                 break
             self.policy.check_budget()
             requested, page = self.prefetched.popleft()
-            result = self.save(page, requested)
+            try:
+                result = self.save(page, requested)
+            except ValueError as exc:
+                self._read_failure("commit", exc)
+                raise CrawlStopped("Invalid feed data. Checkpoint retained.") from None
             committed += result.inserted
             self.cursor, self.ended = self.store.cursor(self.plan.stream)
             self.expected = self.cursor
@@ -271,6 +279,53 @@ class FeedCollector:
             }})
         return committed
 
+    def _read_failure(self, stage: str, exc: Exception) -> None:
+        # Browser exceptions can contain URLs, request data or cookies.
+        fields = {"stream": self.plan.stream, "stage": stage, "error": type(exc).__name__,
+                  "checkpoint_tag": cursor_tag(self.cursor), "pages_saved": self.session_pages}
+        self.store.event("warning", "response_error", "Cannot read feed page", **fields)
+        self.logger.warning("feed response error", extra={"fields": fields})
+
+    async def _payloads(self, response: Response) -> tuple[list[dict[str, Any]], bool, int]:
+        self.policy.inspect_response(response.status, response.headers)
+        if response.status != 200:
+            raise CrawlStopped(f"Feed HTTP {response.status}. Checkpoint retained.")
+        start = time.perf_counter()
+        try:
+            text = await asyncio.wait_for(response.text(), 15)
+        except (BrowserError, TimeoutError) as exc:
+            self._read_failure("body", exc)
+            raise FeedReadError("Cannot read feed page. Checkpoint retained.") from None
+        except ValueError as exc:
+            self._read_failure("decode", exc)
+            raise CrawlStopped("Invalid feed encoding. Checkpoint retained.") from None
+        finally:
+            self.stats["feed_wait_ms"] += (time.perf_counter() - start) * 1000
+        # Playwright reports offsets from request start, including for prefetched bodies.
+        timing = getattr(response.request, "timing", {})
+        sent, finished = timing.get("requestStart", -1), timing.get("responseEnd", -1)
+        if 0 <= sent <= finished:
+            self.stats["graphql_samples"] += 1
+            self.stats["graphql_total_ms"] += finished - sent
+        start = time.perf_counter()
+        payloads, damaged = response_payloads(text.removeprefix("for (;;);"))
+        for payload in payloads:
+            self.policy.inspect_payload(payload)
+        self.stats["feed_parse_ms"] += (time.perf_counter() - start) * 1000
+        return payloads, damaged, len(text)
+
+    async def discard_after_gap(self) -> None:
+        """Do not step past a missing page. Still honor access errors in later responses."""
+        while self.responses:
+            try:
+                await self._payloads(self.responses.popleft())
+            except FeedReadError:
+                continue
+        if self.overflow:
+            raise CrawlStopped("Feed queue full. Checkpoint retained.")
+        self.prefetched.clear()
+        self.arrived.clear()
+
     async def drain(self, *, stage_only: bool = False) -> int:
         # Do not discard a page fetched ahead of the budget. Inspect even surplus
         # responses for access limits before the scheduler starts another batch.
@@ -279,23 +334,14 @@ class FeedCollector:
         committed = 0 if stage_only else self._save_ready()
         while self.responses:
             response = self.responses.popleft()
-            self.policy.inspect_response(response.status, response.headers)
-            if response.status != 200:
-                raise CrawlStopped(f"Feed HTTP {response.status}. Checkpoint retained.")
+            try:
+                payloads, damaged, length = await self._payloads(response)
+            except FeedReadError:
+                await self.discard_after_gap()
+                raise
+            stage = "request"
             try:
                 start = time.perf_counter()
-                text = await asyncio.wait_for(response.text(), 15)
-                self.stats["feed_wait_ms"] += (time.perf_counter() - start) * 1000
-                # Playwright reports offsets from request start, including for prefetched bodies.
-                timing = getattr(response.request, "timing", {})
-                sent, finished = timing.get("requestStart", -1), timing.get("responseEnd", -1)
-                if 0 <= sent <= finished:
-                    self.stats["graphql_samples"] += 1
-                    self.stats["graphql_total_ms"] += finished - sent
-                start = time.perf_counter()
-                payloads, damaged = response_payloads(text.removeprefix("for (;;);"))
-                for payload in payloads:
-                    self.policy.inspect_payload(payload)
                 if self.overflow:
                     raise CrawlStopped("Feed queue full. Checkpoint retained.")
                 if self.ended or self.total >= self.plan.goal:
@@ -314,10 +360,11 @@ class FeedCollector:
                     raise ValueError("Invalid cursor")
                 if hashlib.sha256(requested.encode()).digest() in self.consumed:
                     continue
+                stage = "parse"
                 page = parse_feed_payloads(payloads, self.config.group_id, scoped=True)
                 self.stats["feed_parse_ms"] += (time.perf_counter() - start) * 1000
                 self.logger.debug("GraphQL diagnostics", extra={"fields": {
-                    "http_status": response.status, "response_length": len(text),
+                    "http_status": response.status, "response_length": length,
                     "payload_count": len(payloads), "decode_damaged": damaged,
                     "page_complete": page.complete,
                     "has_graphql_errors": any(bool(x.get("errors")) for x in payloads),
@@ -326,11 +373,11 @@ class FeedCollector:
                     self.store.event("warning", "damaged_page", "Page boundary was not committed")
                     raise CrawlStopped("Incomplete feed response. Checkpoint retained.")
                 self._stage(requested, page)
-                if not stage_only:
-                    committed += self._save_ready()
-            except (ValueError, BrowserError, TimeoutError) as exc:
-                self.store.event("warning", "response_error", "Cannot read feed page", error=type(exc).__name__)
-                raise CrawlStopped("Cannot read feed page. Checkpoint retained.") from None
+            except ValueError as exc:
+                self._read_failure(stage, exc)
+                raise CrawlStopped("Invalid feed data. Checkpoint retained.") from None
+            if not stage_only:
+                committed += self._save_ready()
         self.arrived.clear()
         if self.prefetched and not stage_only:
             self.policy.check_budget()
@@ -352,6 +399,22 @@ class FeedCollector:
             page, self.bound_page = self.bound_page, None
             page.remove_listener("response", self.observe)
             await page.unroute("**/*", self.route)
+
+    async def prepare_reopen(self) -> None:
+        """Keep the durable boundary and session history, reset only tab-specific state."""
+        if self.bound_page is None or self.store.cursor(self.plan.stream) != (self.cursor, self.ended):
+            raise CrawlStopped("Feed checkpoint changed outside the active tab.")
+        await self.guard(self.bound_page)
+        await self.detach()
+        await self.discard_after_gap()
+        if self.policy.retry_after > time.time():
+            reason = "Facebook HTTP Retry-After"
+            self.store.set_cooldown(self.policy.retry_after, reason)
+            raise RateLimited(reason)
+        self.first_request = True
+        self.expected = self.cursor or None
+        self.sorted_url = False
+        self.steps = 0
 
     async def _open(self, page: Page, pace) -> None:
         page.set_default_timeout(self.config.browser.navigation_timeout_seconds * 1000)
@@ -379,12 +442,12 @@ class FeedCollector:
         if self.bound_page is not None:
             if self.bound_page is not page or self.store.cursor(self.plan.stream) != (self.cursor, self.ended):
                 raise CrawlStopped("Feed checkpoint changed outside the active tab.")
-            self.policy.started = time.monotonic()
-            self.policy.pages = self.received = self.html_candidates = 0
-            self.sample = Discovery()
-            self.stats.clear()
-            self.reject_reasons.clear()
-            self.total = self.store.count
+        self.policy.started = time.monotonic()
+        self.policy.pages = self.received = self.html_candidates = 0
+        self.sample = Discovery()
+        self.stats.clear()
+        self.reject_reasons.clear()
+        self.total = self.store.count
         try:
             if self.bound_page is None:
                 await self._open(page, pace)

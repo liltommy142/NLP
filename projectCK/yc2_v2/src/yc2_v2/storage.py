@@ -5,6 +5,7 @@ import json
 import sqlite3
 import time
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
@@ -358,6 +359,18 @@ class Store:
         ).fetchone()
         cursor, ended = self.cursor()
         chronological_cursor, chronological_ended = self.cursor("feed_chronological")
+        failure = self.db.execute(
+            "SELECT created,data FROM events WHERE kind='response_error' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        last_feed_error = None
+        if failure:
+            # Older releases recorded only the exception class. Never expose the raw response.
+            details = json.loads(failure["data"])
+            last_feed_error = {
+                "time": datetime.fromtimestamp(failure["created"]).astimezone().isoformat(timespec="seconds"),
+                "error": details.get("error"), "stage": details.get("stage"),
+                "checkpoint_tag": details.get("checkpoint_tag"),
+            }
         legacy = self.legacy_status()
         clean = self.count
         return {
@@ -377,5 +390,6 @@ class Store:
             },
             "rejections": rejection_counts,
             "cooldown_until": float(self.meta("cooldown_until", "0")),
+            "last_feed_error": last_feed_error,
             "last_session": dict(last, stream=self._session_stream(last["id"])) if last else None,
         }
