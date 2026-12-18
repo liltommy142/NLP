@@ -16,7 +16,7 @@ from .crawler import LOGIN_PATH, FeedCollector, facebook_path
 from .metrics import Discovery
 from .models import CrawlPlan, ParsedPage, Post
 from .permalink import verify_url
-from .policy import AccessPolicy, AuthenticationRequired, CrawlStopped, PageBudgetExhausted
+from .policy import AccessPolicy, AuthenticationRequired, CrawlStopped, PageBudgetExhausted, RateLimited
 from .search import search_group
 from .storage import Store
 from .validation import validate_post
@@ -33,6 +33,7 @@ class Options:
     keywords: tuple[str, ...]
     auto: bool
     feed_pages: int = 0
+    limit_delay: int | None = None
 
 
 def next_keyword(store: Store, keywords: tuple[str, ...]) -> str | None:
@@ -115,7 +116,8 @@ class Pair:
         self.store = store
         self.options = options
         self.logger = logger
-        self.policy = AccessPolicy(store, config.crawl.max_pages_per_run, config.crawl.max_minutes_per_run)
+        self.policy = AccessPolicy(store, config.crawl.max_pages_per_run, config.crawl.max_minutes_per_run,
+                                   limit_delay=options.limit_delay)
         self.lock = asyncio.Lock()
         self.next_start = 0.0
         self.stop: CrawlStopped | None = None
@@ -140,13 +142,17 @@ class Pair:
             try:
                 self.policy.inspect_response(response.status, response.headers)
             except CrawlStopped as exc:
-                self.stop = exc
+                # A later 429 from the other tab must not turn a login wall into an automatic retry.
+                if not isinstance(self.stop, AuthenticationRequired):
+                    self.stop = exc
                 self.stop_signal.set()
 
     def guard(self) -> None:
         if self.stop:
             raise self.stop
-        self.store.check_cooldown()
+        # The other tab may already have saved a GraphQL cooldown while it closes.
+        if float(self.store.meta("cooldown_until", "0")) > time.time():
+            raise RateLimited(self.store.meta("cooldown_reason", "Facebook rate limit"))
         self.policy.check_budget()
 
     async def pace(self) -> None:
@@ -177,7 +183,7 @@ class Pair:
         plan = CrawlPlan(0, self.store.count, self.config.target_posts, self.options.feed_pages,
                          self.config.crawl.max_minutes_per_run, stream=stream)
         # Only the feed consumes its page budget. Both tabs share the cooldown and batch deadline.
-        policy = AccessPolicy(self.store, plan.max_pages, plan.max_minutes)
+        policy = AccessPolicy(self.store, plan.max_pages, plan.max_minutes, limit_delay=self.options.limit_delay)
         collector = FeedCollector(self.config, self.store, plan, policy, self.logger)
         self.emit("chronological feed started", max_pages=plan.max_pages)
         try:
@@ -193,7 +199,7 @@ class Pair:
             return False
         cursor, ended = self.store.cursor(stream)
         if not collector.received:
-            raise CrawlStopped("No chronological page confirmed. Checkpoint retained.")
+            raise CrawlStopped("No pagination confirmed. Initial HTML results saved, checkpoint retained.")
         if not ended and (not cursor or cursor in self.boundaries):
             raise CrawlStopped("Repeated chronological checkpoint")
         self.boundaries.add(cursor)

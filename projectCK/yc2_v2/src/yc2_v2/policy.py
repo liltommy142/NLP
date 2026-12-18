@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
-from typing import Any, Mapping
+from typing import Any, Mapping, NoReturn
 
 from .storage import Store
 
@@ -60,6 +60,8 @@ class AccessPolicy:
     max_minutes: int
     started: float = 0
     pages: int = 0
+    limit_delay: int | None = None
+    retry_after: float = 0
 
     def __post_init__(self) -> None:
         self.started = time.monotonic()
@@ -67,16 +69,24 @@ class AccessPolicy:
     def inspect_response(self, status: int, headers: Mapping[str, str]) -> None:
         if status in (401, 403):
             raise AuthenticationRequired(f"Facebook HTTP {status}: login or access check required")
+        # GraphQL can report 1675004 inside an HTTP 200 response.
+        hint = headers.get("retry-after") or headers.get("Retry-After")
+        if hint:
+            self.retry_after = max(self.retry_after, retry_timestamp(hint))
         if status in (429, 503):
             reason = f"Facebook HTTP {status}"
-            self.store.set_cooldown(retry_timestamp(headers.get("retry-after")), reason)
+            until = self.retry_after if hint else max(self.retry_after, retry_timestamp(None))
+            self.store.set_cooldown(max(until, time.time() + (self.limit_delay or 0)), reason)
             raise RateLimited(reason)
+
+    def graphql_limit(self) -> NoReturn:
+        reason = "Facebook rate limit 1675004"
+        self.store.set_cooldown(max(self.retry_after, time.time() + (self.limit_delay or 3600)), reason)
+        raise RateLimited(reason)
 
     def inspect_payload(self, payload: Any) -> None:
         if is_rate_payload(payload):
-            reason = "Facebook rate limit 1675004"
-            self.store.set_cooldown(time.time() + 3600, reason)
-            raise RateLimited(reason)
+            self.graphql_limit()
 
     def committed_page(self) -> None:
         self.pages += 1

@@ -34,6 +34,29 @@ Sau lượt thử, có thể chạy tiếp bằng lệnh sau. Bỏ `--show` đ�
 - Dùng `status` và `validate` ở terminal khác để theo dõi. `complete_posts` vẫn gồm bài V2 chưa có thông tin ảnh. Số đã có thông tin ảnh bằng `complete_posts - review_queue.v2_unverified`. Tệp kiểm kê được cập nhật khi chạy lại `merge --both` sau khi dừng.
 - Sau Ctrl+C, chạy lại `workers --auto` để dùng tiếp checkpoint theo thời gian, kho bài và lịch thử đã lưu. Từ khóa đang dở có thể được đọc lại, ID đã lưu sẽ được loại trùng. `workers` giữ nguyên `last_session` của lệnh `run`. Không chạy hai lệnh ghi cùng lúc.
 
+### Bài đầu trang và giới hạn của Facebook
+
+Khi mở bảng tin, `workers`, `run` và `resume` đọc các bài nhúng trong HTML trước khi xử lý phản hồi phân trang. Công cụ đọc cả HTML ban đầu và nội dung còn lại trong trình duyệt, áp dụng cùng bộ lọc nhóm, ảnh, caption, tác giả và ngày. Bài hợp lệ được lưu ngay vào SQLite. Trùng ID chỉ tính một lần vào kho. HTML thiếu thông tin không tạo bản ghi loại vĩnh viễn và không làm thay đổi vị trí phân trang.
+
+Nếu hai phiên đều thấy một bài nhúng nhưng chỉ phiên đầu ghi thêm bài, hãy xem `duplicates` của phiên sau để biết ID đã có trong kho hay chưa.
+
+| Log | Cách đọc |
+|---|---|
+| `initial HTML` | `candidates` là số ID đạt bộ lọc trong HTML. `inserted` đếm bài vừa thêm, `duplicates` đếm bài đã có trong bảng `posts`. |
+| `page committed` | Phản hồi phân trang đã được xử lý. Xem `status` để biết đã đi hết bao nhiêu trang trọn vẹn. |
+| `Facebook rate limit` | `added_to_posts` là số bài đã thêm trong phiên từ cả hai tab. `feed_advanced` cho biết checkpoint thời gian có thay đổi hay không. Có thể đã thêm bài mà vẫn chưa đi tiếp được. |
+| `waiting for Facebook cooldown` | `seconds` và `retry_at` cho biết thời gian chờ và giờ thử lại theo múi giờ máy chạy. |
+
+Mặc định `workers --auto` dừng khi bị giới hạn. Để tự chờ rồi thử tiếp, dùng lệnh sau.
+
+```powershell
+& $py -X utf8 -u -m yc2_v2 workers --auto --wait-on-limit
+```
+
+- Chỉ `workers` có tùy chọn này. Mỗi lần bị giới hạn, chương trình đóng cả hai tab và Chromium, nhả khóa ghi rồi chờ. Khi chạy lại, chương trình kiểm tra thời hạn đã lưu trước khi mở trình duyệt. Không chuyển sang từ khóa khác trong lúc bị giới hạn.
+- Với mã GraphQL `1675004`, bốn lần chờ tối thiểu lần lượt là 5, 10, 20 và 40 phút. Nếu có thời gian chờ dài hơn từ Facebook hoặc SQLite, chương trình giữ mốc muộn hơn. HTTP 429/503 thiếu `Retry-After` dùng một giờ. Đến phiên bị giới hạn thứ năm trong cùng lệnh, chương trình lưu thời hạn và dừng. Nhiều phản hồi lỗi trong cùng phiên chỉ tính một lần.
+- Đăng nhập lại, xác minh tài khoản, lỗi trình duyệt hoặc dữ liệu hỏng cần xử lý riêng. Ctrl+C khi đang chờ vẫn giữ thời hạn và dữ liệu. Để tiếp tục, chạy lại cùng lệnh.
+
 ### Theo dõi tiến độ và so sánh
 
 ```powershell

@@ -3,8 +3,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import sqlite3
 import sys
+import time
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 
 from playwright.async_api import Error as BrowserError
@@ -19,7 +23,7 @@ from .legacy import import_archives, preview_archives, sources
 from .logging import configure_logging
 from .metrics import discovery_stats
 from .models import CrawlPlan, SessionState
-from .policy import CrawlStopped, PageBudgetExhausted
+from .policy import CrawlStopped, PageBudgetExhausted, RateLimited
 from .storage import Store
 from .workers import KEYWORDS, Options, run_workers
 
@@ -69,6 +73,18 @@ def sync_archives(config: AppConfig, store: Store, logger) -> None:
         logger.info("Legacy archives synchronized", extra={"fields": summary})
 
 
+LIMIT_DELAYS = (300, 600, 1200, 2400, 3600)
+
+
+def _wait_for_access(until: float, logger) -> None:
+    remaining = math.ceil(until - time.time())
+    if remaining > 0:
+        logger.warning("waiting for Facebook cooldown", extra={"fields": {
+            "seconds": remaining, "retry_at": datetime.fromtimestamp(until).astimezone().isoformat(timespec="seconds"),
+        }})
+        time.sleep(remaining)
+
+
 def paired_collection(config: AppConfig, args: argparse.Namespace) -> int:
     limit = config.crawl.max_pages_per_run
     urls = min(5, limit) if args.urls is None else args.urls
@@ -85,21 +101,51 @@ def paired_collection(config: AppConfig, args: argparse.Namespace) -> int:
         raise ValueError("Each keyword must contain 1 to 80 printable characters")
     options = Options(searches, urls, keywords, args.auto, feed_pages=pages)
     logger = configure_logging(config.paths.logs, verbose=args.verbose)
-    with WriterLock(config.paths.session), Store(config.paths.database, config.group_id) as store:
-        store.check_cooldown()
-        sync_archives(config, store, logger)
-        show = args.show or not config.browser.headless
-        code = 0
-        try:
-            reason = asyncio.run(run_workers(config, store, options, logger, show=show))
-        except CrawlStopped as exc:
-            code, reason = 2, str(exc)
-        except BrowserError:
-            code, reason = 2, "Chromium disconnected or timed out. Check doctor and rerun workers."
-        if code:
-            print(f"PAUSED: {reason}", file=sys.stderr)
-        _print(store.status() | {"workers_result": reason})
-        return code
+    show = args.show or not config.browser.headless
+    limited = 0
+    while True:
+        with WriterLock(config.paths.session), Store(config.paths.database, config.group_id) as store:
+            until = float(store.meta("cooldown_until", "0"))
+            if not args.wait_on_limit:
+                store.check_cooldown()
+            if until <= time.time() or store.count >= config.target_posts:
+                if store.count >= config.target_posts:
+                    _print(store.status() | {"workers_result": "target reached"})
+                    return 0
+                if not limited:
+                    sync_archives(config, store, logger)
+                if args.wait_on_limit:
+                    options = replace(options, limit_delay=LIMIT_DELAYS[limited])
+                before = store.count
+                checkpoint = store.cursor("feed_chronological")
+                retry = False
+                code = 0
+                try:
+                    reason = asyncio.run(run_workers(config, store, options, logger, show=show))
+                except RateLimited as exc:
+                    limited += 1
+                    code, reason = 2, str(exc)
+                    until = float(store.meta("cooldown_until", "0"))
+                    retry = (args.wait_on_limit and limited < len(LIMIT_DELAYS)
+                             and store.count < config.target_posts and until > time.time())
+                    logger.warning("Facebook rate limit", extra={"fields": {
+                        "reason": reason, "limited_sessions": limited, "will_retry": retry,
+                        "added_to_posts": store.count - before, "total": store.count,
+                        "feed_advanced": store.cursor("feed_chronological") != checkpoint,
+                        "cooldown_until": until,
+                    }})
+                except CrawlStopped as exc:
+                    code, reason = 2, str(exc)
+                except BrowserError:
+                    code, reason = 2, "Chromium disconnected or timed out. Check doctor and rerun workers."
+                if not retry:
+                    if code:
+                        print(f"PAUSED: {reason}", file=sys.stderr)
+                    _print(store.status() | {"workers_result": reason})
+                    return code
+        # Both tabs, Chromium and the writer lock have been released. Recheck
+        # the persisted deadline under the lock before starting any new request.
+        _wait_for_access(until, logger)
 
 
 def run_crawler(config: AppConfig, args: argparse.Namespace, *, resume: bool) -> int:
@@ -248,6 +294,8 @@ def parser() -> argparse.ArgumentParser:
     pair.add_argument("--keyword", action="append", help="Use custom keywords instead of defaults (repeatable)")
     pair.add_argument("--show", action="store_true")
     pair.add_argument("--auto", action="store_true", help="Continue while making progress and access is allowed")
+    pair.add_argument("--wait-on-limit", action="store_true",
+                      help="Wait out a saved cooldown and stop after five rate-limited sessions")
     legacy = commands.add_parser("import-legacy", help="Index legacy JSONL for this group offline")
     combined = commands.add_parser("merge", help="Unify old archives and the active V2 database offline")
     combined.add_argument("--both", action="store_true", help="Process both YC2 groups separately")

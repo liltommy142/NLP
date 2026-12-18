@@ -12,10 +12,11 @@ from playwright.async_api import BrowserContext, Error as BrowserError, Page, Re
 
 from .browser import launch_context, load_cookies
 from .config import AppConfig
+from .landing import document_scripts, parse_landing
 from .metrics import Discovery
-from .models import CrawlPlan
+from .models import CommitResult, CrawlPlan, ParsedPage
 from .parser import FACEBOOK_HOSTS, parse_feed_payloads
-from .policy import AccessPolicy, AuthenticationRequired, CrawlStopped, PageBudgetExhausted
+from .policy import AccessPolicy, AuthenticationRequired, CrawlStopped, PageBudgetExhausted, RateLimited
 from .storage import Store
 
 
@@ -95,6 +96,7 @@ class FeedCollector:
         self.consumed: set[str] = set()
         self.responses: asyncio.Queue[Response] = asyncio.Queue()
         self.received = 0
+        self.html_candidates = 0
 
     def observe(self, response: Response) -> None:
         if feed_body(response.request, response.url):
@@ -147,22 +149,64 @@ class FeedCollector:
                 raise CrawlStopped("Facebook changed the feed order. Checkpoint retained.")
             self.sorted_url = bool(order)
 
+    def save(self, batch: ParsedPage, request_cursor: str = "") -> CommitResult:
+        # The URL tab can promote an old ID while the feed response is loading.
+        self.total = self.store.count
+        remaining = self.plan.goal - self.total
+        if remaining <= 0:
+            return CommitResult(0, 0, 0)
+        result = self.store.commit_page(batch, source=self.plan.stream, max_new=remaining,
+                                        request_cursor=request_cursor)
+        self.sample.new_posts += result.new_posts
+        self.sample.known_ids += result.duplicates + result.recovered
+        self.sample.recovered += result.recovered
+        self.sample.photo_backfilled += result.photo_backfilled
+        self.total += result.inserted
+        return result
+
+    async def read_landing(self, page: Page, navigation: Response) -> None:
+        """Save initial HTML independently of the pagination cursor and page budget."""
+        scripts = await page.locator('script[type="application/json"]').all_text_contents()
+        if "text/html" in navigation.headers.get("content-type", "").lower():
+            try:
+                # Read the existing response, never fetch the group a second time.
+                html = await asyncio.wait_for(navigation.text(), 10)
+                scripts = list(dict.fromkeys([*scripts, *document_scripts(html)]))
+            except (BrowserError, TimeoutError, ValueError):
+                # Chromium may have evicted the response. The DOM can still contain preloads.
+                pass
+        await self.guard(page)
+        try:
+            batch = parse_landing(scripts, self.config.group_id)
+        except RateLimited:
+            self.policy.graphql_limit()
+        self.policy.check_budget()
+        self.html_candidates = len(batch.posts)
+        result = self.save(batch) if batch.posts else CommitResult(0, 0, 0)
+        self.logger.info("initial HTML", extra={"fields": {
+            "stream": self.plan.stream, "resuming": bool(self.cursor),
+            "candidates": self.html_candidates, "inserted": result.inserted,
+            "new_posts": result.new_posts, "recovered": result.recovered,
+            "photo_backfilled": result.photo_backfilled, "duplicates": result.duplicates,
+            "total": self.total,
+        }})
+
     async def drain(self) -> int:
         committed = 0
         while not self.responses.empty():
             response = self.responses.get_nowait()
             self.policy.inspect_response(response.status, response.headers)
-            if self.ended or self.total >= self.plan.goal:
-                break
             if response.status != 200:
                 raise CrawlStopped(f"Feed HTTP {response.status}. Checkpoint retained.")
             try:
                 # A prefetched page can report a service limit even when the
                 # previous page just used the last slot of the session.
                 text = await asyncio.wait_for(response.text(), 15)
-                payloads, damaged = response_payloads(text)
+                payloads, damaged = response_payloads(text.removeprefix("for (;;);"))
                 for payload in payloads:
                     self.policy.inspect_payload(payload)
+                if self.ended or self.total >= self.plan.goal:
+                    continue
                 body = (response.request.post_data_buffer or b"").decode("utf-8", errors="replace")
                 variables = request_variables(body)
                 group = request_group(variables)
@@ -194,19 +238,8 @@ class FeedCollector:
                 if not page.ended and (page.next_cursor == requested_cursor or page.next_cursor in self.consumed):
                     raise CrawlStopped("Repeated feed cursor. Checkpoint retained.")
                 self.policy.check_budget()
-                # The URL tab may have promoted old IDs while this response was loading.
-                self.total = self.store.count
-                remaining = self.plan.goal - self.total
-                if remaining <= 0:
-                    break
-                result = self.store.commit_page(page, source=self.plan.stream, max_new=remaining,
-                                                request_cursor=requested_cursor)
-                self.sample.new_posts += result.new_posts
-                self.sample.known_ids += result.duplicates + result.recovered
-                self.sample.recovered += result.recovered
-                self.sample.photo_backfilled += result.photo_backfilled
+                result = self.save(page, requested_cursor)
                 committed += result.inserted
-                self.total += result.inserted
                 self.cursor, self.ended = self.store.cursor(self.plan.stream)
                 self.expected = self.cursor
                 self.consumed.add(requested_cursor)
@@ -220,8 +253,6 @@ class FeedCollector:
                     "rejected": result.rejected, "total": self.total,
                 }})
                 self.policy.committed_page()
-                if self.ended or self.total >= self.plan.goal:
-                    break
             except (ValueError, BrowserError, TimeoutError) as exc:
                 self.store.event("warning", "response_error", "Cannot read feed page", error=type(exc).__name__)
                 raise CrawlStopped("Cannot read feed page. Checkpoint retained.") from None
@@ -256,6 +287,7 @@ class FeedCollector:
             await self.guard(page)
             await page.wait_for_timeout(2000)
             await self.guard(page)
+            await self.read_landing(page, navigation)
             await self.drain()
             idle = 0
             step = 0
@@ -289,7 +321,7 @@ class FeedCollector:
             raise
         finally:
             page.remove_listener("response", self.observe)
-            if self.received:
+            if self.received or self.html_candidates:
                 self.sample.record(self.store, self.logger, self.plan.stream, time.monotonic() - started)
             if pace:
                 await page.unroute("**/*", handler)
