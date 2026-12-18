@@ -375,11 +375,11 @@ class FeedCollector:
     async def collect(self, page: Page, *, pace: Callable[[], Awaitable[None]] | None = None,
                       keep_open: bool = False) -> str:
         """Read one batch. Automatic workers retain the page, listener and prefetched responses."""
-        started = time.monotonic()
+        started = time.perf_counter()
         if self.bound_page is not None:
             if self.bound_page is not page or self.store.cursor(self.plan.stream) != (self.cursor, self.ended):
                 raise CrawlStopped("Feed checkpoint changed outside the active tab.")
-            self.policy.started = started
+            self.policy.started = time.monotonic()
             self.policy.pages = self.received = self.html_candidates = 0
             self.sample = Discovery()
             self.stats.clear()
@@ -436,7 +436,7 @@ class FeedCollector:
             raise
         finally:
             if self.received or self.html_candidates:
-                self.sample.record(self.store, self.logger, self.plan.stream, time.monotonic() - started)
+                self.sample.record(self.store, self.logger, self.plan.stream, time.perf_counter() - started)
             if not keep_open:
                 if pace:
                     await self.detach()

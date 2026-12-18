@@ -69,8 +69,11 @@ class FlowTests(unittest.TestCase):
         self.events = [ordered(f"private-{i}", feed(i, end=f"private-{i+1}")) for i in range(4, 8)]
         self.events[0].request.timing = {"requestStart": 12, "responseEnd": 200}
         self.events[1].request.timing = {"requestStart": 3, "responseEnd": 103}
-        with self.assertRaisesRegex(CrawlStopped, "No new IDs in 3 batches"):
-            self.collect()
+        # Simulate a low-resolution scheduler clock during very fast prefetched batches.
+        with patch("yc2_v2.workers.time", wraps=time) as clock:
+            clock.monotonic.return_value = time.monotonic()
+            with self.assertRaisesRegex(CrawlStopped, "No new IDs in 3 batches"):
+                self.collect()
         self.assertEqual(len(self.tabs), 1)
         self.tabs[0].goto.assert_awaited_once()
         self.tabs[0].unroute.assert_awaited_once()

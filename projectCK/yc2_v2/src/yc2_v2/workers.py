@@ -251,7 +251,7 @@ class Pair:
             if not keyword or self.reached_goal():
                 break
             self.emit("search started")
-            started = time.monotonic()
+            started = time.perf_counter()
             self.search_sample = Discovery()
             count = None
             try:
@@ -259,7 +259,7 @@ class Pair:
                                            pace=self.pace, on_page=self.on_page)
             finally:
                 if count is not None or self.search_sample.known_ids or self.search_sample.new_posts:
-                    self.search_sample.record(self.store, self.logger, "search", time.monotonic() - started)
+                    self.search_sample.record(self.store, self.logger, "search", time.perf_counter() - started)
             self.guard()
             # A sample is never a claim that a keyword has been exhausted.
             defer(self.store, "search", keyword, 86400 if count else 3600)
@@ -368,7 +368,8 @@ class Pair:
             while not self.reached_goal():
                 self.stats.clear()
                 self.batch_no += 1
-                started = time.monotonic()
+                # On Python 3.12 for Windows a prefetched batch can fit inside one monotonic tick.
+                started = time.perf_counter()
                 try:
                     async with asyncio.timeout(self.config.crawl.max_minutes_per_run * 60):
                         await self.batch(context)
@@ -383,7 +384,7 @@ class Pair:
                     self.stats.update(self.collector.stats)
                     for field in ("feed_wait_ms", "feed_parse_ms", "feed_commit_ms"):
                         self.stats[field] = round(self.stats[field], 3)
-                metrics = self.metrics.record(self.stats, time.monotonic() - started,
+                metrics = self.metrics.record(self.stats, time.perf_counter() - started,
                                               self.store.count, self.config.target_posts)
                 reasons = dict(self.collector.reject_reasons) if self.collector and self.stats["feed_total"] else {}
                 self.emit("batch saved", batch=self.batch_no, mode=self.options.mode, idle_batches=idle,
