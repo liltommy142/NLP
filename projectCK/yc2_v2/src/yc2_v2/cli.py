@@ -100,19 +100,29 @@ def _wait_for_access(until: float, logger) -> None:
 
 def paired_collection(config: AppConfig, args: argparse.Namespace) -> int:
     limit = config.crawl.max_pages_per_run
-    urls = min(5, limit) if args.urls is None else args.urls
-    # Keep existing explicit keyword and URL-only commands working.
-    pages = args.feed_pages
+    if args.idle_batches < 1:
+        raise ValueError("--idle-batches must be positive")
+    if args.mode == "review" and (args.keyword or args.feed_pages or args.searches):
+        raise ValueError("--mode review only checks URLs. Omit --feed-pages, --searches and --keyword")
+    if args.mode == "new" and args.urls:
+        raise ValueError("--mode new does not check URLs. Omit --urls or use --mode mixed")
+    pages, searches, urls = args.feed_pages, args.searches, args.urls
+    if urls is None:
+        urls = 0 if args.mode == "new" else min(5, limit)
     if pages is None:
-        pages = 0 if args.keyword or args.searches is not None else min(5, limit)
-    searches = 1 if args.searches is None else args.searches
+        # Before --mode, specifying keywords/searches selected keyword-only discovery.
+        legacy_search = args.mode == "mixed" and (args.keyword or searches is not None)
+        pages = 0 if args.mode == "review" or legacy_search else min(5, limit)
+    if searches is None:
+        searches = 1 if args.mode == "mixed" or args.keyword else 0
     counts = (pages, searches, urls)
     if not all(0 <= n <= limit for n in counts) or not any(counts):
         raise ValueError(f"Use 0 to {limit} feed pages, searches and URLs per batch, with at least one enabled")
     keywords = tuple(dict.fromkeys(term.strip() for term in (args.keyword or KEYWORDS)))
     if any(not term or len(term) > 80 or not term.isprintable() for term in keywords):
         raise ValueError("Each keyword must contain 1 to 80 printable characters")
-    options = Options(searches, urls, keywords, args.auto, feed_pages=pages)
+    options = Options(searches, urls, keywords, args.auto, feed_pages=pages,
+                      mode=args.mode, idle_batches=args.idle_batches)
     console = Console(args.log_format, args.show_posts)
     logger = configure_logging(config.paths.logs, verbose=args.verbose, pretty=console.pretty)
     show = args.show or not config.browser.headless
@@ -287,9 +297,9 @@ def execute(args: argparse.Namespace) -> int:
         elif args.command == "stats":
             _print(discovery_stats(store))
         elif args.command == "validate":
-            _print(validate_store(store))
+            _print(validate_store(store, verified_only=args.verified_only))
         elif args.command == "export":
-            print(export_store(store, config.paths.exports))
+            print(export_store(store, config.paths.exports, verified_only=args.verified_only))
         return 0
 
 
@@ -301,17 +311,22 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("plan")
     commands.add_parser("status")
     commands.add_parser("stats", help="Compare unseen IDs per hour and known-ID percentages by source")
-    commands.add_parser("validate")
-    commands.add_parser("export")
+    for name in ("validate", "export"):
+        commands.add_parser(name).add_argument(
+            "--verified-only", action="store_true", help="Select only posts with verified photo evidence")
     commands.add_parser("backup", help="Back up the primary and secondary stores and test restoration")
     check = commands.add_parser("check-backup", help="Test restoring a snapshot without replacing live data")
     check.add_argument("folder", type=Path)
     pair = commands.add_parser("workers", help="Discover unseen posts and verify old photo evidence together")
+    pair.add_argument("--mode", choices=("mixed", "new", "review"), default="mixed",
+                      help="Mixed (default), find new IDs with the feed, or only verify old URLs")
+    pair.add_argument("--idle-batches", type=int, default=3,
+                      help="Stop automatic collection after this many batches without progress (default 3)")
     pair.add_argument("--feed-pages", type=int,
                       help="Chronological pages per batch (default up to 5, 0 for keyword mode)")
     pair.add_argument("--searches", type=int,
-                      help="Keywords per batch (default 1). Set --feed-pages too to use as fallback")
-    pair.add_argument("--urls", type=int, help="Permalinks per batch (default up to 5, 0 disables)")
+                      help="Keywords per batch (mixed defaults to 1, new to 0). Fallback when feed is enabled")
+    pair.add_argument("--urls", type=int, help="Permalinks per batch (up to 5 by default, 0 in new mode)")
     pair.add_argument("--keyword", action="append", help="Use custom keywords instead of defaults (repeatable)")
     pair.add_argument("--show", action="store_true")
     pair.add_argument("--auto", action="store_true", help="Continue while making progress and access is allowed")

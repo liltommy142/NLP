@@ -12,8 +12,8 @@ from playwright.async_api import Error as BrowserError, async_playwright
 
 from .browser import launch_context, load_cookies
 from .config import AppConfig
-from .crawler import LOGIN_PATH, FeedCollector, facebook_path
-from .metrics import Discovery
+from .crawler import LOGIN_PATH, FeedCollector, cursor_tag, facebook_path
+from .metrics import BatchMetrics, Discovery
 from .models import CrawlPlan, ParsedPage, Post
 from .permalink import verify_url
 from .policy import AccessPolicy, AuthenticationRequired, CrawlStopped, PageBudgetExhausted, RateLimited
@@ -34,6 +34,8 @@ class Options:
     auto: bool
     feed_pages: int = 0
     limit_delay: int | None = None
+    mode: str = "mixed"
+    idle_batches: int = 3
 
 
 def next_keyword(store: Store, keywords: tuple[str, ...]) -> str | None:
@@ -123,8 +125,15 @@ class Pair:
         self.stop: CrawlStopped | None = None
         self.stop_signal = asyncio.Event()
         self.stats: Counter[str] = Counter()
-        self.boundaries = {store.cursor("feed_chronological")[0]}
         self.search_sample = Discovery()
+        self.metrics = BatchMetrics()
+        self.batch_no = 0
+        self.collector: FeedCollector | None = None
+        self.feed_tab = None
+        self.feed_idle = False
+        self.fallback = False
+        self.search_misses = 0
+        self.search_pause = float(store.meta("search_pause_until", "0")) if options.feed_pages else 0
 
     def emit(self, message: str, **fields) -> None:
         self.logger.info(message, extra={"fields": {**fields, "total": self.store.count}})
@@ -160,8 +169,15 @@ class Pair:
         async with self.lock:
             self.guard()
             await asyncio.sleep(max(0, self.next_start - time.monotonic()))
+            await self.check_feed()
             self.guard()
             self.next_start = time.monotonic() + self.config.crawl.page_pause_seconds
+
+    async def check_feed(self) -> None:
+        # HTTP 200 may contain a GraphQL limit even while the URL/search lane is active.
+        # During collect(), the feed itself is the only reader of the queue.
+        if self.feed_idle and self.collector and (self.collector.responses or self.collector.overflow):
+            await self.collector.drain(stage_only=True)
 
     def reached_goal(self) -> bool:
         return self.store.count >= self.config.target_posts
@@ -178,37 +194,57 @@ class Pair:
     async def chronological(self, page) -> bool:
         """Allow keyword fallback only at end or after a verified batch without new IDs."""
         stream = "feed_chronological"
-        if self.store.cursor(stream)[1]:
+        start, ended = self.store.cursor(stream)
+        if ended:
             return True
-        plan = CrawlPlan(0, self.store.count, self.config.target_posts, self.options.feed_pages,
-                         self.config.crawl.max_minutes_per_run, stream=stream)
-        # Only the feed consumes its page budget. Both tabs share the cooldown and batch deadline.
-        policy = AccessPolicy(self.store, plan.max_pages, plan.max_minutes, limit_delay=self.options.limit_delay)
-        collector = FeedCollector(self.config, self.store, plan, policy, self.logger)
-        self.emit("chronological feed started", max_pages=plan.max_pages)
+        if self.collector is None:
+            plan = CrawlPlan(0, self.store.count, self.config.target_posts, self.options.feed_pages,
+                             self.config.crawl.max_minutes_per_run, stream=stream)
+            # Only the feed consumes its page budget. Both tabs share cooldowns and the batch deadline.
+            policy = AccessPolicy(self.store, plan.max_pages, plan.max_minutes, limit_delay=self.options.limit_delay)
+            self.collector = FeedCollector(self.config, self.store, plan, policy, self.logger)
+        collector = self.collector
+        self.feed_idle = False
+        self.emit("chronological feed started", max_pages=self.options.feed_pages, batch=self.batch_no,
+                  continued=collector.bound_page is not None, start_tag=cursor_tag(start))
         try:
-            result = await collector.collect(page, pace=self.pace)
+            result = await collector.collect(page, pace=self.pace, keep_open=self.options.auto)
         except PageBudgetExhausted:
             result = "page budget reached"
+        finally:
+            # The other lane may reach the goal and cancel this one after a successful commit.
+            sample = collector.sample
+            self.stats.update(feed_pages=collector.received, new_posts=sample.new_posts,
+                              known_ids=sample.known_ids, recovered=sample.recovered,
+                              photo_backfilled=sample.photo_backfilled)
+            self.feed_idle = True
         self.guard()
-        sample = collector.sample
-        self.stats.update(feed_pages=collector.received, new_posts=sample.new_posts,
-                          known_ids=sample.known_ids, recovered=sample.recovered,
-                          photo_backfilled=sample.photo_backfilled)
+        cursor, ended = self.store.cursor(stream)
+        if ended:
+            await collector.detach()
+        self.emit("chronological batch", pages=collector.received, result=result, start_tag=cursor_tag(start),
+                  checkpoint_tag="end" if ended else cursor_tag(cursor), feed_advanced=ended or start != cursor,
+                  prefetched=len(collector.prefetched))
         if self.reached_goal():
             return False
-        cursor, ended = self.store.cursor(stream)
         if not collector.received:
             raise CrawlStopped("No pagination confirmed. Initial HTML results saved, checkpoint retained.")
-        if not ended and (not cursor or cursor in self.boundaries):
+        if not ended and (not cursor or cursor == start):
             raise CrawlStopped("Repeated chronological checkpoint")
-        self.boundaries.add(cursor)
-        self.emit("chronological batch", pages=collector.received, result=result)
         return ended or sample.new_posts == 0
 
     async def discover(self, page) -> None:
         if self.options.feed_pages and not await self.chronological(page):
             return
+        if not self.options.searches or self.search_pause > time.time():
+            return
+        if page is self.feed_tab:
+            # Never navigate the active feed tab away. Borrow the URL tab once its work ends.
+            self.fallback = next_keyword(self.store, self.options.keywords) is not None
+            return
+        await self.search_batch(page)
+
+    async def search_batch(self, page) -> None:
         for _ in range(self.options.searches):
             self.guard()
             keyword = next_keyword(self.store, self.options.keywords)
@@ -229,6 +265,15 @@ class Pair:
             defer(self.store, "search", keyword, 86400 if count else 3600)
             self.stats["searches"] += 1
             self.emit("search sampled", candidates=count)
+            self.search_misses = 0 if self.search_sample.new_posts else self.search_misses + 1
+            if self.search_misses >= 3:
+                self.search_misses = 0
+                self.search_pause = time.time() + 3600
+                if self.options.feed_pages:
+                    with self.store.db:
+                        self.store.set_meta("search_pause_until", self.search_pause)
+                self.emit("search paused", seconds=3600, retry_at=self.search_pause)
+                break
 
     async def review(self, page) -> None:
         for _ in range(self.options.urls):
@@ -251,17 +296,30 @@ class Pair:
 
     async def batch(self, context) -> None:
         self.policy.started = time.monotonic()
-        lanes = []
+        self.fallback = False
+        pages = []
         tasks = []
+
+        async def new_tab():
+            tab = await context.new_page()
+            pages.append(tab)
+            tab.set_default_timeout(self.config.browser.navigation_timeout_seconds * 1000)
+            return tab
+
         try:
-            discovery = self.options.feed_pages or self.options.searches
-            for enabled, worker in ((discovery, self.discover), (self.options.urls, self.review)):
-                if enabled:
-                    page = await context.new_page()
-                    lanes.append((worker, page))
-                    page.set_default_timeout(self.config.browser.navigation_timeout_seconds * 1000)
+            feed = self.options.feed_pages and not self.store.cursor("feed_chronological")[1]
+            discovery = self.feed_tab
+            search = self.options.searches and self.search_pause <= time.time()
+            if discovery is None and (feed or search):
+                discovery = await new_tab()
+                if feed and self.options.auto:
+                    self.feed_tab = discovery
+            review = await new_tab() if self.options.urls else None
             self.guard()
-            tasks = [asyncio.create_task(worker(page)) for worker, page in lanes]
+            if discovery is not None:
+                tasks.append(asyncio.create_task(self.discover(discovery)))
+            if review is not None:
+                tasks.append(asyncio.create_task(self.review(review)))
             stop = asyncio.create_task(self.stop_signal.wait())
             tasks.append(stop)
             pending = set(tasks)
@@ -273,14 +331,35 @@ class Pair:
                     task.result()
                 if self.reached_goal():
                     break
+                if pending == {stop} and self.fallback:
+                    self.fallback = False
+                    await self.check_feed()
+                    self.guard()
+                    tab = review if review is not None else await new_tab()
+                    tasks.append(asyncio.create_task(self.search_batch(tab)))
+                    pending.add(tasks[-1])
         finally:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            for _, page in lanes:
+            for page in pages:
+                if page is self.feed_tab:
+                    continue
                 with suppress(BrowserError):
                     await page.close()
+            if self.feed_tab is not None and self.collector and self.collector.ended:
+                with suppress(BrowserError):
+                    await self.feed_tab.close()
+                self.feed_tab = None
+        await self.check_feed()
         self.guard()
+
+    def progress_key(self) -> tuple[str, int]:
+        if self.options.mode == "new":
+            return "new IDs", self.stats["new_posts"]
+        if not (self.options.feed_pages or self.options.searches):
+            return "verified photos", self.stats["recovered"] + self.stats["photo_backfilled"]
+        return "insertions", self.stats["new_posts"] + self.stats["recovered"]
 
     async def run(self, context) -> str:
         context.on("response", self.inspect)
@@ -288,25 +367,47 @@ class Pair:
         try:
             while not self.reached_goal():
                 self.stats.clear()
+                self.batch_no += 1
+                started = time.monotonic()
                 try:
                     async with asyncio.timeout(self.config.crawl.max_minutes_per_run * 60):
                         await self.batch(context)
                 except TimeoutError:
                     raise CrawlStopped("Worker time budget reached") from None
-                self.emit("batch saved", **self.stats)
+                if not (self.stats["urls"] or self.stats["searches"] or self.stats["feed_pages"]
+                        or self.reached_goal()):
+                    return "no eligible work"
+                goal, progress = self.progress_key()
+                idle = 0 if progress else idle + 1
+                if self.collector and "feed_pages" in self.stats:
+                    self.stats.update(self.collector.stats)
+                    for field in ("feed_wait_ms", "feed_parse_ms", "feed_commit_ms"):
+                        self.stats[field] = round(self.stats[field], 3)
+                metrics = self.metrics.record(self.stats, time.monotonic() - started,
+                                              self.store.count, self.config.target_posts)
+                reasons = dict(self.collector.reject_reasons) if self.collector and self.stats["feed_total"] else {}
+                self.emit("batch saved", batch=self.batch_no, mode=self.options.mode, idle_batches=idle,
+                          idle_limit=self.options.idle_batches, feed_rejection_counts=reasons, **self.stats, **metrics)
+                if "feed_pages" in self.stats:
+                    self.logger.debug("feed timing", extra={"fields": {
+                        "feed_wait_ms": self.stats["feed_wait_ms"], "feed_parse_ms": self.stats["feed_parse_ms"],
+                        "feed_commit_ms": self.stats["feed_commit_ms"], "process_rss_mib": metrics["process_rss_mib"],
+                    }})
                 if self.reached_goal():
                     break
-                if not (self.stats["urls"] or self.stats["searches"] or self.stats["feed_pages"]):
-                    return "no eligible work"
                 if not self.options.auto:
                     return "batch finished"
-                progressed = any(self.stats[k] for k in ("new_posts", "recovered", "photo_backfilled"))
-                idle = 0 if progressed else idle + 1
-                if idle >= 3:
-                    raise CrawlStopped("No new ID or photo evidence in 3 batches")
+                if idle >= self.options.idle_batches:
+                    raise CrawlStopped(f"No {goal} in {idle} batches")
             return "target reached"
         finally:
             context.remove_listener("response", self.inspect)
+            if self.collector is not None:
+                with suppress(BrowserError):
+                    await self.collector.detach()
+            if self.feed_tab is not None:
+                with suppress(BrowserError):
+                    await self.feed_tab.close()
 
 
 async def run_workers(config: AppConfig, store: Store, options: Options, logger, show: bool) -> str:

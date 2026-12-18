@@ -1,10 +1,10 @@
 # YC2 V2 · Thu thập bài trong một nhóm Facebook
 
-SQLite lưu bài, tiến độ và phiên. Mỗi lần chỉ có một tiến trình ghi và một Chromium. Lệnh `workers` mở tối đa hai tab dùng chung phiên đăng nhập trong nhóm đã cấu hình. Chỉ dùng với tài khoản và nhóm được phép truy cập. Chương trình dừng khi Facebook yêu cầu đăng nhập, xác minh hoặc giới hạn truy cập.
+SQLite lưu bài, tiến độ và phiên. Mỗi lần chỉ có một tiến trình ghi và một Chromium. Lệnh `workers` mở tối đa hai tab dùng chung phiên đăng nhập trong nhóm đã cấu hình. Chỉ dùng với tài khoản và nhóm được phép truy cập. Chương trình dừng khi Facebook yêu cầu đăng nhập hoặc xác minh. Nếu Facebook giới hạn truy cập, lệnh dừng hoặc chờ theo tùy chọn đã đặt.
 
-## Tìm bài mới và kiểm tra ảnh bài cũ song song
+## Chọn cách thu thập với `workers`
 
-Sau khi đã gộp kho bằng `merge --both`, dừng tiến trình ghi cũ bằng Ctrl+C. Chạy các lệnh sau trong PowerShell để sao lưu rồi thử một lượt.
+Dừng tiến trình ghi cũ bằng Ctrl+C. Nếu có dữ liệu từ các bản YC2 trước, [gộp kho](#kho-chung-yc2) bằng `merge --both` để đối chiếu ID. Chạy các lệnh sau trong PowerShell để sao lưu rồi thử một lượt.
 
 ```powershell
 Set-Location D:\Study\NLP\projectCK\yc2_v2
@@ -14,25 +14,44 @@ if ($LASTEXITCODE -ne 0) { throw 'Sao lưu chưa thành công.' }
 & $py -X utf8 -u -m yc2_v2 workers --show --feed-pages 3 --urls 5
 ```
 
-| Tab | Việc thực hiện | Chỉ số |
-|---|---|---|
-| Bảng tin và từ khóa | Ưu tiên bài mới đến cũ bằng `?sorting_setting=CHRONOLOGICAL`. Nếu đã hết feed hoặc đọc được trang hợp lệ nhưng cả lượt không gặp ID mới, tab này chuyển sang tìm từ khóa. | `new_posts` là ID mới trong cả hai kho. Feed còn có thể xác minh lại bài cũ. Tìm kiếm chỉ thêm ID chưa từng có. |
-| Kiểm tra URL | Luân phiên mở bài V2 thiếu thông tin ảnh và bài cũ qua lọc caption. Kiểm tra nhóm, ID, caption, đính kèm và đối chiếu tác giả, ngày đăng khi Facebook trả về. | `photo_backfilled` bổ sung thông tin ảnh cho bài V2 đã tính. `recovered` đưa bài cũ vào `posts` và tăng `complete_posts`. |
-
-Thông tin ảnh gồm chiều rộng và định dạng. Công cụ không đánh giá nội dung chữ trong ảnh. Kết quả `inconclusive` nghĩa là chưa đủ bằng chứng. Bài vẫn nằm trong kho và được hoãn 24 giờ. Lần sau ưu tiên URL chưa kiểm tra. Trường `review_queue.ready` trong `status` bằng `v2_unverified + pending_photo_check - deferred`. Ví dụ 4.087 bài V2 thiếu thông tin ảnh và 38.312 bài cũ đang chờ tạo thành 42.399 URL nếu chưa hoãn bài nào.
-
-Sau lượt thử, có thể chạy tiếp bằng lệnh sau. Bỏ `--show` để dùng cấu hình `browser.headless`.
+Sau lượt thử, chọn **một** trong ba lệnh sau. Mỗi lệnh dùng `--auto` để chạy nhiều lượt, `--wait-on-limit` để chờ khi Facebook giới hạn truy cập và `--show-posts` để xem trước bài vừa lưu. Thêm `--show` để mở cửa sổ Chromium, nếu bỏ qua thì chương trình dùng `browser.headless`.
 
 ```powershell
-& $py -X utf8 -u -m yc2_v2 workers --auto
+# Tìm bài chưa từng có trong cả hai kho
+& $py -X utf8 -u -m yc2_v2 workers --mode new --auto --wait-on-limit --show-posts
+
+# Vừa tìm bài vừa kiểm tra ảnh bài cũ
+& $py -X utf8 -u -m yc2_v2 workers --mode mixed --auto --wait-on-limit --show-posts
+
+# Chỉ kiểm tra ảnh qua URL bài đã biết
+& $py -X utf8 -u -m yc2_v2 workers --mode review --auto --wait-on-limit --show-posts
 ```
 
-- Mỗi lượt mặc định đọc tối đa năm trang feed và kiểm tra tối đa năm URL, có một từ khóa dự phòng. Mỗi tham số `--feed-pages`, `--searches`, `--urls` được giới hạn riêng bởi `crawl.max_pages_per_run`. Hai tab dùng chung khoảng cách `page_pause_seconds` giữa các lần bắt đầu điều hướng hoặc cuộn. Mỗi lượt có giới hạn `max_minutes_per_run`.
-- Các lệnh cũ có `--searches` hoặc `--keyword` mà không có `--feed-pages` vẫn chạy theo chế độ từ khóa. Để dùng từ khóa riêng làm dự phòng, chạy `workers --feed-pages 3 --keyword 楷書`. Dùng `workers --feed-pages 3 --searches 0 --urls 0` để chỉ cào feed và `workers --searches 0 --urls 5` để chỉ xác minh URL.
-- Có 26 từ khóa thư pháp mặc định. Dùng `--keyword 楷書 --keyword 行書` để thay danh sách. Mỗi từ khóa được cuộn tối đa năm lần và tối đa `max_idle_scrolls`. Lấy mẫu chưa chứng minh đã hết bài. Nếu nhận được bài hợp lệ thì hoãn từ khóa 24 giờ, nếu chưa nhận được thì hoãn một giờ. Khi hết từ khóa đến hạn, tab kiểm tra URL có thể tiếp tục riêng.
-- `--auto` dừng khi đạt `group.target_posts`, hết việc đến hạn, ba lượt liên tiếp không thêm bài hoặc thông tin ảnh, hết thời gian một lượt hay gặp lỗi truy cập. Lỗi đăng nhập hoặc giới hạn Facebook dừng cả hai tab. Tôn trọng `cooldown_until` chung với feed trước khi chạy lại.
-- Dùng `status` và `validate` ở terminal khác để theo dõi. `complete_posts` vẫn gồm bài V2 chưa có thông tin ảnh. Số đã có thông tin ảnh bằng `complete_posts - review_queue.v2_unverified`. Tệp kiểm kê được cập nhật khi chạy lại `merge --both` sau khi dừng.
-- Sau Ctrl+C, chạy lại `workers --auto` để dùng tiếp checkpoint theo thời gian, kho bài và lịch thử đã lưu. Từ khóa đang dở có thể được đọc lại, ID đã lưu sẽ được loại trùng. `workers` giữ nguyên `last_session` của lệnh `run`. Không chạy hai lệnh ghi cùng lúc.
+| Chế độ | Giới hạn mặc định mỗi lượt | Khi nào lượt đó được tính là có tiến triển? |
+|---|---|---|
+| `new` | 5 trang bảng tin, không mở URL bài cũ. Thêm `--searches 1` hoặc `--keyword 楷書` để bật tìm kiếm dự phòng. | Có ít nhất một ID chưa từng có trong kho V2 lẫn kho cũ (`new_posts`). |
+| `mixed` (mặc định) | 5 trang bảng tin, 5 URL và 1 từ khóa dự phòng. | Khi bật tìm bài, bảng `posts` tăng nhờ ID mới hoặc bài cũ vừa đạt chuẩn (`new_posts + recovered`). |
+| `review` | 5 URL, không đọc bảng tin hay tìm từ khóa. | Có bài được bổ sung thông tin ảnh (`photo_backfilled`) hoặc được khôi phục (`recovered`). Quy tắc này cũng áp dụng khi chỉ bật URL ở `mixed`. |
+
+Không có `--auto` thì lệnh kết thúc sau một lượt. Với `--auto`, mặc định dừng sau **3 lượt liên tiếp** không có tiến triển theo bảng trên. Dùng `--idle-batches 5` để tăng ngưỡng lên 5 lượt. Ví dụ, nếu chỉ bổ sung thông tin ảnh cho các bài đã có trong `posts`, lượt đó giúp `review` tiếp tục nhưng vẫn tính là không có tiến triển với `new` hoặc `mixed` đang tìm bài.
+
+Chương trình cũng dừng khi đạt `group.target_posts`, hết việc đến hạn, hết thời gian một lượt hoặc gặp lỗi truy cập. Lỗi đăng nhập hoặc giới hạn của Facebook ảnh hưởng đến cả hai tab. Xem [cách xử lý khi bị giới hạn](#bài-đầu-trang-và-giới-hạn-của-facebook) trước khi chạy lại. Không chạy hai lệnh ghi cùng lúc.
+
+### Bảng tin, từ khóa và hàng chờ URL
+
+- Bảng tin dùng `?sorting_setting=CHRONOLOGICAL` để đọc từ mới đến cũ. Ngay cả ở `new`, nếu gặp lại bài cũ trong bảng tin, chương trình vẫn có thể xác minh ảnh hoặc khôi phục bài đó. Tìm kiếm theo từ khóa chỉ thêm ID chưa từng có trong cả hai kho.
+- Khi bật dự phòng, chương trình tìm từ khóa nếu đã hết bảng tin hoặc đã đọc được trang hợp lệ nhưng cả lượt không gặp ID mới. Trong phiên tự động, chương trình giữ nguyên tab bảng tin và dùng tab thứ hai để tìm kiếm sau khi kiểm tra xong các URL của lượt đó.
+- Sau **3 từ khóa liên tiếp** không cho ID mới, tìm kiếm tạm ngừng 3.600 giây (log `search paused`). Khi dùng từ khóa dự phòng cho bảng tin, thời hạn này được lưu trong SQLite nên vẫn có hiệu lực khi chạy lại lệnh. Bảng tin và hàng chờ URL vẫn có thể tiếp tục.
+- Có 26 từ khóa thư pháp mặc định. Dùng `--keyword 楷書 --keyword 行書` để thay danh sách. Mỗi từ khóa được cuộn tối đa năm lần và tối đa `max_idle_scrolls`. Lấy mẫu chưa chứng minh đã hết bài. Ngoài thời hạn chung cho tìm kiếm dự phòng, từng từ khóa có lịch riêng. Nếu nhận được bài hợp lệ thì hoãn từ khóa đó 24 giờ, nếu chưa nhận được thì hoãn một giờ. Khi hết từ khóa đến hạn, tab kiểm tra URL có thể tiếp tục riêng.
+- Tab URL luân phiên mở bài V2 thiếu thông tin ảnh và bài cũ qua lọc caption. Chương trình đối chiếu nhóm, ID, caption, đính kèm và cả tác giả, ngày đăng khi Facebook trả về. `photo_backfilled` bổ sung thông tin ảnh cho bài V2 đã tính. `recovered` đưa bài cũ vào `posts` và tăng `complete_posts`.
+- Thông tin ảnh gồm chiều rộng và định dạng. Công cụ không đánh giá nội dung chữ trong ảnh. Kết quả `inconclusive` nghĩa là chưa đủ bằng chứng. Bài vẫn nằm trong kho và được hoãn 24 giờ. Lần sau ưu tiên URL chưa kiểm tra. Trường `review_queue.ready` trong `status` bằng `v2_unverified + pending_photo_check - deferred`. Ví dụ 4.087 bài V2 thiếu thông tin ảnh và 38.312 bài cũ đang chờ tạo thành 42.399 URL nếu chưa hoãn bài nào.
+
+### Giới hạn mỗi lượt và cách chạy tiếp
+
+- Mỗi tham số `--feed-pages`, `--searches`, `--urls` được giới hạn riêng bởi `crawl.max_pages_per_run`. Không bật `--urls` với `new`. Với `review`, chỉ chỉnh số URL bằng `--urls`. Hai tab dùng chung khoảng cách `page_pause_seconds` giữa các lần bắt đầu điều hướng hoặc cuộn. Mỗi lượt có giới hạn `max_minutes_per_run`.
+- Ở chế độ mặc định `mixed`, lệnh cũ có `--searches` hoặc `--keyword` mà không có `--feed-pages` vẫn bỏ qua bảng tin. Dùng `workers --feed-pages 3 --keyword 楷書` để đặt từ khóa dự phòng, `workers --feed-pages 3 --searches 0 --urls 0` để chỉ đọc bảng tin hoặc `workers --searches 0 --urls 5` để chỉ kiểm tra URL.
+- Trong cùng phiên `workers --auto`, các lượt đọc bảng tin liên tiếp dùng lại tab đang mở và vị trí phân trang (checkpoint). Trình duyệt dùng tối đa hai tab. Nếu dừng bằng Ctrl+C, chạy lại cùng lệnh để dùng tiếp checkpoint theo thời gian, kho bài và lịch thử đã lưu. Từ khóa đang dở có thể được đọc lại, ID đã lưu sẽ được loại trùng. `workers` giữ nguyên `last_session` của lệnh `run`.
+- Dùng `status` và `validate --verified-only` ở terminal khác để theo dõi. Trong `status`, `complete_posts` vẫn gồm bài V2 chưa có thông tin ảnh. Số đã có thông tin ảnh bằng `complete_posts - review_queue.v2_unverified`. Xem [cách xuất JSONL hằng ngày](#kiểm-định-và-xuất-jsonl). Tệp kiểm kê được cập nhật khi chạy lại `merge --both` sau khi dừng.
 
 ### Đọc log trên PowerShell
 
@@ -69,9 +88,14 @@ Nếu hai phiên đều thấy một bài nhúng nhưng chỉ phiên đầu ghi 
 | Log | Cách đọc |
 |---|---|
 | `initial HTML` | `candidates` là số ID đạt bộ lọc trong HTML. `inserted` đếm bài vừa thêm, `duplicates` đếm bài đã có trong bảng `posts`. |
-| `page committed` | Phản hồi phân trang đã được xử lý. Xem `status` để biết đã đi hết bao nhiêu trang trọn vẹn. |
+| `chronological feed started` | `continued=true` cho biết lượt mới dùng lại tab bảng tin. `start_tag` là mã vị trí bắt đầu lượt. |
+| `page committed` | `page` đếm trang trong phiên đọc bảng tin, `batch_page` đếm trang trong lượt. Xem `status` để biết tổng số trang trọn vẹn đã lưu. |
+| `chronological batch` | So sánh `checkpoint_tag` cuối lượt với `start_tag` đầu lượt kế tiếp. `feed_advanced` cho biết vị trí phân trang đã thay đổi hay đã đến cuối bảng tin. |
+| `batch saved` | Tổng kết lượt vừa hoàn tất cho các tab đang chạy. Xem bảng chỉ số dưới đây. |
 | `Facebook rate limit` | `added_to_posts` là số bài đã thêm trong phiên từ cả hai tab. `feed_advanced` cho biết checkpoint thời gian có thay đổi hay không. Có thể đã thêm bài mà vẫn chưa đi tiếp được. |
 | `waiting for Facebook cooldown` | `seconds` và `retry_at` cho biết thời gian chờ và giờ thử lại theo múi giờ máy chạy. |
+
+Trong các dòng `page committed` liên tiếp, so sánh `checkpoint_tag` của trang trước với `request_tag` của trang tiếp theo, kể cả khi qua lượt mới. Hai mã trùng nhau cho biết chương trình đã đọc tiếp từ vị trí vừa lưu. Mã là dấu băm rút gọn của cursor, `start` chỉ đầu bảng tin và `end` chỉ điểm kết thúc. Nếu vị trí không khớp hoặc bị lặp, chương trình dừng để giữ checkpoint.
 
 Mặc định `workers --auto` dừng khi bị giới hạn. Để tự chờ rồi thử tiếp, dùng lệnh sau.
 
@@ -79,11 +103,27 @@ Mặc định `workers --auto` dừng khi bị giới hạn. Để tự chờ r�
 & $py -X utf8 -u -m yc2_v2 workers --auto --wait-on-limit
 ```
 
-- Chỉ `workers` có tùy chọn này. Mỗi lần bị giới hạn, chương trình đóng cả hai tab và Chromium, nhả khóa ghi rồi chờ. Khi chạy lại, chương trình kiểm tra thời hạn đã lưu trước khi mở trình duyệt. Không chuyển sang từ khóa khác trong lúc bị giới hạn.
+- Chỉ `workers` có tùy chọn này. Mỗi lần bị giới hạn, chương trình đóng các tab đang mở và Chromium, nhả khóa ghi rồi chờ. Khi chạy lại, chương trình kiểm tra thời hạn đã lưu trước khi mở trình duyệt. Không chuyển sang từ khóa khác trong lúc bị giới hạn.
 - Với mã GraphQL `1675004`, bốn lần chờ tối thiểu lần lượt là 5, 10, 20 và 40 phút. Nếu có thời gian chờ dài hơn từ Facebook hoặc SQLite, chương trình giữ mốc muộn hơn. HTTP 429/503 thiếu `Retry-After` dùng một giờ. Đến phiên bị giới hạn thứ năm trong cùng lệnh, chương trình lưu thời hạn và dừng. Nhiều phản hồi lỗi trong cùng phiên chỉ tính một lần.
 - Đăng nhập lại, xác minh tài khoản, lỗi trình duyệt hoặc dữ liệu hỏng cần xử lý riêng. Ctrl+C khi đang chờ vẫn giữ thời hạn và dữ liệu. Để tiếp tục, chạy lại cùng lệnh.
 
 ### Theo dõi tiến độ và so sánh
+
+Tìm dòng `batch saved` trong `.runs/logs/crawler.jsonl` để đọc các chỉ số cuối lượt của `workers`.
+
+| Trường | Cách đọc |
+|---|---|
+| `mode`, `idle_batches`, `idle_limit` | Chế độ đang chạy, số lượt liên tiếp chưa có tiến triển và ngưỡng dừng khi bật `--auto`. |
+| `batch_seconds`, `session_seconds` | Thời gian thực của lượt vừa xong và tổng thời gian các lượt đã hoàn tất trong phiên. Hai tab chạy đồng thời nên mỗi giây chỉ tính một lần. Thời gian chờ Facebook gỡ giới hạn nằm ngoài phiên. |
+| `batch_inserted`, `session_inserted` | Số bài thêm vào `posts` trong lượt và trong phiên, gồm ID mới lẫn bài khôi phục. Bổ sung thông tin ảnh cho bài đã có không tăng hai số này. |
+| `new_posts_per_hour`, `inserted_per_hour` | Số ID mới mỗi giờ và mức tăng của bảng `posts` mỗi giờ, cùng tính từ đầu phiên. |
+| `eta_seconds` | Số giây dự kiến để đạt `group.target_posts` nếu tốc độ tăng của `posts` giữ nguyên. Giá trị là `null` khi chưa ước tính được và bằng 0 khi đã đạt mục tiêu. |
+| `feed_duplicate_percent`, `feed_rejected_percent`, `feed_inserted_percent` | Tỷ lệ bài trùng, bị loại và được thêm trên tổng số lượt xét bài từ bảng tin (`feed_total`), gồm cả các lần gặp lại cùng ID. Không có mẫu thì giá trị là `null`. Xem `feed_rejection_counts` để biết từng lý do loại. |
+| `feed_wait_ms`, `feed_parse_ms`, `feed_commit_ms` | Số mili giây chờ trình duyệt và phản hồi, phân tích dữ liệu và ghi SQLite của bảng tin. Các số này chỉ đo từng công đoạn nên không cộng lại để tính thời gian cả lượt. |
+| `graphql_mean_ms`, `graphql_samples` | Thời gian trung bình từ khi gửi yêu cầu phân trang đến khi nhận xong phản hồi và số mẫu có thông tin thời gian. Các trang tải trước được đo ở lượt nhận phản hồi, có thể trước lượt ghi bài. Khi Chromium không cung cấp đủ thông tin, giá trị trung bình là `null`. |
+| `process_rss_mib` | Dung lượng RAM đang dùng của riêng tiến trình Python, tính bằng MiB. Chỉ số này không gồm Chromium và có thể là `null` nếu hệ điều hành không cung cấp số liệu. |
+
+Hai lệnh sau cho biết tình trạng kho và giúp so sánh các nguồn qua nhiều phiên.
 
 ```powershell
 & $py -X utf8 -m yc2_v2 status
@@ -155,7 +195,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Gộp chưa hoàn tất. Kiểm tra thông bá
 | `all_posts_322453387859386.jsonl` | Nhóm A của Phùng Quốc Tuấn |
 | `all_posts_1419233735117325.jsonl` | Nhóm B, tách khỏi chỉ tiêu nhóm A |
 
-Mỗi tệp là **kho tổng hợp để kiểm kê**, gồm cả bài chờ xác minh và bài bị loại. Mỗi dòng có đúng `post_id`, `url`, `caption`, `date`, `author`. Chỉ dùng chỉ số `complete_posts` của nhóm A để theo dõi mục tiêu. Kiểm tra thêm `photos_unverified` bằng lệnh `validate` trước khi nộp. Không gửi cả kho tổng hợp như một bộ dữ liệu sạch.
+Mỗi tệp là **kho tổng hợp để kiểm kê**, gồm cả bài chờ xác minh và bài bị loại. Mỗi dòng có đúng `post_id`, `url`, `caption`, `date`, `author`. Chỉ dùng chỉ số `complete_posts` của nhóm A để theo dõi mục tiêu. Khi cần nộp bài đã có thông tin ảnh, dùng [`export --verified-only`](#kiểm-định-và-xuất-jsonl). Không gửi cả kho tổng hợp như một bộ dữ liệu sạch.
 
 - Bỏ `--both` để chỉ gộp nhóm trong `config.toml`. Thêm `--list` để xem nguồn mà không ghi dữ liệu. Mặc định quét thư mục cha `projectCK` đệ quy. Để bổ sung đường dẫn ở máy khác đã sao chép về, dùng `merge --both --root .. --root D:\BanSao\projectCK`. Khi truyền `--input` hoặc `--root`, chỉ các nguồn được chỉ định và kho SQLite đích được sử dụng.
 - Nguồn gồm JSONL, Duo `.runs/new_crawl/<group_id>/history.db` và `.runs/crawler.sqlite3` từ bản V2 khác. Nhật ký V1 chỉ có ID nên dùng JSONL của V1 để lấy nội dung. Bỏ qua thư mục `.runs` của V2 đang chạy khi quét. Lệnh đọc trực tiếp dữ liệu hiện có trong SQLite đích, gồm cả bài chưa xuất JSONL.
@@ -188,7 +228,7 @@ Kho lịch sử là kho tích lũy. Chương trình bỏ qua nội dung đã nh�
 
 | Trường | Ý nghĩa |
 |---|---|
-| `complete_posts` | Tổng số bài trong bảng `posts`. Chỉ số này được dùng cho mục tiêu 200.000 bài. |
+| `complete_posts` | Trong `status` và kết quả nhập kho, đây là tổng số bài trong bảng `posts`. Chỉ số này được dùng cho mục tiêu 200.000 bài. |
 | `legacy.indexed` | Số ID duy nhất của nhóm trong kho JSONL đã nhập. |
 | `legacy.in_clean` | Số ID giao nhau giữa kho JSONL và `posts`, gồm cả bài đã có trước lần nhập. |
 | `legacy.pending_photo_check` | Qua lọc caption, đang chờ kiểm tra ảnh. Danh sách nằm trong view SQLite `legacy_pending`. |
@@ -221,17 +261,44 @@ if (-not (Test-Path .\config.toml)) { Copy-Item config.example.toml config.toml 
 
 ## Kiểm định và xuất JSONL
 
+### Xuất bài có thông tin ảnh hằng ngày
+
+Từ `projectCK\yc2_v2`, chạy các lệnh sau để xem tổng số bài, kiểm tra phần đã có thông tin ảnh rồi xuất phần đó. Mỗi lần xuất lấy toàn bộ bài đủ điều kiện tính đến thời điểm đọc SQLite, kể cả bài đã xuất hôm trước.
+
 ```powershell
+$py = '.\.venv\Scripts\python.exe'
 & $py -X utf8 -m yc2_v2 status
-& $py -X utf8 -m yc2_v2 validate
-& $py -X utf8 -m yc2_v2 export
+& $py -X utf8 -m yc2_v2 validate --verified-only
+if ($LASTEXITCODE -ne 0) { throw 'Kiểm định gặp lỗi.' }
+$folder = & $py -X utf8 -m yc2_v2 export --verified-only
+if ($LASTEXITCODE -ne 0) { throw 'Chưa xuất được bài có thông tin ảnh.' }
+Get-Content -LiteralPath (Join-Path $folder 'report.json') -Encoding UTF8 -Raw
+Join-Path $folder 'clean.jsonl'
 ```
+
+Lệnh `export` trả về đường dẫn đến thư mục vừa tạo. Với cấu hình mẫu, thư mục này chứa hai tệp.
+
+- `.runs/exports/<thời_gian>/clean.jsonl` gồm đúng năm trường mỗi dòng theo thứ tự `post_id`, `url`, `caption`, `date`, `author`.
+- `.runs/exports/<thời_gian>/report.json` ghi các chỉ số dưới đây và thời điểm xuất `created_at`. Khi crawler vẫn chạy giữa hai lệnh, số liệu `validate` có thể khác bản xuất. Dùng báo cáo đi kèm tệp để đối chiếu số dòng thực tế.
+
+| Trường trong `validate` và `report.json` | Ý nghĩa |
+|---|---|
+| `group_id`, `verified_only` | Nhóm đã chọn và trạng thái bật lọc theo thông tin ảnh. |
+| `source_complete_posts` | Số bài trong bảng `posts` trước khi lọc. Các bài chỉ có trong kho cũ, kể cả `pending_photo_check`, luôn nằm ngoài số này. |
+| `excluded_unverified` | Số bài V2 thiếu thông tin ảnh đã bị bỏ qua trong lần lọc này. Các bài đó vẫn còn trong SQLite. |
+| `complete_posts` | Số bài được chọn, bằng `source_complete_posts - excluded_unverified`. Trong báo cáo xuất, đây là số dòng thực tế của `clean.jsonl`. |
+| `photos_unverified`, `all_photos_verified` | Số bài được chọn còn thiếu thông tin ảnh và cờ cho biết mọi bài được chọn đều có thông tin ảnh hợp lệ. Bản xuất `--verified-only` thành công luôn có `0` và `true`. |
+| `empty`, `valid` | Khi không chọn được bài nào, `empty` là `true`, còn `valid` và `all_photos_verified` đều là `false`. Lệnh `export --verified-only` báo lỗi và không tạo bản xuất rỗng. |
+
+Để kiểm tra hoặc xuất tất cả bài trong `posts`, dùng `validate` hoặc `export` không kèm `--verified-only`. Chế độ này giữ cả bài V2 thiếu thông tin ảnh. Vì vậy, `valid` có thể là `true` dù `photos_unverified` lớn hơn 0.
+
+### Phạm vi kiểm định
 
 - Cấu hình mẫu dùng nhóm `322453387859386`. Cơ sở dữ liệu `.runs/crawler.sqlite3` chỉ dành cho một nhóm. Chuyển nhóm cần một thư mục dữ liệu riêng.
 - Bài phải có ID nhất quán với nhóm và URL, tác giả, ngày đăng `YYYY/MM/DD` theo UTC+7 và caption có ít nhất bốn chữ Hán–Nôm. Giữ năm mẫu loại trừ của giảng viên trong `reference/code.zip` và đếm thêm chữ Nôm ở các vùng Unicode mở rộng.
-- Chỉ nhận ảnh JPG, JPEG hoặc PNG từ CDN Facebook thuộc đính kèm của bài, rộng trên 400 pixel. Bỏ qua ảnh đại diện, bình luận, ảnh xem trước của video và bài chia sẻ lồng bên trong. Chương trình kiểm tra thông tin ảnh do Facebook cung cấp và lưu chiều rộng cùng định dạng. Không tải ảnh về để xác minh nội dung.
-- Bài và cursor được ghi trong cùng giao dịch. Khi xuất, chương trình kiểm tra và ghi từng bài từ cùng một lần đọc SQLite. Tệp nằm ở `.runs/exports/<thời_gian>/clean.jsonl` và `report.json`. Mỗi dòng JSONL gồm đúng `post_id`, `url`, `caption`, `date`, `author`.
-- Lần mở đầu tiên tự thêm bảng thông tin ảnh vào SQLite cũ. Bài cũ chưa có thông tin ảnh vẫn được giữ và xuất. `photos_unverified` đếm các bài này. Khi gặp lại bài đạt chuẩn, hệ thống cập nhật thông tin ảnh. `valid` xác nhận các trường và thông tin hiện có hợp lệ. Chỉ khi `all_photos_verified` là `true` thì mọi bài mới có đủ thông tin ảnh. Bản nâng cấp không tự khôi phục bài đã bỏ sót ở các lượt cào trước.
+- Chỉ nhận ảnh JPG, JPEG hoặc PNG từ CDN Facebook thuộc đính kèm của bài, rộng trên 400 pixel. Bỏ qua ảnh đại diện, bình luận, ảnh xem trước của video và bài chia sẻ lồng bên trong. **Xác minh ảnh chỉ dựa trên chiều rộng và định dạng do Facebook cung cấp**. Chương trình không tải ảnh để kiểm tra chữ hay nội dung. Bản xuất chỉ dùng thông tin đã lưu trong SQLite.
+- Bài và cursor được ghi trong cùng giao dịch. Khi xuất, chương trình kiểm tra mọi bài trong `posts` và ghi các bài được chọn từ cùng một lần đọc SQLite. Nếu dữ liệu sai, kể cả ở bài sắp bị lọc ra, lệnh báo lỗi và giữ nguyên các bản xuất trước.
+- Lần mở đầu tiên tự thêm bảng thông tin ảnh vào SQLite cũ. Khi gặp lại bài đạt chuẩn, hệ thống cập nhật thông tin ảnh. Bản nâng cấp không tự khôi phục bài đã bỏ sót ở các lượt cào trước.
 
 ## Kiểm thử ngoại tuyến
 

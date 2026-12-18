@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import time
+from collections import Counter, deque
 from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -79,6 +81,14 @@ def response_payloads(text: str) -> tuple[list[dict[str, Any]], bool]:
     return payloads, damaged or not payloads
 
 
+MAX_FEED_QUEUE = 32
+
+
+def cursor_tag(cursor: str) -> str:
+    """Correlate checkpoints without exposing a replayable Facebook cursor."""
+    return hashlib.sha256(cursor.encode("utf-8")).hexdigest()[:12] if cursor else "start"
+
+
 class FeedCollector:
     def __init__(self, config: AppConfig, store: Store, plan: CrawlPlan, policy: AccessPolicy, logger):
         self.config = config
@@ -93,14 +103,24 @@ class FeedCollector:
         self.sorted_url = False
         self.first_request = True
         self.expected = self.cursor or None
-        self.consumed: set[str] = set()
-        self.responses: asyncio.Queue[Response] = asyncio.Queue()
-        self.received = 0
+        self.consumed: set[bytes] = set()
+        self.responses: deque[Response] = deque()
+        self.prefetched: deque[tuple[str, ParsedPage]] = deque()
+        self.arrived = asyncio.Event()
+        self.overflow = False
+        self.bound_page: Page | None = None
+        self.received = self.session_pages = self.steps = 0
         self.html_candidates = 0
+        self.stats: Counter[str] = Counter()
+        self.reject_reasons: Counter[str] = Counter()
 
     def observe(self, response: Response) -> None:
         if feed_body(response.request, response.url):
-            self.responses.put_nowait(response)
+            if len(self.responses) + len(self.prefetched) >= MAX_FEED_QUEUE:
+                self.overflow = True
+            else:
+                self.responses.append(response)
+            self.arrived.set()
 
     async def route(self, route: Route) -> None:
         request = route.request
@@ -155,8 +175,14 @@ class FeedCollector:
         remaining = self.plan.goal - self.total
         if remaining <= 0:
             return CommitResult(0, 0, 0)
+        start = time.perf_counter()
         result = self.store.commit_page(batch, source=self.plan.stream, max_new=remaining,
                                         request_cursor=request_cursor)
+        self.stats["feed_commit_ms"] += (time.perf_counter() - start) * 1000
+        # Rejection rows are deduplicated in SQLite, but rates measure each encounter.
+        self.stats.update(feed_duplicates=result.duplicates, feed_rejected=len(batch.rejections),
+                          feed_inserted=result.inserted, feed_total=len(batch.posts) + len(batch.rejections))
+        self.reject_reasons.update(item.reason for item in batch.rejections)
         self.sample.new_posts += result.new_posts
         self.sample.known_ids += result.duplicates + result.recovered
         self.sample.recovered += result.recovered
@@ -177,7 +203,9 @@ class FeedCollector:
                 pass
         await self.guard(page)
         try:
+            start = time.perf_counter()
             batch = parse_landing(scripts, self.config.group_id)
+            self.stats["feed_parse_ms"] += (time.perf_counter() - start) * 1000
         except RateLimited:
             self.policy.graphql_limit()
         self.policy.check_budget()
@@ -191,20 +219,85 @@ class FeedCollector:
             "total": self.total,
         }})
 
-    async def drain(self) -> int:
+    def _stage(self, requested: str, page: ParsedPage) -> None:
+        # Validate the entire chain even when this page belongs to a later batch.
+        queued = {key for key, _ in self.prefetched}
+        if requested in queued:
+            return
+        expected = self.expected
+        if self.prefetched:
+            previous = self.prefetched[-1][1]
+            if previous.ended:
+                return
+            expected = previous.next_cursor
+        if expected is not None and requested != expected:
+            self.logger.warning("cursor mismatch", extra={"fields": {
+                "expected_tag": cursor_tag(expected), "request_tag": cursor_tag(requested),
+            }})
+            raise CrawlStopped("Unexpected feed page. Checkpoint retained.")
+        if not page.ended and (not page.next_cursor or page.next_cursor == requested
+                               or page.next_cursor in queued
+                               or hashlib.sha256(page.next_cursor.encode()).digest() in self.consumed):
+            raise CrawlStopped("Repeated feed cursor. Checkpoint retained.")
+        self.prefetched.append((requested, page))
+
+    def _save_ready(self) -> int:
+        """Commit only the next linked pages within this batch's budget."""
         committed = 0
-        while not self.responses.empty():
-            response = self.responses.get_nowait()
+        while self.prefetched and self.policy.pages < self.policy.max_pages:
+            if self.ended or self.total >= self.plan.goal:
+                self.prefetched.clear()
+                break
+            self.policy.check_budget()
+            requested, page = self.prefetched.popleft()
+            result = self.save(page, requested)
+            committed += result.inserted
+            self.cursor, self.ended = self.store.cursor(self.plan.stream)
+            self.expected = self.cursor
+            self.consumed.add(hashlib.sha256(requested.encode()).digest())
+            self.received += 1
+            self.session_pages += 1
+            self.policy.committed_page()
+            self.logger.info("page committed", extra={"fields": {
+                "stream": self.plan.stream, "page": self.session_pages, "batch_page": self.received,
+                "request_tag": cursor_tag(requested),
+                "checkpoint_tag": "end" if self.ended else cursor_tag(self.cursor),
+                "feed_advanced": self.ended or self.cursor != requested,
+                "inserted": result.inserted, "duplicates": result.duplicates,
+                "new_posts": result.new_posts, "recovered": result.recovered,
+                "photo_backfilled": result.photo_backfilled, "legacy_matches": result.legacy_matches,
+                "rejected": result.rejected, "rejection_counts": dict(Counter(r.reason for r in page.rejections)),
+                "total": self.total,
+            }})
+        return committed
+
+    async def drain(self, *, stage_only: bool = False) -> int:
+        # Do not discard a page fetched ahead of the budget. Inspect even surplus
+        # responses for access limits before the scheduler starts another batch.
+        if self.overflow:
+            raise CrawlStopped("Feed queue full. Checkpoint retained.")
+        committed = 0 if stage_only else self._save_ready()
+        while self.responses:
+            response = self.responses.popleft()
             self.policy.inspect_response(response.status, response.headers)
             if response.status != 200:
                 raise CrawlStopped(f"Feed HTTP {response.status}. Checkpoint retained.")
             try:
-                # A prefetched page can report a service limit even when the
-                # previous page just used the last slot of the session.
+                start = time.perf_counter()
                 text = await asyncio.wait_for(response.text(), 15)
+                self.stats["feed_wait_ms"] += (time.perf_counter() - start) * 1000
+                # Playwright reports offsets from request start, including for prefetched bodies.
+                timing = getattr(response.request, "timing", {})
+                sent, finished = timing.get("requestStart", -1), timing.get("responseEnd", -1)
+                if 0 <= sent <= finished:
+                    self.stats["graphql_samples"] += 1
+                    self.stats["graphql_total_ms"] += finished - sent
+                start = time.perf_counter()
                 payloads, damaged = response_payloads(text.removeprefix("for (;;);"))
                 for payload in payloads:
                     self.policy.inspect_payload(payload)
+                if self.overflow:
+                    raise CrawlStopped("Feed queue full. Checkpoint retained.")
                 if self.ended or self.total >= self.plan.goal:
                     continue
                 body = (response.request.post_data_buffer or b"").decode("utf-8", errors="replace")
@@ -216,46 +309,31 @@ class FeedCollector:
                     continue
                 if self.chronological and not _chronological(variables, self.sorted_url):
                     raise CrawlStopped("Chronological feed order unavailable. Checkpoint retained.")
-                requested_cursor = variables.get("cursor") or ""
-                if not isinstance(requested_cursor, str):
+                requested = variables.get("cursor") or ""
+                if not isinstance(requested, str):
                     raise ValueError("Invalid cursor")
-                if requested_cursor in self.consumed:
+                if hashlib.sha256(requested.encode()).digest() in self.consumed:
                     continue
-                if self.expected is not None and requested_cursor != self.expected:
-                    raise CrawlStopped("Unexpected feed page. Checkpoint retained.")
                 page = parse_feed_payloads(payloads, self.config.group_id, scoped=True)
+                self.stats["feed_parse_ms"] += (time.perf_counter() - start) * 1000
                 self.logger.debug("GraphQL diagnostics", extra={"fields": {
-                    "http_status": response.status,
-                    "response_length": len(text),
-                    "payload_count": len(payloads),
-                    "decode_damaged": damaged,
+                    "http_status": response.status, "response_length": len(text),
+                    "payload_count": len(payloads), "decode_damaged": damaged,
                     "page_complete": page.complete,
                     "has_graphql_errors": any(bool(x.get("errors")) for x in payloads),
                 }})
                 if damaged or not page.complete:
                     self.store.event("warning", "damaged_page", "Page boundary was not committed")
                     raise CrawlStopped("Incomplete feed response. Checkpoint retained.")
-                if not page.ended and (page.next_cursor == requested_cursor or page.next_cursor in self.consumed):
-                    raise CrawlStopped("Repeated feed cursor. Checkpoint retained.")
-                self.policy.check_budget()
-                result = self.save(page, requested_cursor)
-                committed += result.inserted
-                self.cursor, self.ended = self.store.cursor(self.plan.stream)
-                self.expected = self.cursor
-                self.consumed.add(requested_cursor)
-                self.received += 1
-                self.logger.info("page committed", extra={"fields": {
-                    "stream": self.plan.stream, "page": self.received,
-                    "inserted": result.inserted, "duplicates": result.duplicates,
-                    "new_posts": result.new_posts, "recovered": result.recovered,
-                    "photo_backfilled": result.photo_backfilled,
-                    "legacy_matches": result.legacy_matches,
-                    "rejected": result.rejected, "total": self.total,
-                }})
-                self.policy.committed_page()
+                self._stage(requested, page)
+                if not stage_only:
+                    committed += self._save_ready()
             except (ValueError, BrowserError, TimeoutError) as exc:
                 self.store.event("warning", "response_error", "Cannot read feed page", error=type(exc).__name__)
                 raise CrawlStopped("Cannot read feed page. Checkpoint retained.") from None
+        self.arrived.clear()
+        if self.prefetched and not stage_only:
+            self.policy.check_budget()
         return committed
 
     async def run(self, context: BrowserContext) -> str:
@@ -269,62 +347,102 @@ class FeedCollector:
         finally:
             await page.close()
 
-    async def collect(self, page: Page, *, pace: Callable[[], Awaitable[None]] | None = None) -> str:
-        """Run on an owned tab or borrow the discovery tab from the worker pair."""
+    async def detach(self) -> None:
+        if self.bound_page is not None:
+            page, self.bound_page = self.bound_page, None
+            page.remove_listener("response", self.observe)
+            await page.unroute("**/*", self.route)
+
+    async def _open(self, page: Page, pace) -> None:
         page.set_default_timeout(self.config.browser.navigation_timeout_seconds * 1000)
-        handler = self.route
-        await page.route("**/*", handler)
+        await page.route("**/*", self.route)
         page.on("response", self.observe)
+        self.bound_page = page
+        if pace:
+            await pace()
+        start = time.perf_counter()
+        navigation = await page.goto(self.config.feed_url(self.plan.stream), wait_until="domcontentloaded")
+        if navigation:
+            self.policy.inspect_response(navigation.status, navigation.headers)
+        if not navigation or navigation.status != 200:
+            raise CrawlStopped("Group navigation failed. Checkpoint retained.")
+        await self.guard(page)
+        await page.wait_for_timeout(2000)
+        self.stats["feed_wait_ms"] += (time.perf_counter() - start) * 1000
+        await self.guard(page)
+        await self.read_landing(page, navigation)
+
+    async def collect(self, page: Page, *, pace: Callable[[], Awaitable[None]] | None = None,
+                      keep_open: bool = False) -> str:
+        """Read one batch. Automatic workers retain the page, listener and prefetched responses."""
         started = time.monotonic()
+        if self.bound_page is not None:
+            if self.bound_page is not page or self.store.cursor(self.plan.stream) != (self.cursor, self.ended):
+                raise CrawlStopped("Feed checkpoint changed outside the active tab.")
+            self.policy.started = started
+            self.policy.pages = self.received = self.html_candidates = 0
+            self.sample = Discovery()
+            self.stats.clear()
+            self.reject_reasons.clear()
+            self.total = self.store.count
         try:
-            if pace:
-                await pace()
-            navigation = await page.goto(self.config.feed_url(self.plan.stream), wait_until="domcontentloaded")
-            if navigation:
-                self.policy.inspect_response(navigation.status, navigation.headers)
-            if not navigation or navigation.status != 200:
-                raise CrawlStopped("Group navigation failed. Checkpoint retained.")
-            await self.guard(page)
-            await page.wait_for_timeout(2000)
-            await self.guard(page)
-            await self.read_landing(page, navigation)
+            if self.bound_page is None:
+                await self._open(page, pace)
+            else:
+                await self.guard(page)
             await self.drain()
             idle = 0
-            step = 0
             while self.total < self.plan.goal and not self.ended:
                 self.policy.check_budget()
                 before = self.received
                 if pace:
                     await pace()
                     await self.guard(page)
+                    # Prefetch may have arrived while the URL worker held the pacing slot.
+                    if self.responses:
+                        await self.drain()
+                        if self.received != before:
+                            idle = 0
+                            continue
+                start = time.perf_counter()
                 await page.keyboard.press("PageDown")
                 await page.keyboard.press("PageDown")
-                await page.wait_for_timeout(int(self.config.crawl.page_pause_seconds * 1000))
+                pause = self.config.crawl.page_pause_seconds
+                if pace:
+                    # The shared scheduler still enforces the full interval before the next action.
+                    try:
+                        await asyncio.wait_for(self.arrived.wait(), timeout=pause)
+                    except TimeoutError:
+                        pass
+                else:
+                    await page.wait_for_timeout(int(pause * 1000))
+                self.stats["feed_wait_ms"] += (time.perf_counter() - start) * 1000
                 await self.guard(page)
                 await self.drain()
                 if self.ended or self.total >= self.plan.goal:
                     break
                 idle = idle + 1 if before == self.received else 0
-                step += 1
+                self.steps += 1
                 if idle >= self.config.crawl.max_idle_scrolls:
                     return "feed produced no new GraphQL pages"
-                if step % self.config.crawl.dom_prune_every == 0:
+                if self.steps % self.config.crawl.dom_prune_every == 0:
                     await page.evaluate("""() => {
                         const rows = document.querySelectorAll('div[role="feed"] > div');
                         for (let i = 0; i < rows.length - 20; i++) rows[i].remove();
                     }""")
             return "target reached" if self.total >= self.plan.goal else "feed ended"
         except PageBudgetExhausted:
-            # A challenge can appear while we are reading response bodies.
-            # Never authorize auto-resume from a login/checkpoint page.
             await self.guard(page)
             raise
         finally:
-            page.remove_listener("response", self.observe)
             if self.received or self.html_candidates:
                 self.sample.record(self.store, self.logger, self.plan.stream, time.monotonic() - started)
-            if pace:
-                await page.unroute("**/*", handler)
+            if not keep_open:
+                if pace:
+                    await self.detach()
+                else:
+                    page.remove_listener("response", self.observe)
+                    self.bound_page = None
 
 
 async def run_collection(config: AppConfig, store: Store, plan: CrawlPlan, logger, *, show: bool) -> str:

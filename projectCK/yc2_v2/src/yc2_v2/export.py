@@ -14,32 +14,43 @@ from .storage import Store
 from .validation import validate_post
 
 
-def validate_store(store: Store, *, output: TextIO | None = None) -> dict[str, object]:
-    """Validate and optionally export the same SQLite SELECT snapshot."""
+def validate_store(
+    store: Store, *, output: TextIO | None = None, verified_only: bool = False,
+) -> dict[str, object]:
+    """Validate every accepted post and count the selected rows in one SQLite snapshot."""
     seen: set[str] = set()
     photos_unverified = 0
+    excluded_unverified = 0
     for post in store.posts():
         validate_post(post, store.group_id)
         if post.post_id in seen:
             raise ValueError(f"Duplicate post ID: {post.post_id}")
         seen.add(post.post_id)
         if post.photo_width is None:
+            if verified_only:
+                excluded_unverified += 1
+                continue
             photos_unverified += 1
         record = post.as_dict()
         if tuple(record) != FIELDS:
             raise ValueError("Unexpected export field order")
         if output is not None:
             output.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+    complete_posts = len(seen) - excluded_unverified
     return {
         "group_id": store.group_id,
-        "complete_posts": len(seen),
+        "verified_only": verified_only,
+        "source_complete_posts": len(seen),
+        "excluded_unverified": excluded_unverified,
+        "complete_posts": complete_posts,
         "photos_unverified": photos_unverified,
-        "all_photos_verified": photos_unverified == 0,
-        "valid": True,
+        "all_photos_verified": complete_posts > 0 and photos_unverified == 0,
+        "valid": complete_posts > 0,
+        "empty": complete_posts == 0,
     }
 
 
-def export_store(store: Store, folder: Path) -> Path:
+def export_store(store: Store, folder: Path, *, verified_only: bool = False) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     destination = folder / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     with TemporaryDirectory(dir=folder) as temporary:
@@ -47,7 +58,9 @@ def export_store(store: Store, folder: Path) -> Path:
         stage.mkdir()
         output = stage / "clean.jsonl"
         with output.open("w", encoding="utf-8", newline="\n") as stream:
-            report = validate_store(store, output=stream)
+            report = validate_store(store, output=stream, verified_only=verified_only)
+            if verified_only and report["empty"]:
+                raise ValueError("No accepted posts with verified photo evidence to export")
             stream.flush()
             os.fsync(stream.fileno())
         (stage / "report.json").write_text(

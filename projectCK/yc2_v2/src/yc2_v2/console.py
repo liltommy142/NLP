@@ -56,7 +56,10 @@ _REASONS = {
     "feed produced no new GraphQL pages": "Bảng tin chưa trả thêm trang",
     "Facebook login or checkpoint required": "Facebook yêu cầu đăng nhập hoặc xác minh tài khoản",
     "Facebook search requires login or checkpoint": "Facebook yêu cầu đăng nhập hoặc xác minh tài khoản",
-    "No new ID or photo evidence in 3 batches": "3 lượt liên tiếp chưa thêm bài mới hoặc xác minh thêm ảnh",
+    "Unexpected feed page. Checkpoint retained.": "Trang trả về không nối tiếp trang trước · Giữ checkpoint",
+    "Repeated feed cursor. Checkpoint retained.": "Facebook trả lại vị trí đã đọc · Giữ checkpoint",
+    "Feed queue full. Checkpoint retained.": "Quá nhiều trang tải trước · Giữ checkpoint",
+    "Feed checkpoint changed outside the active tab.": "Checkpoint đã đổi bên ngoài tab đang chạy",
     "No new posts in 3 sessions": "3 phiên liên tiếp chưa thêm bài",
     "Repeated checkpoint": "Vị trí phân trang bị lặp",
     "Repeated chronological checkpoint": "Vị trí phân trang theo thời gian bị lặp",
@@ -71,6 +74,11 @@ _REASONS = {
 
 
 def _reason(reason: str) -> str:
+    for key, message in (("new IDs", "chưa tìm được ID mới"), ("insertions", "chưa tăng số bài"),
+                         ("verified photos", "chưa xác minh thêm ảnh")):
+        prefix = f"No {key} in "
+        if reason.startswith(prefix):
+            return f"{reason.removeprefix(prefix).split()[0]} lượt liên tiếp {message}"
     if reason.startswith("Page budget reached"):
         return "Đã đạt giới hạn trang của phiên"
     if reason.startswith("Missing cookie file"):
@@ -80,18 +88,36 @@ def _reason(reason: str) -> str:
     return _REASONS.get(reason, reason)
 
 
+def _eta(seconds: int | None) -> str:
+    if seconds is None:
+        return "chưa ước tính được"
+    if seconds == 0:
+        return "đã đạt mục tiêu"
+    hours, minutes = divmod((seconds + 59) // 60, 60)
+    days, hours = divmod(hours, 24)
+    if days:
+        return f"≈ {days} ngày {hours} giờ"
+    return f"≈ {hours} giờ {minutes} phút" if hours else f"≈ {minutes} phút"
+
+
 def _event(message: str, f: dict) -> str:
     match message:
         case "Legacy archives synchronized":
             return f"📚 Kho cũ · {f['files']} tệp · Thêm {_number(f['added_ids'])} ID vào chỉ mục"
         case "chronological feed started":
-            return f"📖 Bảng tin mới đến cũ · Tối đa {f['max_pages']} trang"
+            action = "Tiếp tục trên cùng tab" if f.get("continued") else "Bảng tin mới đến cũ"
+            return f"📖 {action} · Tối đa {f['max_pages']} trang"
         case "initial HTML":
             return f"📥 HTML đầu trang · {f['candidates']} bài đạt bộ lọc · {_progress(f)}"
         case "page committed":
             return f"📄 Trang {f.get('page', '')} · {_progress(f)}"
         case "chronological batch":
-            return f"📑 Bảng tin · Đã xử lý {f['pages']} trang"
+            position = f" · {f['start_tag']} → {f['checkpoint_tag']}" if "start_tag" in f else ""
+            return f"📑 Bảng tin · Đã xử lý {f['pages']} trang{position}"
+        case "cursor mismatch":
+            return f"⚠️ Sai thứ tự trang · Chờ {f['expected_tag']} · Nhận {f['request_tag']}"
+        case "search paused":
+            return "⏸ 3 từ khóa liên tiếp không có ID mới · Tạm nghỉ tìm kiếm 1 giờ"
         case "search started":
             return "🔎 Bắt đầu tìm theo từ khóa"
         case "search results":
@@ -107,7 +133,23 @@ def _event(message: str, f: dict) -> str:
             speed = f" · ≈ {_number(round(rate))} ID mới/giờ" if rate is not None else ""
             return f"📊 {source} · {f['seconds']:g}s · {f['new_posts']} ID mới · {f['known_ids']} đã biết{speed}"
         case "batch saved":
-            return f"💾 Đã lưu lượt · {f.get('urls', 0)} URL đã kiểm tra · {_progress(f)}"
+            n = f" {f['batch']}" if "batch" in f else ""
+            urls = f" · {f['urls']} URL đã kiểm tra" if f.get("urls") else ""
+            idle = f" · Chưa tiến triển {f['idle_batches']}/{f['idle_limit']}" if f.get("idle_batches") else ""
+            return f"💾 Đã lưu lượt{n}{urls} · {_progress(f)}{idle}"
+        case "session speed":
+            parts = []
+            if f.get("new_posts_per_hour") is not None:
+                parts.append(f"{_number(round(f['new_posts_per_hour']))} ID mới/giờ")
+                parts.append(f"Kho tăng {_number(round(f['inserted_per_hour']))} bài/giờ")
+            if f.get("feed_duplicate_percent") is not None:
+                parts.append(f"Bảng tin trùng {f['feed_duplicate_percent']:g}% · Loại {f['feed_rejected_percent']:g}%")
+            parts.append(f"ETA {_eta(f.get('eta_seconds'))}")
+            return "📈 " + " · ".join(parts)
+        case "feed timing":
+            rss = f" · Python {f['process_rss_mib']} MiB" if f.get("process_rss_mib") is not None else ""
+            return (f"⏱ Chờ trang {f['feed_wait_ms']:.0f} ms · Phân tích {f['feed_parse_ms']:.1f} ms"
+                    f" · Ghi SQLite {f['feed_commit_ms']:.1f} ms{rss}")
         case "Page budget reached. Continuing from checkpoint":
             return f"🔄 Phiên {f['session']} đủ số trang · Tiếp tục từ checkpoint"
         case "Facebook rate limit":
@@ -129,9 +171,12 @@ class ConsoleFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         message = record.getMessage()
         fields = getattr(record, "fields", None)
+        stamp = datetime.fromtimestamp(record.created)
+        if message == "batch saved" and fields and "eta_seconds" in fields:
+            return "\n".join(_line(_event(event, fields), stamp) for event in (message, "session speed"))
         if fields:
             message = _event(message, fields)
-        return _line(message, datetime.fromtimestamp(record.created))
+        return _line(message, stamp)
 
 
 class Console:
