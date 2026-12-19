@@ -1,0 +1,20 @@
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Authentication
+cookies.json
+.env
+secrets.toml
+
+# Local data
+data/
+
+# Testing
+.pytest_cache/
+.coverage
+
+# macOS
+.DS_Store

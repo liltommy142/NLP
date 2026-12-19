@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh">
+
+<body>
+
+    <!-- Container giao diện -->
+    <div data-virtualized>
+        <span>Navigation</span>
+    </div>
+
+    <!-- Bài viết có một ảnh -->
+    <div data-virtualized>
+
+        <a href="https://example.com/posts/2001/">
+            19 December
+        </a>
+
+        <div data-ad-rendering-role="story_message">
+            春眠不覺曉
+        </div>
+
+        <img data-imgperflogname="feedImage" src="images/sample_01.jpg">
+
+    </div>
+
+    <!-- Bài viết có nhiều ảnh -->
+    <div data-virtualized>
+
+        <a href="https://example.com/posts/2002/">
+            18 December
+        </a>
+
+        <div data-ad-rendering-role="story_message">
+            花落知多少
+        </div>
+
+        <img data-imgperflogname="feedImage" src="images/sample_02.jpg">
+
+        <img data-imgperflogname="feedImage" src="images/sample_03.jpg">
+
+    </div>
+
+    <!-- Bài viết không chứa chữ Hán -->
+    <div data-virtualized>
+
+        <a href="https://example.com/posts/2003/">
+            17 December
+        </a>
+
+        <div data-ad-rendering-role="story_message">
+            Hello world
+        </div>
+
+    </div>
+
+    <!-- Bài viết không có caption -->
+    <div data-virtualized>
+
+        <a href="https://example.com/posts/2004/">
+            16 December
+        </a>
+
+        <img data-imgperflogname="feedImage" src="images/sample_04.jpg">
+
+    </div>
+
+    <!-- Bình luận -->
+    <div role="article">
+        Sample comment
+    </div>
+
+    <!-- Container rỗng -->
+    <div data-virtualized></div>
+
+    <!-- Bài chứa chữ Hán nhưng không có ảnh -->
+    <div data-virtualized>
+
+        <a href="https://example.com/posts/2005/">
+            15 December
+        </a>
+
+        <div data-ad-rendering-role="story_message">
+            明月幾時有
+        </div>
+
+    </div>
+
+</body>
+
+</html>
