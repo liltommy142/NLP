@@ -1,7 +1,10 @@
+import base64
+import binascii
 import asyncio
 import json
 import re
 from pathlib import Path
+from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 from playwright.async_api import async_playwright
@@ -797,3 +800,64 @@ async def crawl_members(
     finally:
         temporary.unlink(missing_ok=True)
     return members
+
+
+# ID normalization helpers adapted from YC2 V2 parser.py.
+FACEBOOK_HOSTS = {"facebook.com", "www.facebook.com", "m.facebook.com", "mbasic.facebook.com"}
+
+def nested_object(node: Any, *keys: str) -> dict[str, Any]:
+    for key in keys:
+        if not isinstance(node, dict):
+            return {}
+        node = node.get(key)
+    return node if isinstance(node, dict) else {}
+
+
+def group_post_url_parts(url: object) -> tuple[str, str] | None:
+    if not isinstance(url, str):
+        return None
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    if parts.scheme != "https" or parts.netloc.lower() not in FACEBOOK_HOSTS:
+        return None
+    match = re.fullmatch(r"/groups/([0-9]+)/(?:posts|permalink)/([0-9]+)/?", parts.path)
+    return match.groups() if match else None
+
+
+def facebook_post_id(value: object) -> str | None:
+    if type(value) is int and value > 0:
+        return str(value)
+    if not isinstance(value, str):
+        return None
+    if re.fullmatch(r"[0-9]+", value):
+        return value
+    try:
+        decoded = base64.b64decode(value + "=" * (-len(value) % 4), validate=True).decode("ascii")
+    except (binascii.Error, UnicodeError, ValueError):
+        return None
+    match = re.fullmatch(r"(?:Post:|S:[^:]+:VK:)([0-9]+)", decoded)
+    return match.group(1) if match else None
+
+
+def canonical_post_id(node: dict[str, Any], group_id: str, *, scoped: bool) -> str | None:
+    story = nested_object(node, "comet_sections", "content", "story")
+    ids = {pid for pid in (facebook_post_id(node.get("id")), facebook_post_id(node.get("post_id")),
+                           facebook_post_id(story.get("id")), facebook_post_id(story.get("post_id"))) if pid}
+    groups: set[str] = set()
+    for source in (node, story):
+        for field in ("permalink_url", "url", "wwwURL"):
+            parts = group_post_url_parts(source.get(field))
+            if parts:
+                groups.add(parts[0])
+                ids.add(parts[1])
+        if source.get("group_id") is not None:
+            groups.add(str(source["group_id"]))
+        for field in ("group", "owning_group", "target", "to"):
+            target = nested_object(source, field)
+            if target.get("id") and (field in ("group", "owning_group") or target.get("__typename") == "Group"):
+                groups.add(str(target["id"]))
+    if len(ids) != 1 or (groups and groups != {group_id}):
+        return None
+    return next(iter(ids)) if groups or scoped else None
