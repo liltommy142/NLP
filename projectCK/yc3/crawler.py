@@ -4,7 +4,7 @@ import asyncio
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 from urllib.parse import urljoin, urlsplit
 
 from playwright.async_api import async_playwright
@@ -861,3 +861,118 @@ def canonical_post_id(node: dict[str, Any], group_id: str, *, scoped: bool) -> s
     if len(ids) != 1 or (groups and groups != {group_id}):
         return None
     return next(iter(ids)) if groups or scoped else None
+
+
+def _photo_size(image: dict[str, Any]) -> tuple[int, str, str] | None:
+    uri = image.get("uri")
+    if not isinstance(uri, str):
+        return None
+    try:
+        url = urlsplit(uri)
+        host = url.hostname or ""
+        width = float(image.get("width", 0))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if url.scheme != "https" or url.username is not None:
+        return None
+    facebook_cdn = host.endswith(".facebook.com") and host.startswith(("scontent.", "scontent-", "fbcdn.", "fbcdn-"))
+    if not (host.endswith(".fbcdn.net") or facebook_cdn):
+        return None
+    extension = url.path.rpartition(".")[2].lower()
+    if extension not in ("jpg", "jpeg", "png") or not width.is_integer() or not 400 < width < 2**63:
+        return None
+    return int(width), extension, uri
+
+
+def _photo_evidence(story: dict[str, Any]) -> list[str]:
+    """Collect qualifying attachment photo URLs."""
+    excluded = ("Video", "Reel", "Story", "User", "Page", "Comment", "Link", "ExternalUrl", "Profile")
+
+    def walk(value: Any, *, photo: bool = False) -> Iterable[tuple[int, str, str]]:
+        if isinstance(value, list):
+            for item in value:
+                yield from walk(item, photo=photo)
+            return
+        if not isinstance(value, dict):
+            return
+        media = nested_object(value, "media")
+        target = nested_object(value, "target")
+        # Video previews and profile pictures can be siblings of media or target.
+        for source in (value, media, target):
+            if source.get("__typename") in excluded or source.get("is_video") or source.get("playable_url"):
+                return
+        photo = photo or any(source.get("__typename") == "Photo" for source in (value, media, target))
+        if photo and (evidence := _photo_size(value)):
+            yield evidence
+        if media:
+            # Some feeds omit __typename on the attachment's own media.
+            yield from walk(media, photo=media.get("__typename") in (None, "Photo"))
+        if target.get("__typename") == "Photo":
+            yield from walk(target)
+        for key in ("image", "large_image", "photo_image", "viewer_image"):
+            if key in value and (photo or key == "photo_image"):
+                yield from walk(value[key], photo=True)
+        for key in ("styles", "attachment", "all_subattachments", "subattachments", "nodes", "edges", "node"):
+            if key in value:
+                yield from walk(value[key])
+
+    return list(dict.fromkeys(item[2] for item in walk(story.get("attachments"))))
+
+
+
+def extract_metadata(node: dict[str, Any]) -> tuple[str | None, int | None]:
+    """Extract consistent author ID and exact Unix timestamp."""
+    story = nested_object(node, "comet_sections", "content", "story")
+    context = nested_object(node, "comet_sections", "context_layout", "story")
+    header = nested_object(context, "comet_sections")
+    sources = [node, story, context, nested_object(header, "actor_photo", "story"),
+               nested_object(header, "title", "story")]
+    metadata = header.get("metadata")
+    if isinstance(metadata, list):
+        sources.extend(nested_object(item, "story") for item in metadata)
+    authors = set()
+    times = set()
+    for source in sources:
+        actors = source.get("actors")
+        candidates = list(actors) if isinstance(actors, list) else []
+        candidates.append(source.get("author"))
+        for actor in candidates:
+            if isinstance(actor, dict):
+                value = actor.get("id")
+                if type(value) in (str, int) and re.fullmatch(r"[0-9]+", str(value)) and int(value) > 0:
+                    authors.add(str(value))
+        for field in ("creation_time", "publish_time"):
+            value = source.get(field)
+            if type(value) in (str, int) and re.fullmatch(r"[0-9]+", str(value)):
+                stamp = int(value)
+                if stamp >= 100_000_000_000:
+                    stamp //= 1000
+                if 0 < stamp <= 253402300799:
+                    times.add(stamp)
+    return (next(iter(authors)) if len(authors) == 1 else None,
+            next(iter(times)) if len(times) == 1 else None)
+
+
+def parse_candidate(node: dict[str, Any], group_id: str, user_id: str, *, scoped: bool = False) -> tuple[dict | None, str | None]:
+    """Parse one story; scoped=True requires independently verified group scope."""
+    if not isinstance(node, dict) or node.get("__typename") not in (None, "Story", "Post", "GroupPost"):
+        return None, "identity"
+    if any(not isinstance(v, str) or not re.fullmatch(r"[0-9]+", v) or int(v) == 0 for v in (group_id, user_id)):
+        return None, "identity"
+    pid = canonical_post_id(node, group_id, scoped=scoped)
+    if not pid or int(pid) == 0:
+        return None, "identity"
+    author, timestamp = extract_metadata(node)
+    if author != user_id:
+        return None, "author_identity"
+    story = nested_object(node, "comet_sections", "content", "story") or node
+    message = nested_object(story, "message").get("text")
+    caption = message if isinstance(message, str) else ""
+    base = f"https://www.facebook.com/groups/{group_id}"
+    record = build_post_record(user_id, f"{base}/user/{user_id}/", pid,
+                               f"{base}/posts/{pid}/", caption, [])
+    urls = _photo_evidence(story)
+    record.update(group_id=group_id, created_at=timestamp, image_urls=urls)
+    if record["contains_han"]:
+        record["status"] = "missing_date" if timestamp is None else ("pending" if urls else "no_image")
+    return record, None
