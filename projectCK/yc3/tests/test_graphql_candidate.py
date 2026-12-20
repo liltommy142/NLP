@@ -9,6 +9,13 @@ class CandidateTests(unittest.TestCase):
         return parse_candidate(self.node,'456','789')
     def test_valid(self):
         r,e=self.parse(); self.assertIsNone(e); self.assertEqual(r['status'],'pending'); self.assertEqual(r['image_urls'],['https://scontent.fbcdn.net/a.jpg']); self.assertEqual(r['images'],[])
+    def test_prefers_largest_variant_of_same_photo(self):
+        media = self.node["attachments"][0]["media"]
+        media["viewer_image"] = {"uri": "https://scontent.fbcdn.net/a.jpg?size=large", "width": 1200}
+        record, rejection = self.parse()
+        self.assertIsNone(rejection)
+        self.assertEqual(record["image_urls"], ["https://scontent.fbcdn.net/a.jpg?size=large"])
+
     def test_wrong_group(self):
         self.node['group_id']='999'; self.assertIsNone(self.parse()[0])
     def test_wrong_author(self):

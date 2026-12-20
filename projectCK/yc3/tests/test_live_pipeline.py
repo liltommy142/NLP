@@ -1,0 +1,107 @@
+import asyncio
+import json
+import os
+import unittest
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+from urllib.parse import urlencode
+
+from playwright.async_api import async_playwright
+
+from crawler import parse_candidate
+from live_pipeline import evaluate_saved
+from main import export_jsonl
+from member_feed_scan import scan_member
+from storage import Store
+
+GROUP = "456"
+USER = "789"
+LINK = f"https://www.facebook.com/groups/{GROUP}/user/{USER}/"
+
+
+def story(post_id, caption="漢"):
+    return {
+        "__typename": "Story", "post_id": str(post_id), "actors": [{"id": USER}],
+        "message": {"text": caption},
+    }
+
+
+def envelope(nodes, has_next, end=None):
+    return {"data": {"node": {"id": GROUP, "group_member_feed": {
+        "edges": [{"node": node} for node in nodes],
+        "page_info": {"has_next_page": has_next, "end_cursor": end},
+    }}}}
+
+
+class FeedTests(unittest.IsolatedAsyncioTestCase):
+    async def test_linked_terminal_unlinked_terminal_and_profile_only(self):
+        cases = [
+            (envelope([{"__typename": "GroupsProfileLinkUnit"}], False), None, "no_posts", 0),
+            (envelope([story(1)], True, "next"), "next", "complete", 2),
+            (envelope([story(1)], True, "next"), "other", "incomplete", 1),
+        ]
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch()
+            for initial, incoming, status, count in cases:
+                with self.subTest(status=status):
+                    page = await browser.new_page()
+
+                    async def respond(route):
+                        if route.request.url.endswith("/api/graphql/"):
+                            await route.fulfill(json=envelope([story(2)], False))
+                            return
+                        document = '<script type="application/json">' + json.dumps(initial) + '</script>'
+                        if incoming:
+                            fields = urlencode({"variables": json.dumps({
+                                "id": GROUP, "memberID": USER, "feedCursor": incoming,
+                            })})
+                            document += (
+                                '<script>fetch("/api/graphql/", {method:"POST",'
+                                f'body:{json.dumps(fields)}' + '});</script>'
+                            )
+                        await route.fulfill(content_type="text/html", body=document)
+
+                    await page.route("**/*", respond)
+                    report = await scan_member(page, LINK, max_scrolls=0)
+                    self.assertEqual(report["status"], status)
+                    self.assertEqual(report["post_number"], count)
+                    self.assertEqual(report["hit_scroll_limit"], status == "incomplete")
+                    await page.close()
+            await browser.close()
+
+
+class ResumeTests(unittest.TestCase):
+    def test_partial_feed_exports_observed_count_and_reuses_scores(self):
+        with TemporaryDirectory() as root:
+            database = Path(root) / "yc3.sqlite3"
+            output = Path(root) / "result.jsonl"
+            with closing(Store(database)) as store:
+                store.add_users([{"user_id": USER, "user_link": LINK}])
+                posts = [parse_candidate(story(index), GROUP, USER, scoped=True)[0] for index in range(1, 13)]
+                store.save_posts(USER, posts)
+                store.finish(USER, {"status": "incomplete", "stop_reason": "scroll_limit",
+                                    "hit_scroll_limit": True}, 3, set())
+            with closing(Store(database)) as store:
+                row = store.users(USER)[0]
+                self.assertEqual(row["post_number"], 12)
+                self.assertEqual(row["hit_scroll_limit"], 1)
+                self.assertEqual(row["scroll_budget"], 3)
+
+                def score(_client, post, _model):
+                    score = 1.0 if int(post["post_id"]) >= 3 else 0.0
+                    return {**post, "status": "completed", "similarity": score}
+
+                client = SimpleNamespace(base_url="https://example.com/", close=Mock())
+                with (patch.dict(os.environ, {"QWEN_MODEL": "test"}),
+                      patch("live_pipeline.create_ocr_client", return_value=client),
+                      patch("live_pipeline.score_feed_post", side_effect=score) as ocr):
+                    self.assertEqual(export_jsonl(evaluate_saved(store), output), 1)
+                    self.assertEqual(ocr.call_count, 12)
+                    self.assertEqual(export_jsonl(evaluate_saved(store), output), 1)
+                    self.assertEqual(ocr.call_count, 12)
+                self.assertEqual(json.loads(output.read_text()), {
+                    "user_link": LINK, "post_number": 12, "percent": 1.0,
+                })

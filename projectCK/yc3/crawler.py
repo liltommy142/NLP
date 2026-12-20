@@ -916,7 +916,15 @@ def _photo_evidence(story: dict[str, Any]) -> list[str]:
             if key in value:
                 yield from walk(value[key])
 
-    return list(dict.fromkeys(item[2] for item in walk(story.get("attachments"))))
+    photos = {}
+    for width, _, url in walk(story.get("attachments")):
+        address = urlsplit(url)
+        # Facebook can supply several signed sizes of the same photo.
+        key = (address.hostname, address.path)
+        previous = photos.get(key)
+        if previous is None or width > previous[0]:
+            photos[key] = (width, url)
+    return [url for _, url in photos.values()]
 
 
 

@@ -249,32 +249,22 @@ class TestEvaluation(unittest.TestCase):
         self.assertEqual(mock_ocr.call_count, 2)
 
     @patch("matching.ocr_image", return_value=CAPTION)
-    def test_max_ten_posts(self, mock_ocr):
+    def test_scores_every_candidate_before_selecting_top_ten(self, mock_ocr):
         posts = [self.make_post(post_id=str(2000 + index)) for index in range(15)]
 
         results = self.evaluate_user(posts)
         summary = self.summarize(results)
 
         self.assertEqual(len(results), 15)
-        self.assertEqual(mock_ocr.call_count, 10)
-
-        self.assertEqual(
-            [post["status"] for post in results[:10]],
-            ["completed"] * 10,
-        )
-
-        self.assertEqual(
-            [post["status"] for post in results[10:]],
-            ["not_selected"] * 5,
-        )
-
+        self.assertEqual(mock_ocr.call_count, 15)
+        self.assertEqual([post["status"] for post in results], ["completed"] * 15)
         self.assertEqual(summary["post_number"], 15)
         self.assertEqual(summary["selected_count"], 10)
-        self.assertEqual(summary["evaluated_count"], 10)
+        self.assertEqual(summary["evaluated_count"], 15)
         self.assertEqual(summary["percent"], 1.0)
 
     @patch("matching.ocr_image", return_value=CAPTION)
-    def test_non_han_does_not_consume_limit(
+    def test_non_han_posts_are_not_scored(
         self,
         mock_ocr,
     ):
@@ -299,7 +289,7 @@ class TestEvaluation(unittest.TestCase):
         summary = self.summarize(results)
 
         self.assertEqual(len(results), 17)
-        self.assertEqual(mock_ocr.call_count, 10)
+        self.assertEqual(mock_ocr.call_count, 12)
 
         self.assertEqual(summary["post_number"], 12)
         self.assertEqual(summary["selected_count"], 10)

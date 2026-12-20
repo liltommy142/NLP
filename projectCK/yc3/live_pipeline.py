@@ -1,0 +1,239 @@
+"""Run the YC3 member discovery, feed crawl, and OCR with local checkpoints."""
+
+import asyncio
+import fcntl
+import json
+import os
+from collections import Counter
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, build_opener
+
+from playwright.async_api import Error as BrowserError
+from playwright.async_api import async_playwright
+
+from crawler import load_cookies, normalize_member_link
+from main import GROUP_ID, GROUP_URL, evaluate_post, export_jsonl, summarize_user
+from matching import create_ocr_client
+from member_feed_scan import member_ids, scan_member
+from storage import Store
+
+
+async def discover_members(page, store, max_scrolls, limit):
+    """Save new member links on every pass, including from virtualized lists."""
+    url = GROUP_URL + "members/"
+    blocked = False
+
+    def observe(response):
+        nonlocal blocked
+        host = urlsplit(response.url).hostname or ""
+        if (host == "facebook.com" or host.endswith(".facebook.com")) and response.status in (401, 403, 429):
+            blocked = True
+
+    page.on("response", observe)
+    try:
+        response = await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        if not response or response.status != 200:
+            raise RuntimeError("Không tải được trang Members")
+        seen = set()
+        quiet = 0
+        for step in range(max_scrolls + 1):
+            await page.wait_for_timeout(1800)
+            if blocked:
+                raise RuntimeError("Facebook giới hạn truy cập trang Members")
+            current = urlsplit(page.url)
+            if (current.hostname not in {"www.facebook.com", "facebook.com"}
+                or current.path.rstrip("/") != f"/groups/{GROUP_ID}/members"):
+                raise RuntimeError("Đã rời trang Members của nhóm")
+            links = await page.locator('a[href*="/user/"]').evaluate_all(
+                "elements => elements.map(element => element.getAttribute('href'))"
+            )
+            batch = []
+            for href in links:
+                link = normalize_member_link(href, GROUP_URL)
+                if link:
+                    _, user_id = member_ids(link)
+                    if user_id not in seen:
+                        seen.add(user_id)
+                        batch.append({"user_id": user_id, "user_link": link})
+                        if limit is not None and len(seen) >= limit:
+                            break
+            store.add_users(batch)
+            if limit is not None and len(seen) >= limit:
+                return {"observed": len(seen), "stop_reason": "member_limit"}
+            quiet = 0 if batch else quiet + 1
+            if quiet == 5:
+                return {"observed": len(seen), "stop_reason": "no_new_links"}
+            if step < max_scrolls:
+                await page.mouse.wheel(0, 1400)
+        return {"observed": len(seen), "stop_reason": "scroll_limit"}
+    finally:
+        page.remove_listener("response", observe)
+
+
+def allowed_image(url):
+    address = urlsplit(url)
+    host = address.hostname or ""
+    return address.scheme == "https" and address.username is None and address.port in (None, 443) and (
+        host.endswith(".fbcdn.net") or
+        (host.endswith(".facebook.com") and host.startswith(("scontent.", "scontent-", "fbcdn.", "fbcdn-")))
+    )
+
+
+class CDNRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not allowed_image(newurl):
+            raise ValueError("Đích chuyển hướng ảnh nằm ngoài CDN Facebook")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def score_feed_post(client, post, model):
+    if not post.get("image_urls"):
+        return {**post, "status": "no_image"}
+    opener = build_opener(CDNRedirect())
+    with TemporaryDirectory(prefix="yc3-images-") as folder:
+        images = []
+        for index, url in enumerate(dict.fromkeys(post["image_urls"])):
+            try:
+                suffix = Path(urlsplit(url).path).suffix.lower()
+                if not allowed_image(url) or suffix not in {".jpg", ".jpeg", ".png", ".webp"}:
+                    raise ValueError("URL ảnh không hợp lệ")
+                with opener.open(url, timeout=20) as response:
+                    maximum = 20 * 1024 * 1024
+                    raw = response.read(maximum + 1)
+                    if not raw or len(raw) > maximum:
+                        raise ValueError("Kích thước ảnh ngoài giới hạn")
+                image = Path(folder) / f"{index}{suffix}"
+                image.write_bytes(raw)
+                images.append(str(image))
+            except (OSError, ValueError):
+                return {**post, "status": "error", "similarity": None}
+        result = evaluate_post(client, {**post, "status": "pending", "images": images}, folder, model)
+        return {**post, "status": result["status"], "similarity": result["similarity"]}
+
+
+async def crawl(store, args):
+    cookies = load_cookies(args.cookies)
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(headless=not args.show)
+        try:
+            context = await browser.new_context()
+            await context.add_cookies(cookies)
+            user_id = None
+            discovery = None
+            if args.member_url:
+                group_id, user_id = member_ids(args.member_url)
+                if group_id != GROUP_ID:
+                    raise ValueError("URL thành viên thuộc sai nhóm")
+                canonical = f"{GROUP_URL}user/{user_id}/"
+                store.add_users([{"user_id": user_id, "user_link": canonical}])
+            else:
+                page = await context.new_page()
+                try:
+                    discovery = await discover_members(page, store, args.member_scrolls, args.member_limit)
+                finally:
+                    await page.close()
+
+            rows = store.users(user_id)
+            if args.member_limit:
+                rows = rows[:args.member_limit]
+            if not rows:
+                raise RuntimeError("Chưa thu được URL thành viên")
+            for index, row in enumerate(rows, 1):
+                if row["crawl_state"] in {"complete", "no_posts"}:
+                    continue
+                user_id = row["user_id"]
+                budget = row["scroll_budget"] + args.post_scrolls
+                seen = set()
+
+                def save_page(posts):
+                    store.save_posts(user_id, posts)
+                    seen.update(post["post_id"] for post in posts)
+
+                store.start(user_id)
+                page = await context.new_page()
+                try:
+                    report = await scan_member(page, row["user_link"], budget, on_page=save_page)
+                except BrowserError:
+                    report = {
+                        "status": "incomplete", "hit_scroll_limit": False,
+                        "stop_reason": "browser_error",
+                    }
+                finally:
+                    await page.close()
+                store.finish(user_id, report, budget, seen)
+                print(f"[YC3] {index}/{len(rows)} feed={report['stop_reason']}", flush=True)
+                if report["stop_reason"] in {
+                    "http_access_or_rate_limit", "navigation_failed", "left_member_page", "browser_error",
+                }:
+                    break
+                await asyncio.sleep(0.5)
+            return discovery
+        finally:
+            await browser.close()
+
+
+def evaluate_saved(store, user_id=None, limit=None):
+    eligible = [
+        user for user in store.users(user_id)[:limit]
+        if user["crawl_state"] in {"complete", "no_posts"} or user["hit_scroll_limit"]
+    ]
+    if not any(store.han_posts(user["user_id"]) for user in eligible):
+        for user in eligible:
+            store.save_summary(user["user_id"], {"status": "no_han_posts", "percent": None})
+        return []
+    summaries = []
+    with closing(create_ocr_client()) as client:
+        model = os.environ["QWEN_MODEL"].strip()
+        cache_namespace = json.dumps([str(client.base_url), model, "yc3-max-image-v1"])
+        for index, user in enumerate(eligible, 1):
+            user_id = user["user_id"]
+            scored = []
+            for row in store.han_posts(user_id):
+                post = json.loads(row["raw"])
+                if row["model"] == cache_namespace and row["score"] is not None:
+                    result = {**post, "status": "completed", "similarity": row["score"]}
+                else:
+                    result = score_feed_post(client, post, model)
+                    if result["status"] == "completed":
+                        store.save_score(row, cache_namespace, result["similarity"])
+                scored.append(result)
+            summary = summarize_user(user_id, user["user_link"], scored)
+            store.save_summary(user_id, summary)
+            summaries.append(summary)
+            if scored:
+                print(f"[YC3] {index}/{len(eligible)} OCR={summary['status']}", flush=True)
+    return summaries
+
+
+def run_live(args):
+    database = args.database.expanduser().resolve()
+    output = args.output.expanduser().resolve()
+    if output.suffix.lower() != ".jsonl" or database == output:
+        raise ValueError("Đường dẫn SQLite và JSONL phải khác nhau, đầu ra phải có đuôi .jsonl")
+    database.parent.mkdir(parents=True, exist_ok=True)
+    with database.with_suffix(database.suffix + ".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("Một tiến trình YC3 khác đang dùng SQLite này") from None
+        with closing(Store(database)) as store:
+            discovery = None
+            if not args.ocr_only:
+                discovery = asyncio.run(crawl(store, args))
+            exported = None
+            if not args.collect_only:
+                user_id = member_ids(args.member_url)[1] if args.member_url else None
+                summaries = evaluate_saved(store, user_id, args.member_limit)
+                exported = export_jsonl(summaries, output)
+            rows = store.users()
+            return {
+                "database": str(database), "output": str(output) if exported is not None else None,
+                "discovery": discovery, "members_saved": len(rows),
+                "crawl_states": dict(Counter(row["crawl_state"] for row in rows)),
+                "ocr_states": dict(Counter(row["ocr_status"] or "pending" for row in rows)),
+                "hit_scroll_limit": sum(row["hit_scroll_limit"] for row in rows),
+                "exported_users": exported,
+            }

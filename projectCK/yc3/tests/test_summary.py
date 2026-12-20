@@ -105,22 +105,16 @@ class TestUserSummary(unittest.TestCase):
         self.assertIsNone(result["percent"])
         self.assertIsNone(result["matched"])
 
-    def test_max_ten_posts(self):
-        posts = [self.make_post(index, 0.8) for index in range(1, 11)]
-
-        posts.extend(
-            [
-                self.make_post(11, 0.1),
-                self.make_post(12, 0.1),
-            ]
-        )
+    def test_top_ten_can_include_later_posts(self):
+        posts = [self.make_post(index, 0.5) for index in range(1, 11)]
+        posts.extend([self.make_post(11, 1.0), self.make_post(12, 0.9)])
 
         result = self.summarize(posts)
 
         self.assertEqual(result["post_number"], 12)
         self.assertEqual(result["selected_count"], 10)
-        self.assertEqual(result["evaluated_count"], 10)
-        self.assertAlmostEqual(result["percent"], 0.8)
+        self.assertEqual(result["evaluated_count"], 12)
+        self.assertAlmostEqual(result["percent"], 0.59)
 
     def test_incomplete_ocr(self):
         posts = [
@@ -148,16 +142,13 @@ class TestUserSummary(unittest.TestCase):
         self.assertEqual(result["status"], "incomplete")
         self.assertIsNone(result["percent"])
 
-    def test_post_without_image(self):
-        posts = [
-            self.make_post(1, status="no_image"),
-        ]
-
-        result = self.summarize(posts)
-
-        self.assertEqual(result["post_number"], 1)
-        self.assertEqual(result["status"], "incomplete")
-        self.assertIsNone(result["matched"])
+    def test_post_without_image_still_counts(self):
+        no_image = self.make_post(1, status="no_image")
+        result = self.summarize([no_image, self.make_post(2, 0.8)])
+        self.assertEqual(result["post_number"], 2)
+        self.assertEqual(result["selected_count"], 1)
+        self.assertEqual(result["percent"], 0.8)
+        self.assertEqual(self.summarize([no_image])["status"], "no_scorable_posts")
 
     def test_prefer_completed_duplicate(self):
         posts = [

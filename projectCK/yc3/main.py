@@ -103,7 +103,7 @@ def evaluate_user_posts(
     base_dir: str | Path = BASE_DIR,
     model: str | None = None,
 ) -> list[dict]:
-    """Đánh giá tối đa 10 bài chứa chữ Hán."""
+    """Đánh giá toàn bộ bài chứa chữ Hán."""
 
     if not isinstance(user_id, str) or not user_id.strip():
         raise ValueError("user_id không hợp lệ")
@@ -121,7 +121,6 @@ def evaluate_user_posts(
             raise ValueError("user_link không nhất quán")
 
     results = []
-    selected_count = 0
 
     for post in unique_posts:
         if not contains_han(post["caption"]):
@@ -129,14 +128,6 @@ def evaluate_user_posts(
             result["status"] = "skipped"
             results.append(result)
             continue
-
-        if selected_count >= MAX_EVALUATED_POSTS:
-            result = dict(post)
-            result["status"] = "not_selected"
-            results.append(result)
-            continue
-
-        selected_count += 1
 
         result = evaluate_post(
             client=client,
@@ -206,13 +197,11 @@ def summarize_user(
         post for post in unique_posts.values() if contains_han(post.get("caption", ""))
     ]
 
-    selected_posts = han_posts[:MAX_EVALUATED_POSTS]
-
     result = {
         "user_id": user_id,
         "user_link": user_link,
         "post_number": len(han_posts),
-        "selected_count": len(selected_posts),
+        "selected_count": 0,
         "evaluated_count": 0,
         "matched_count": 0,
         "incomplete_count": 0,
@@ -221,13 +210,15 @@ def summarize_user(
         "status": "pending",
     }
 
-    if not selected_posts:
+    if not han_posts:
         result["status"] = "no_han_posts"
         return result
 
     scores = []
 
-    for post in selected_posts:
+    for post in han_posts:
+        if post.get("status") == "no_image":
+            continue
         if post.get("status") != "completed":
             result["incomplete_count"] += 1
             continue
@@ -244,16 +235,20 @@ def summarize_user(
 
         scores.append(Decimal(str(similarity)))
 
-        if is_matching(similarity):
-            result["matched_count"] += 1
-
     result["evaluated_count"] = len(scores)
 
     if result["incomplete_count"]:
         result["status"] = "incomplete"
         return result
 
-    percent = sum(scores) / Decimal(len(scores))
+    if not scores:
+        result["status"] = "no_scorable_posts"
+        return result
+
+    selected = sorted(scores, reverse=True)[:MAX_EVALUATED_POSTS]
+    result["selected_count"] = len(selected)
+    result["matched_count"] = sum(is_matching(float(score)) for score in selected)
+    percent = sum(selected) / Decimal(len(selected))
 
     result["percent"] = float(percent)
     result["matched"] = is_matching(result["percent"])
@@ -450,7 +445,7 @@ def run_pipeline(
             else:
                 stats["unmatched_users"] += 1
 
-        elif status == "incomplete":
+        elif status in {"incomplete", "no_scorable_posts"}:
             stats["incomplete_users"] += 1
 
         elif status == "no_han_posts":
@@ -623,6 +618,18 @@ def main():
         help="File JSON chứa dữ liệu user và bài viết",
     )
 
+    mode.add_argument("--crawl", action="store_true", help="Thu thập thành viên, bài viết và chạy OCR")
+    live = parser.add_argument_group("Thiết lập --crawl")
+    live.add_argument("--database", type=Path, default=DATA_DIR / "yc3.sqlite3")
+    live.add_argument("--cookies", type=Path, default=COOKIE_FILE)
+    live.add_argument("--member-url", help="Chạy thử với một URL thành viên trong nhóm")
+    live.add_argument("--member-limit", type=int, help="Giới hạn số thành viên khi chạy thử")
+    live.add_argument("--member-scrolls", type=int, default=100)
+    live.add_argument("--post-scrolls", type=int, default=30)
+    phases = live.add_mutually_exclusive_group()
+    phases.add_argument("--collect-only", action="store_true", help="Chỉ thu thập, giữ kết quả JSONL hiện tại")
+    phases.add_argument("--ocr-only", action="store_true", help="Chỉ OCR và xuất từ dữ liệu đã lưu")
+
     parser.add_argument(
         "--output",
         type=Path,
@@ -635,8 +642,17 @@ def main():
     if args.input and args.show:
         parser.error("--show không sử dụng cùng --input")
 
-    if args.output and not args.input:
-        parser.error("--output yêu cầu --input")
+    if args.output and not (args.input or args.crawl):
+        parser.error("--output yêu cầu --input hoặc --crawl")
+    if not args.crawl and any((args.collect_only, args.ocr_only, args.member_url, args.member_limit is not None)):
+        parser.error("Các tùy chọn thu thập và OCR yêu cầu --crawl")
+    if args.crawl and (
+        args.member_scrolls < 0 or args.post_scrolls < 0
+        or (args.member_limit is not None and args.member_limit < 1)
+        or (args.member_url and args.member_limit)
+        or (args.ocr_only and (args.member_url or args.member_limit))
+    ):
+        parser.error("Giới hạn hoặc chế độ thu thập không hợp lệ")
 
     DATA_DIR.mkdir(
         parents=True,
@@ -648,6 +664,16 @@ def main():
     print("=" * 50)
 
     try:
+        if args.crawl:
+            from live_pipeline import run_live
+
+            if args.output is None:
+                args.output = (
+                    DATA_DIR / "result-sample.jsonl" if args.member_url or args.member_limit else RESULT_FILE
+                )
+            print(json.dumps(run_live(args), ensure_ascii=False, indent=2))
+            return 0
+
         # Chế độ xử lý dữ liệu từ file.
         if args.input:
             result = run_from_file(
