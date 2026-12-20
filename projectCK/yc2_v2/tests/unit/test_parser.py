@@ -46,15 +46,19 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(post.post_id, "123")
         self.assertEqual((post.photo_width, post.photo_format), (600, "jpg"))
         self.assertIsNone(error)
-        for node in (story(width=400), story(group="999"), story(kind="Video"), story(caption="每日一字")):
+        for caption in ("", "Hello", "每日一字"):
+            accepted, rejection = parse_candidate(story(width=200, caption=caption), GROUP, scoped=True)
+            self.assertEqual((accepted.caption, accepted.photo_width), (caption, 200))
+            self.assertIsNone(rejection)
+        for node in (story(width=0), story(group="999"), story(kind="Video")):
             accepted, rejection = parse_candidate(node, GROUP, scoped=True)
             self.assertIsNone(accepted)
             self.assertIsNotNone(rejection)
 
     def test_picture_must_have_a_valid_file_path_and_width(self):
         for uri, width in (
-            ("https://scontent.fbcdn.net/photo.webp?preview=file.jpg", 600),
-            ("https://scontent.fbcdn.net/file.jpg.webp", 600),
+            ("https://scontent.fbcdn.net/photo.mp4?preview=file.jpg", 600),
+            ("https://scontent.fbcdn.net/file.jpg.mp4", 600),
             ("https://scontent.fbcdn.net.invalid/file.jpg", 600),
             ("https://scontent.fbcdn.net/file.jpg", "Infinity"),
             ("https://scontent.fbcdn.net/file.jpg", 400.5),
@@ -65,7 +69,7 @@ class ParserTests(unittest.TestCase):
                 attachment["media"]["image"]["uri"] = uri
                 post, rejection = parse_candidate(node, GROUP, scoped=True)
                 self.assertIsNone(post)
-                self.assertEqual(rejection.reason, "no_large_photo")
+                self.assertEqual(rejection.reason, "no_photo")
 
     def test_previews_avatars_and_nested_stories_do_not_count(self):
         image = {"uri": "https://scontent.fbcdn.net/a.jpg", "width": 800}
@@ -85,7 +89,7 @@ class ParserTests(unittest.TestCase):
                 node["comet_sections"]["content"]["story"]["attachments"] = [attachment]
                 post, rejection = parse_candidate(node, GROUP, scoped=True)
                 self.assertIsNone(post)
-                self.assertEqual(rejection.reason, "no_large_photo")
+                self.assertEqual(rejection.reason, "no_photo")
 
     def test_album_uses_the_largest_valid_photo_and_keeps_only_local_evidence(self):
         node = story()

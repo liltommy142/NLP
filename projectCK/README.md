@@ -6,6 +6,7 @@
 | YC2 V2 | Kho chính, gộp dữ liệu, cào tiếp và xuất JSONL | [Lệnh gộp và kiểm kê](yc2_v2/README.md#kho-chung-yc2) |
 | YC2 V1 | Tìm theo từ khóa, kiểm tra URL cũ, đăng nhập và Docker | [Công cụ V1](yc2/README.md) |
 | YC2 Duo | Thu thập hai nhóm song song | [Công cụ Duo](yc2duo/README.md) |
+| YC2 Duo V2 | Chạy YC2 V2 song song cho hai nhóm chính thức | [Hướng dẫn Duo V2](yc2_duo_v2/README.md) |
 
 ## Kho dữ liệu YC2
 

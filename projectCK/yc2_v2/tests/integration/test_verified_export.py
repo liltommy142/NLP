@@ -90,12 +90,12 @@ class VerifiedExportTests(unittest.TestCase):
     def test_corrupt_evidence_and_invalid_excluded_post_abort_publication(self):
         self.store.commit_page(page(post(1), post(2, verified=False), post(3)))
         with self.store.db:
-            self.store.db.execute("UPDATE photo_evidence SET width=400 WHERE post_id='3'")
+            self.store.db.execute("UPDATE photo_evidence SET width=0 WHERE post_id='3'")
         with self.assertRaisesRegex(ValueError, "Invalid photo evidence"):
             export_store(self.store, self.exports, verified_only=True)
         self.assertEqual(list(self.exports.iterdir()), [])
         with self.store.db:
-            self.store.db.execute("UPDATE posts SET caption='書' WHERE post_id='2'")
+            self.store.db.execute("UPDATE posts SET caption=X'00' WHERE post_id='2'")
         with self.assertRaisesRegex(ValueError, "Invalid caption"):
             export_store(self.store, self.exports, verified_only=True)
         self.assertEqual(list(self.exports.iterdir()), [])

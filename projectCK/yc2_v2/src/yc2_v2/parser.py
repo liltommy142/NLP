@@ -9,7 +9,7 @@ from typing import Any, Iterable
 from urllib.parse import urlsplit
 
 from .models import ParsedPage, Post, Rejection
-from .rules import should_skip_caption
+from .rules import PHOTO_FORMATS
 
 POST_TIMEZONE = timezone(timedelta(hours=7))
 FACEBOOK_HOSTS = {"facebook.com", "www.facebook.com", "m.facebook.com", "mbasic.facebook.com"}
@@ -132,7 +132,7 @@ def _photo_size(image: dict[str, Any]) -> tuple[int, str] | None:
     if not (host.endswith(".fbcdn.net") or facebook_cdn):
         return None
     extension = url.path.rpartition(".")[2].lower()
-    if extension not in ("jpg", "jpeg", "png") or not width.is_integer() or not 400 < width < 2**63:
+    if extension not in PHOTO_FORMATS or not width.is_integer() or not 0 < width < 2**63:
         return None
     return int(width), extension
 
@@ -181,12 +181,9 @@ def parse_candidate(node: dict[str, Any], group_id: str, *, scoped: bool) -> tup
     story = nested_object(node, "comet_sections", "content", "story") or node
     message = nested_object(story, "message").get("text")
     caption = message if isinstance(message, str) else ""
-    reason = should_skip_caption(caption)
-    if reason:
-        return None, Rejection(pid, reason)
     photo = _photo_evidence(story)
     if not photo:
-        return None, Rejection(pid, "no_large_photo")
+        return None, Rejection(pid, "no_photo")
     author, date = extract_metadata(node)
     if not author:
         return None, Rejection(pid, "missing_author")

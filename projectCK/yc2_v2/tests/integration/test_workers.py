@@ -33,7 +33,7 @@ class WorkersTests(unittest.TestCase):
         self.store = self.enterContext(Store(config.paths.database, GROUP))
         self.store.commit_page(page(replace(post(1), photo_width=None, photo_format=None)))
         self.archive = write(self.path.parent / "archives" / "merged_posts.jsonl",
-                             post(1), post(2), post(3), post(4, caption="書"))
+                             post(1), post(2), post(3), post(4, OTHER))
         import_archives(self.store, [self.archive])
         plan = self.store.start_session(200000, 100, 30)
         self.store.finish_session(plan.session_id, SessionState.STOPPED, "Interrupted")
@@ -78,24 +78,24 @@ class WorkersTests(unittest.TestCase):
             self.assertEqual(db.status()["last_session"], self.session)
             self.assertEqual(db.cursor(), ("p1", False))
             self.assertEqual(db.count, 2)
-            self.assertEqual(db.status()["unique_known_ids"], 4)
+            self.assertEqual(db.status()["unique_known_ids"], 3)
             self.assertEqual(db.legacy_status()["recovered"], 1)
 
     def test_search_checks_both_stores_and_target(self):
-        self.assertEqual(commit_new(self.store, (post(1), post(2), post(4), post(5), post(5), post(6)), 2),
+        self.assertEqual(commit_new(self.store, (post(1), post(2), post(2), post(5), post(5), post(6)), 2),
                          (1, 4))
         status = self.store.status()
-        self.assertEqual((status["complete_posts"], status["unique_known_ids"]), (2, 5))
+        self.assertEqual((status["complete_posts"], status["unique_known_ids"]), (2, 4))
         self.assertEqual(status["review_queue"]["v2_unverified"], 1)
         self.assertEqual(status["legacy"]["recovered"], 0)
         self.assertEqual(self.store.cursor(), ("p1", False))
 
     def test_invalid_evidence_never_promotes(self):
         pool, old = next_review(self.store)
-        for bad in (post(1, OTHER), replace(post(1), photo_width=400), old, post(1, caption="字帖書法"), post(2)):
+        for bad in (post(1, OTHER), replace(post(1), photo_width=0), old, post(1, caption="字帖書法"), post(2)):
             with self.assertRaises(ValueError):
                 commit_review(self.store, pool, old, bad)
-        for bad in (post(8, OTHER), replace(post(8), photo_width=400), old):
+        for bad in (post(8, OTHER), replace(post(8), photo_width=0), old):
             with self.assertRaises(ValueError):
                 commit_new(self.store, (post(7), bad), 99)
         self.assertEqual(self.store.status()["review_queue"]["ready"], 3)

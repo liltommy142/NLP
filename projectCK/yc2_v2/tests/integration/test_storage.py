@@ -135,7 +135,7 @@ class StorageTests(unittest.TestCase):
         photo = replace(post(1), photo_width=401, photo_format="jpg")
         self.store.commit_page(ParsedPage((photo,), (), "next", False, True))
         self.assertEqual(validate_store(self.store)["photos_unverified"], 0)
-        for width, extension in ((400, "png"), (401, "gif")):
+        for width, extension in ((0, "png"), (401, "mp4")):
             with self.subTest(width=width, extension=extension):
                 with self.store.db:
                     self.store.db.execute("UPDATE photo_evidence SET width=?,format=?", (width, extension))
@@ -145,7 +145,7 @@ class StorageTests(unittest.TestCase):
     def test_invalid_caption_never_publishes_partial_export(self):
         self.store.commit_page(ParsedPage((post(1), post(2)), (), "next", False, True))
         folder = self.root / "exports"
-        for caption in ("書法", "每日一字"):
+        for caption in (b"invalid", b"also invalid"):
             with self.subTest(caption=caption):
                 with self.store.db:
                     self.store.db.execute("UPDATE posts SET caption=? WHERE post_id='2'", (caption,))

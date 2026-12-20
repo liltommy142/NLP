@@ -78,8 +78,8 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
         self.responses += [response(results(story(1))), response(results(story(11)), query="stale"),
                            response(results(story(12)), name="NotificationsQuery")]
         self.save.return_value = False
-        self.assertEqual(await self.search(), 2)
-        self.assertEqual([p.post_id for p in self.save.call_args.args[0]], ["1", "10"])
+        self.assertEqual(await self.search(), 4)
+        self.assertEqual([p.post_id for p in self.save.call_args.args[0]], ["1", "2", "6", "10"])
         self.assertEqual(parse_qs(urlsplit(self.page.url).query), {"q": [QUERY]})
         self.pace.assert_awaited_once()
         self.page.keyboard.press.assert_not_awaited()

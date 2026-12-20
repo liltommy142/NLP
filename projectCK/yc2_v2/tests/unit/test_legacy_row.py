@@ -78,12 +78,12 @@ class LegacyRowTests(unittest.TestCase):
         self.assert_invalid(foreign | {"id": "789"}, "invalid_post_id")
         self.assert_invalid(foreign | {"date": "2025-02-29"}, "invalid_date")
 
-    def test_rejected_caption_is_distinct_from_missing_metadata(self):
-        for caption, expected in (("書法", "thieu chu Han"), ("每日一字", "blacklist")):
+    def test_caption_is_optional_but_other_metadata_is_required(self):
+        for caption in ("", "書法", "每日一字", "English"):
             post, reason = normalize_legacy(ROW | {"caption": caption}, GROUP)
             self.assertEqual(post.caption, caption)
-            self.assertEqual(reason, expected)
-        for field in ("author", "caption", "date", "url"):
+            self.assertEqual(reason, "")
+        for field in ("author", "date", "url"):
             partial = ROW.copy()
             del partial[field]
             self.assert_invalid(partial, "invalid_" + field)

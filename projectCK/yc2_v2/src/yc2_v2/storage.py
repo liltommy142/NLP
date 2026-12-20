@@ -68,14 +68,6 @@ class Store:
                 retry_after REAL NOT NULL,
                 PRIMARY KEY(kind, task)
             );
-            CREATE VIEW IF NOT EXISTS legacy_review AS
-                SELECT l.*,
-                    CASE WHEN p.post_id IS NOT NULL THEN 'in_clean'
-                         WHEN l.issue <> '' THEN 'excluded_caption'
-                         WHEN EXISTS (SELECT 1 FROM rejections r WHERE r.post_id=l.post_id)
-                            THEN 'rejected_by_feed'
-                         ELSE 'pending_photo_check' END AS state
-                FROM legacy_posts l LEFT JOIN posts p ON p.post_id=l.post_id;
             CREATE VIEW IF NOT EXISTS legacy_pending AS
                 SELECT post_id,url,caption,date,author FROM legacy_review
                 WHERE state='pending_photo_check';
@@ -123,6 +115,22 @@ class Store:
         if self.meta("group_id") != group_id:
             self.close()
             raise ValueError("Database belongs to a different Facebook group")
+        if self.meta("photo_only_policy") != "1":
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                self.db.execute("DROP VIEW IF EXISTS legacy_review")
+                self.db.execute("""
+                    CREATE VIEW legacy_review AS
+                        SELECT l.*,
+                            CASE WHEN p.post_id IS NOT NULL THEN 'in_clean'
+                                 WHEN EXISTS (
+                                     SELECT 1 FROM rejections r WHERE r.post_id=l.post_id
+                                     AND r.reason NOT IN ('thieu chu Han', 'blacklist', 'no_large_photo')
+                                 ) THEN 'rejected_by_feed'
+                                 ELSE 'pending_photo_check' END AS state
+                        FROM legacy_posts l LEFT JOIN posts p ON p.post_id=l.post_id
+                """)
+                self.set_meta("photo_only_policy", "1")
 
     def __enter__(self) -> "Store":
         return self

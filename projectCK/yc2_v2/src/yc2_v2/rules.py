@@ -3,6 +3,7 @@
 import re
 
 MIN_CHINESE_CHARS = 4
+PHOTO_FORMATS = frozenset({"jpg", "jpeg", "png", "webp", "gif", "avif"})
 
 SKIP_PATTERNS = [
     r"週[一二三四五六日末].{0,6}[課練]",

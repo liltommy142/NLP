@@ -7,7 +7,6 @@ from datetime import date
 
 from .models import Post
 from .parser import facebook_post_id, group_post_url_parts
-from .rules import should_skip_caption
 
 
 def _id_text(value: object, error: str) -> str:
@@ -81,8 +80,8 @@ def normalize_legacy(row: object, group_id: str) -> tuple[Post, str]:
     caption = row.get("caption")
     label = row.get("label")
     if caption is None or caption == "":
-        caption = label
-    if not isinstance(caption, str) or not caption.strip():
+        caption = "" if label is None else label
+    if not isinstance(caption, str):
         raise ValueError("invalid_caption")
     if label is not None and (not isinstance(label, str) or label.strip() != caption.strip()):
         raise ValueError("invalid_caption")
@@ -93,4 +92,4 @@ def normalize_legacy(row: object, group_id: str) -> tuple[Post, str]:
     if group != group_id:
         raise ValueError("outside_group")
     url = f"https://www.facebook.com/groups/{group}/posts/{pid}/"
-    return Post(pid, url, caption, posted, author.strip()), should_skip_caption(caption) or ""
+    return Post(pid, url, caption, posted, author.strip()), ""

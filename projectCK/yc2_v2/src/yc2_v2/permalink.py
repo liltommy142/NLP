@@ -54,6 +54,8 @@ def _match(node: dict[str, Any], group_id: str, candidate: Post) -> Post | None:
         return None
     story = nested_object(node, "comet_sections", "content", "story") or node
     caption = nested_object(story, "message").get("text")
+    if caption is None:
+        caption = ""
     if not isinstance(caption, str) or caption.split() != candidate.caption.split():
         return None
     author, date = extract_metadata(node)

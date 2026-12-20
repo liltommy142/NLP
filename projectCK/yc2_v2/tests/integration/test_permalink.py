@@ -86,7 +86,7 @@ class PermalinkTests(unittest.IsolatedAsyncioTestCase):
         media["__typename"] = "Video"
         self.assertIsNone(await self.check(item))
         media["__typename"] = "Photo"
-        media["image"]["width"] = 400
+        media["image"]["width"] = 0
         self.assertIsNone(await self.check(item))
 
     async def test_access_and_limits_override_earlier_evidence(self):

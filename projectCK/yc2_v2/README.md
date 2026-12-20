@@ -43,7 +43,7 @@ Chương trình cũng dừng khi đạt `group.target_posts`, hết việc đế
 - Khi bật dự phòng, chương trình tìm từ khóa nếu đã hết bảng tin hoặc đã đọc được trang hợp lệ nhưng cả lượt không gặp ID mới. Trong phiên tự động, chương trình giữ nguyên tab bảng tin và dùng tab thứ hai để tìm kiếm sau khi kiểm tra xong các URL của lượt đó.
 - Sau **3 từ khóa liên tiếp** không cho ID mới, tìm kiếm tạm ngừng 3.600 giây (log `search paused`). Khi dùng từ khóa dự phòng cho bảng tin, thời hạn này được lưu trong SQLite nên vẫn có hiệu lực khi chạy lại lệnh. Bảng tin và hàng chờ URL vẫn có thể tiếp tục.
 - Có 26 từ khóa thư pháp mặc định. Dùng `--keyword 楷書 --keyword 行書` để thay danh sách. Mỗi từ khóa được cuộn tối đa năm lần và tối đa `max_idle_scrolls`. Lấy mẫu chưa chứng minh đã hết bài. Ngoài thời hạn chung cho tìm kiếm dự phòng, từng từ khóa có lịch riêng. Nếu nhận được bài hợp lệ thì hoãn từ khóa đó 24 giờ, nếu chưa nhận được thì hoãn một giờ. Khi hết từ khóa đến hạn, tab kiểm tra URL có thể tiếp tục riêng.
-- Tab URL luân phiên mở bài V2 thiếu thông tin ảnh và bài cũ qua lọc caption. Chương trình đối chiếu nhóm, ID, caption, đính kèm và cả tác giả, ngày đăng khi Facebook trả về. `photo_backfilled` bổ sung thông tin ảnh cho bài V2 đã tính. `recovered` đưa bài cũ vào `posts` và tăng `complete_posts`.
+- Tab URL luân phiên mở bài V2 thiếu thông tin ảnh và bài từ kho cũ đang chờ kiểm tra ảnh. Chương trình đối chiếu nhóm, ID, caption, đính kèm và cả tác giả, ngày đăng khi Facebook trả về. `photo_backfilled` bổ sung thông tin ảnh cho bài V2 đã tính. `recovered` đưa bài cũ vào `posts` và tăng `complete_posts`.
 - Thông tin ảnh gồm chiều rộng và định dạng. Công cụ không đánh giá nội dung chữ trong ảnh. Kết quả `inconclusive` nghĩa là chưa đủ bằng chứng. Bài vẫn nằm trong kho và được hoãn 24 giờ. Lần sau ưu tiên URL chưa kiểm tra. Trường `review_queue.ready` trong `status` bằng `v2_unverified + pending_photo_check - deferred`. Ví dụ 4.087 bài V2 thiếu thông tin ảnh và 38.312 bài cũ đang chờ tạo thành 42.399 URL nếu chưa hoãn bài nào.
 
 ### Giới hạn mỗi lượt và cách chạy tiếp
@@ -81,7 +81,7 @@ Ví dụ minh họa khi lưu một bài rồi Facebook giới hạn phân trang.
 
 ### Bài đầu trang và giới hạn của Facebook
 
-Khi mở bảng tin, `workers`, `run` và `resume` đọc các bài nhúng trong HTML trước khi xử lý phản hồi phân trang. Công cụ đọc cả HTML ban đầu và nội dung còn lại trong trình duyệt, áp dụng cùng bộ lọc nhóm, ảnh, caption, tác giả và ngày. Bài hợp lệ được lưu ngay vào SQLite. Trùng ID chỉ tính một lần vào kho. HTML thiếu thông tin không tạo bản ghi loại vĩnh viễn và không làm thay đổi vị trí phân trang.
+Khi mở bảng tin, `workers`, `run` và `resume` đọc các bài nhúng trong HTML trước khi xử lý phản hồi phân trang. Công cụ đọc cả HTML ban đầu và nội dung còn lại trong trình duyệt, áp dụng cùng bộ lọc nhóm, ảnh, tác giả và ngày. Bài hợp lệ được lưu ngay vào SQLite. Trùng ID chỉ tính một lần vào kho. HTML thiếu thông tin không tạo bản ghi loại vĩnh viễn và không làm thay đổi vị trí phân trang.
 
 Nếu hai phiên đều thấy một bài nhúng nhưng chỉ phiên đầu ghi thêm bài, hãy xem số bài trùng của phiên sau. Bảng dưới đây giải thích các trường tương ứng trong `.runs/logs/crawler.jsonl`.
 
@@ -216,7 +216,7 @@ Mỗi tệp là **kho tổng hợp để kiểm kê**, gồm cả bài chờ xá
 - Bỏ `--both` để chỉ gộp nhóm trong `config.toml`. Thêm `--list` để xem nguồn mà không ghi dữ liệu. Mặc định quét thư mục cha `projectCK` đệ quy. Để bổ sung đường dẫn ở máy khác đã sao chép về, dùng `merge --both --root .. --root D:\BanSao\projectCK`. Khi truyền `--input` hoặc `--root`, chỉ các nguồn được chỉ định và kho SQLite đích được sử dụng.
 - Nguồn gồm JSONL, Duo `.runs/new_crawl/<group_id>/history.db` và `.runs/crawler.sqlite3` từ bản V2 khác. Nhật ký V1 chỉ có ID nên dùng JSONL của V1 để lấy nội dung. Bỏ qua thư mục `.runs` của V2 đang chạy khi quét. Lệnh đọc trực tiếp dữ liệu hiện có trong SQLite đích, gồm cả bài chưa xuất JSONL.
 - Trong `.runs/crawler.sqlite3`, truy vấn `SELECT * FROM all_posts` để xem toàn bộ bài hiện tại kèm `state`. Nếu có nhiều bản của cùng ID, bản trong `posts` được ưu tiên. Dữ liệu nhập từ ngoài chỉ bổ sung kho đối chiếu. Các bản ghi không đủ trường, mâu thuẫn ID hoặc sai nhóm bị loại khỏi tệp tổng hợp. Nguồn ban đầu được giữ nguyên.
-- `by_state` chia các ID duy nhất thành năm loại. `v2_with_photo` có thông tin ảnh, `v2_unverified` là bài V2 thiếu thông tin ảnh. Ba loại còn lại là `pending_photo_check`, `excluded_caption`, `rejected_by_feed` như trong bảng bên dưới. Tổng của năm loại bằng `rows` và `unique_known_ids` của nhóm đó.
+- `by_state` thống kê bài V2 có hoặc thiếu thông tin ảnh, bài kho cũ chờ kiểm tra ảnh và bài bị từ chối khi cào. Tổng các loại bằng `rows` và `unique_known_ids` của nhóm đó.
 - Với `--both`, nhóm phụ có SQLite riêng trong `.runs/groups/<group_id>/`. Mỗi nhóm xuất độc lập. Mỗi tệp chỉ được thay sau khi kiểm tra số lượng và bảo đảm mọi ID trong bản cũ vẫn còn. Nhóm rỗng không sinh tệp. Chạy lại `merge` sau khi có dữ liệu mới để cập nhật JSONL. Trong khi cào, view `all_posts` luôn phản ánh các trang đã ghi.
 
 ## Đối chiếu JSONL từ các bản YC2 trước
@@ -238,7 +238,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Nhập kho chưa thành công.' }
 
 Không truyền đường dẫn thì `import-legacy` dùng cùng danh sách tự động với `run`. Để chọn nguồn riêng, có thể lặp `--input` cho từng tệp và `--root` cho từng thư mục ở các bản checkout khác. Ví dụ `import-legacy --input .\archives\merged_posts_group_A.jsonl --root ..\yc2\.runs`. Khi quét đệ quy, chương trình bỏ qua thư mục dữ liệu của chính V2 hiện tại, log trong `.runs/logs`, môi trường ảo và thư mục Git. Các tệp JSONL khác định dạng có thể làm tăng `invalid_rows`.
 
-Kho lịch sử là kho tích lũy. Chương trình bỏ qua nội dung đã nhập theo SHA-256 (`unchanged_files`). Một tệp đổi tên vẫn có cùng nội dung. Xóa tệp gốc không xóa ID đã lưu. Một bản có caption hợp lệ có thể thay bản bị loại của cùng ID. Bài sạch đã có không bị ghi đè. Các dòng sai URL, ID mâu thuẫn, ngày sai hoặc thiếu metadata được đếm riêng. ID GraphQL được chuẩn hóa trước khi so với ID số trên URL.
+Kho lịch sử là kho tích lũy. Chương trình bỏ qua nội dung đã nhập theo SHA-256 (`unchanged_files`). Một tệp đổi tên vẫn có cùng nội dung. Xóa tệp gốc không xóa ID đã lưu. Bài sạch đã có không bị ghi đè. Các dòng sai URL, ID mâu thuẫn, ngày sai hoặc thiếu metadata được đếm riêng. ID GraphQL được chuẩn hóa trước khi so với ID số trên URL.
 
 ### Đọc kết quả
 
@@ -247,9 +247,9 @@ Kho lịch sử là kho tích lũy. Chương trình bỏ qua nội dung đã nh�
 | `complete_posts` | Trong `status` và kết quả nhập kho, đây là tổng số bài trong bảng `posts`. Chỉ số này được dùng cho mục tiêu 200.000 bài. |
 | `legacy.indexed` | Số ID duy nhất của nhóm trong kho JSONL đã nhập. |
 | `legacy.in_clean` | Số ID giao nhau giữa kho JSONL và `posts`, gồm cả bài đã có trước lần nhập. |
-| `legacy.pending_photo_check` | Qua lọc caption, đang chờ kiểm tra ảnh. Danh sách nằm trong view SQLite `legacy_pending`. |
-| `legacy.excluded_caption` | Chưa có trong `posts` và caption kho cũ bị loại. |
-| `legacy.rejected_by_feed` | Qua lọc caption cũ nhưng đã bị từ chối khi cào và chưa được chấp nhận lại. |
+| `legacy.pending_photo_check` | Đang chờ kiểm tra ảnh, gồm bài từng bị loại vì caption hoặc ảnh nhỏ. Danh sách nằm trong view SQLite `legacy_pending`. |
+| `legacy.excluded_caption` | Chỉ số cũ, bằng 0 với bộ lọc theo ảnh. |
+| `legacy.rejected_by_feed` | Bị từ chối khi cào theo điều kiện còn hiệu lực và chưa được chấp nhận lại. |
 | `legacy.recovered` | Số bài chuyển vào `posts` sau khi đã biết ID trong JSONL. Đây là một phần của `in_clean`. |
 | `unique_known_ids` | Số ID khác nhau trong hai kho, bằng `complete_posts + legacy.indexed - legacy.in_clean`. Gồm cả ID chưa đạt chuẩn. |
 
@@ -311,8 +311,8 @@ Lệnh `export` trả về đường dẫn đến thư mục vừa tạo. Với 
 ### Phạm vi kiểm định
 
 - Cấu hình mẫu dùng nhóm `322453387859386`. Cơ sở dữ liệu `.runs/crawler.sqlite3` chỉ dành cho một nhóm. Chuyển nhóm cần một thư mục dữ liệu riêng.
-- Bài phải có ID nhất quán với nhóm và URL, tác giả, ngày đăng `YYYY/MM/DD` theo UTC+7 và caption có ít nhất bốn chữ Hán–Nôm. Giữ năm mẫu loại trừ của giảng viên trong `reference/code.zip` và đếm thêm chữ Nôm ở các vùng Unicode mở rộng.
-- Chỉ nhận ảnh JPG, JPEG hoặc PNG từ CDN Facebook thuộc đính kèm của bài, rộng trên 400 pixel. Bỏ qua ảnh đại diện, bình luận, ảnh xem trước của video và bài chia sẻ lồng bên trong. **Xác minh ảnh chỉ dựa trên chiều rộng và định dạng do Facebook cung cấp**. Chương trình không tải ảnh để kiểm tra chữ hay nội dung. Bản xuất chỉ dùng thông tin đã lưu trong SQLite.
+- Bài phải có ID nhất quán với nhóm và URL, tác giả, ngày đăng `YYYY/MM/DD` theo UTC+7 và ảnh đính kèm. Caption được giữ nguyên và có thể để trống.
+- Nhận ảnh JPG, JPEG, PNG, WebP, GIF hoặc AVIF có thông tin kích thước từ CDN Facebook thuộc đính kèm của bài. Ảnh nhỏ cũng được tính. Bỏ qua ảnh đại diện, bình luận, ảnh xem trước của video và bài chia sẻ lồng bên trong. **Xác minh ảnh chỉ dựa trên chiều rộng và định dạng do Facebook cung cấp**. Chương trình không tải ảnh để kiểm tra chữ hay nội dung. Bản xuất chỉ dùng thông tin đã lưu trong SQLite.
 - Bài và cursor được ghi trong cùng giao dịch. Khi xuất, chương trình kiểm tra mọi bài trong `posts` và ghi các bài được chọn từ cùng một lần đọc SQLite. Nếu dữ liệu sai, kể cả ở bài sắp bị lọc ra, lệnh báo lỗi và giữ nguyên các bản xuất trước.
 - Lần mở đầu tiên tự thêm bảng thông tin ảnh vào SQLite cũ. Khi gặp lại bài đạt chuẩn, hệ thống cập nhật thông tin ảnh. Bản nâng cấp không tự khôi phục bài đã bỏ sót ở các lượt cào trước.
 

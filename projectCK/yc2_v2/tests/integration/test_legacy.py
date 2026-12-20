@@ -67,18 +67,18 @@ class LegacyTests(unittest.TestCase):
         self.db.set_cooldown(2000000000, "test")
         info = self.db.status()
         report = import_archives(self.db, [self.archive, copy])
-        self.assertEqual((report["added_ids"], report["duplicate_rows"], report["improved_ids"]), (3, 2, 1))
+        self.assertEqual((report["added_ids"], report["duplicate_rows"], report["improved_ids"]), (3, 2, 0))
         self.assertEqual(report["outside_group"], 1)
         self.assertEqual(self.db.status()["last_session"], info["last_session"])
         self.assertEqual(self.db.status()["cooldown_until"], info["cooldown_until"])
         self.assertEqual(self.db.count, before["complete_posts"])
         self.assertEqual(self.db.cursor(), ("", False))
-        self.assertEqual(self.db.legacy_status()["pending_photo_check"], 2)
-        self.assertEqual(self.db.legacy_status()["excluded_caption"], 1)
+        self.assertEqual(self.db.legacy_status()["pending_photo_check"], 3)
+        self.assertEqual(self.db.legacy_status()["excluded_caption"], 0)
         self.assertEqual(import_archives(self.db, [copy, self.archive])["unchanged_files"], 2)
         write(copy, post(1, caption="每日一字"), post(5))
         self.assertEqual(import_archives(self.db, [copy])["added_ids"], 1)
-        self.assertEqual(self.db.legacy_status()["pending_photo_check"], 3)
+        self.assertEqual(self.db.legacy_status()["pending_photo_check"], 4)
 
     def test_promotions_overlap_and_replay_keep_one_clean_record(self):
         self.db.commit_page(page(post(1), post(9)))
@@ -88,7 +88,7 @@ class LegacyTests(unittest.TestCase):
         self.assertEqual(report["legacy"]["recovered"], 0)
         self.assertEqual(self.db.status()["unique_known_ids"], 5)
         current = post(2, caption="書法新作品")
-        batch = page(post(1), current, post(5), rejected=(Rejection("3", "no_large_photo"),))
+        batch = page(post(1), current, post(5), rejected=(Rejection("3", "no_photo"),))
         result = self.db.commit_page(batch)
         self.assertEqual((result.duplicates, result.inserted, result.recovered, result.new_posts), (1, 2, 1, 1))
         self.assertEqual(result.legacy_matches, 2)
@@ -96,8 +96,8 @@ class LegacyTests(unittest.TestCase):
         replay = self.db.commit_page(batch)
         self.assertEqual((replay.duplicates, replay.inserted, replay.recovered, replay.new_posts), (3, 0, 0, 0))
         self.assertEqual(self.db.legacy_status(), {
-            "indexed": 4, "in_clean": 2, "recovered": 1, "pending_photo_check": 0,
-            "rejected_by_feed": 1, "excluded_caption": 1,
+            "indexed": 4, "in_clean": 2, "recovered": 1, "pending_photo_check": 1,
+            "rejected_by_feed": 1, "excluded_caption": 0,
         })
         self.assertEqual(self.db.status()["unique_known_ids"], 6)
         output = export_store(self.db, self.config.paths.exports) / "clean.jsonl"
@@ -106,11 +106,23 @@ class LegacyTests(unittest.TestCase):
         self.assertEqual(rows[2]["caption"], current.caption)
         self.assertTrue(all(tuple(row) == FIELDS for row in rows))
 
+    def test_existing_caption_and_size_rejections_return_to_photo_queue(self):
+        write(self.archive, post(1, caption=""), post(2), post(3))
+        import_archives(self.db, [self.archive])
+        with self.db.db:
+            self.db.db.execute("UPDATE legacy_posts SET issue='thieu chu Han' WHERE post_id='1'")
+            self.db.db.execute("DELETE FROM metadata WHERE key='photo_only_policy'")
+        self.db.commit_page(page(rejected=(Rejection("2", "no_large_photo"), Rejection("3", "no_photo"))))
+        with Store(self.config.paths.database, GROUP) as reopened:
+            self.assertEqual(reopened.legacy_status()["pending_photo_check"], 2)
+            self.assertEqual(reopened.legacy_status()["rejected_by_feed"], 1)
+            self.assertEqual(reopened.legacy_status()["excluded_caption"], 0)
+
     def test_invalid_or_unconfirmed_recovery_rolls_back_whole_page(self):
         write(self.archive, post(1).as_dict() | {"photo_width": 9999, "photo_format": "png"}, post(2))
         import_archives(self.db, [self.archive])
         for invalid in (replace(post(2), photo_width=None, photo_format=None),
-                        post(2, OTHER), post(2, caption="每日一字")):
+                        post(2, OTHER), post(2, caption=b"invalid")):
             with self.assertRaises(ValueError):
                 self.db.commit_page(page(post(1), invalid))
             self.assertEqual(self.db.count, 0)
@@ -194,14 +206,14 @@ class LegacyTests(unittest.TestCase):
         write(self.archive, post(1), post(1), post(2), post(3), post(4, caption="書"), post(5))
         first = replace(post(1, caption="新書法作品"), photo_width=None, photo_format=None)
         plan = self.db.start_session(5317, 100, 30)
-        self.db.commit_page(page(first, post(2), post(6), rejected=(Rejection("5", "no_large_photo"),)))
+        self.db.commit_page(page(first, post(2), post(6), rejected=(Rejection("5", "no_photo"),)))
         self.db.finish_session(plan.session_id, SessionState.STOPPED, "Interrupted")
         before = self.db.status()
         self.assertEqual(self.command("merge"), 0)
         report = json.loads(self.output.getvalue())
         self.assertEqual(report["by_state"], {
-            "v2_with_photo": 2, "v2_unverified": 1, "pending_photo_check": 1,
-            "excluded_caption": 1, "rejected_by_feed": 1,
+            "v2_with_photo": 2, "v2_unverified": 1, "pending_photo_check": 2,
+            "rejected_by_feed": 1,
         })
         self.assertEqual((report["rows"], report["complete_posts"]), (6, 3))
         path = Path(report["output"])

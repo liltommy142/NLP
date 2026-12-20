@@ -70,7 +70,9 @@ class LandingTests(unittest.TestCase):
             story("4", kind="Video"), story("5") | {"actors": []}, story("6") | {"creation_time": None},
             story("7") | {"post_id": "8"}, None,
         ])
-        self.assertEqual(parse_landing([relay(feed)], GROUP), ParsedPage((), (), None, False, True))
+        result = parse_landing([relay(feed)], GROUP)
+        self.assertEqual([post.post_id for post in result.posts], ["1", "2", "3"])
+        self.assertFalse(result.rejections)
 
     def test_conflicting_authors_are_inconclusive_for_the_whole_page(self):
         first = payload([story("1")])
