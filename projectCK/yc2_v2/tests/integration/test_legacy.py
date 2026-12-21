@@ -18,6 +18,7 @@ from yc2_v2.export import export_store
 from yc2_v2.legacy import import_archives, preview_archives, sources
 from yc2_v2.models import FIELDS, ParsedPage, Post, Rejection, SessionState
 from yc2_v2.storage import Store
+from yc2_v2.workers import next_review
 
 
 GROUP = "322453387859386"
@@ -79,6 +80,28 @@ class LegacyTests(unittest.TestCase):
         write(copy, post(1, caption="每日一字"), post(5))
         self.assertEqual(import_archives(self.db, [copy])["added_ids"], 1)
         self.assertEqual(self.db.legacy_status()["pending_photo_check"], 4)
+
+    def test_trusted_import_accepts_previously_indexed_posts_without_photo_evidence(self):
+        self.db.commit_page(page(post(1), cursor="saved"), source="feed_chronological")
+        write(self.archive, post(1), post(2), post(3, OTHER))
+        self.command("import-legacy", "--input", self.archive)
+        self.output.seek(0)
+        self.output.truncate()
+        args = ("import-legacy", "--input", self.archive, "--trust-archive")
+        self.command(*args, "--dry-run")
+        self.assertEqual(json.loads(self.output.getvalue())["complete_posts"], 2)
+        self.assertEqual(self.db.count, 1)
+        self.command(*args)
+        self.command(*args)
+        status = self.db.status()
+        self.assertEqual(status["complete_posts"], 2)
+        self.assertEqual(status["unique_known_ids"], 2)
+        self.assertEqual(status["review_queue"]["trusted_without_photo"], 1)
+        self.assertEqual(status["review_queue"]["ready"], 0)
+        self.assertIsNone(next_review(self.db))
+        self.assertEqual(self.db.cursor("feed_chronological"), ("saved", False))
+        output = export_store(self.db, self.config.paths.exports, verified_only=True) / "clean.jsonl"
+        self.assertEqual([json.loads(line)["post_id"] for line in output.read_text().splitlines()], ["1"])
 
     def test_promotions_overlap_and_replay_keep_one_clean_record(self):
         self.db.commit_page(page(post(1), post(9)))

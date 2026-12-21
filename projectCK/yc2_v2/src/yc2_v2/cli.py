@@ -282,14 +282,16 @@ def execute(args: argparse.Namespace) -> int:
     if args.command == "merge":
         return merge(config, args)
     if args.command == "import-legacy":
+        if args.trust_archive and (not args.input or args.root):
+            raise ValueError("--trust-archive requires explicit --input JSONL files")
         paths = sources(config, args.input, args.root)
         if not paths:
             raise ValueError("No legacy JSONL files found. Specify --input FILE or --root FOLDER.")
         if args.dry_run:
-            _print(preview_archives(config, paths))
+            _print(preview_archives(config, paths, trust_archive=args.trust_archive))
             return 0
         with WriterLock(config.paths.session), Store(config.paths.database, config.group_id) as store:
-            _print(import_archives(store, paths))
+            _print(import_archives(store, paths, trust_archive=args.trust_archive))
         return 0
     with Store(config.paths.database, config.group_id) as store:
         if args.command == "status":
@@ -343,6 +345,8 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument("--input", type=Path, action="append", help="Specific archive (repeatable)")
         command.add_argument("--root", type=Path, action="append", help="Scan a folder recursively (repeatable)")
     legacy.add_argument("--dry-run", action="store_true", help="Report projected counts on a temporary snapshot")
+    legacy.add_argument("--trust-archive", action="store_true",
+                        help="Accept records in explicit JSONL inputs without revisiting their URLs")
     doctor_cmd = commands.add_parser("doctor")
     doctor_cmd.add_argument("--show", action="store_true")
     run = commands.add_parser("run")

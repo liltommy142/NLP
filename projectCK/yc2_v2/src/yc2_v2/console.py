@@ -225,7 +225,8 @@ class Console:
         header = "⏸ Tạm dừng · " if paused else "✅ "
         self.write(f"{header}{_reason(reason)} · Tổng {_number(status['complete_posts'])}/{_number(goal)} bài")
         queue = status["review_queue"]
-        self.write(f"📋 Chờ kiểm tra ảnh · V2 {_number(queue['v2_unverified'])}"
+        needs_review = queue["v2_unverified"] - queue.get("trusted_without_photo", 0)
+        self.write(f"📋 Chờ kiểm tra ảnh · V2 {_number(needs_review)}"
                    f" · Kho cũ {_number(queue['pending_photo_check'])}")
         if status["cooldown_until"] > time.time():
             until = datetime.fromtimestamp(status["cooldown_until"])

@@ -46,6 +46,8 @@ Sau lượt thử, chạy cả hai nhóm liên tục theo tiến độ và giớ
 
 Thêm `--group A` hoặc `--group B` vào lệnh `duo.py` để chỉ xử lý một nhóm. Tệp xuất của nhóm A là `posts_322453387859386.jsonl` và của nhóm B là `posts_410695995676821.jsonl`, mỗi tệp nằm trong `exports/` của nhóm đó. Để bổ sung lịch sử từ JSONL, dừng crawler rồi chạy `duo.py import-legacy --group A --input <đường-dẫn-JSONL>` bằng Python ở trên. V2 đối chiếu ID và đưa bài lịch sử vào hàng chờ xác minh.
 
+Với file đã được kiểm tra và chấp nhận làm dữ liệu đầu vào, thêm `--trust-archive` khi nhập để các bài hợp lệ trong file được tính ngay vào mục tiêu và bỏ qua hàng chờ kiểm tra URL. Tùy chọn này cũng áp dụng cho file đã nhập trước đó. Dùng `export` để xuất cả các bài này. `export --verified-only` chỉ xuất các bài có thông tin ảnh trong SQLite.
+
 ## Kiểm thử ngoại tuyến
 
 ```powershell

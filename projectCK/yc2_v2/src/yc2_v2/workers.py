@@ -61,6 +61,7 @@ def next_review(store: Store) -> tuple[str, Post] | None:
             SELECT p.post_id,p.url,p.caption,p.date,p.author FROM {pool} p
             LEFT JOIN worker_retry r ON r.kind='url' AND r.task=p.post_id
             WHERE NOT EXISTS (SELECT 1 FROM photo_evidence WHERE post_id=p.post_id)
+              AND NOT EXISTS (SELECT 1 FROM trusted_archive_posts WHERE post_id=p.post_id)
               AND (r.task IS NULL OR r.retry_after<=?)
             ORDER BY r.retry_after LIMIT 1
         """, (time.time(),)).fetchone()

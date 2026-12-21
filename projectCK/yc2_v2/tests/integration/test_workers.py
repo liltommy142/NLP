@@ -59,7 +59,8 @@ class WorkersTests(unittest.TestCase):
 
     def test_queues_survive_reopen_and_preserve_feed(self):
         self.assertEqual(self.store.status()["review_queue"], {
-            "v2_unverified": 1, "pending_photo_check": 2, "deferred": 0, "ready": 3})
+            "v2_unverified": 1, "pending_photo_check": 2, "trusted_without_photo": 0,
+            "deferred": 0, "ready": 3})
         pool, old = next_review(self.store)
         self.assertEqual(pool, "posts")
         self.assertEqual(commit_review(self.store, pool, old, post(1)), "photo_backfilled")

@@ -42,6 +42,9 @@ class Store:
                 width INTEGER NOT NULL,
                 format TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS trusted_archive_posts(
+                post_id TEXT PRIMARY KEY REFERENCES posts(post_id)
+            );
             CREATE TABLE IF NOT EXISTS rejections(
                 post_id TEXT NOT NULL,
                 reason TEXT NOT NULL,
@@ -340,15 +343,24 @@ class Store:
 
     def review_queue(self, pending: int, clean: int) -> dict[str, int]:
         unverified = clean - self.db.execute("SELECT count(*) FROM photo_evidence").fetchone()[0]
+        trusted = self.db.execute("""
+            SELECT count(*) FROM trusted_archive_posts t
+            WHERE NOT EXISTS (SELECT 1 FROM photo_evidence e WHERE e.post_id=t.post_id)
+        """).fetchone()[0]
         sleeping = self.db.execute("""
             SELECT count(*) FROM worker_retry r
             WHERE kind='url' AND retry_after>? AND (
-                EXISTS (SELECT 1 FROM posts WHERE post_id=r.task)
+                EXISTS (
+                    SELECT 1 FROM posts p WHERE p.post_id=r.task
+                    AND NOT EXISTS (SELECT 1 FROM photo_evidence e WHERE e.post_id=p.post_id)
+                    AND NOT EXISTS (SELECT 1 FROM trusted_archive_posts t WHERE t.post_id=p.post_id)
+                )
                 OR EXISTS (SELECT 1 FROM legacy_pending WHERE post_id=r.task)
             )
         """, (time.time(),)).fetchone()[0]
         return {"v2_unverified": unverified, "pending_photo_check": pending,
-                "deferred": sleeping, "ready": pending + unverified - sleeping}
+                "trusted_without_photo": trusted, "deferred": sleeping,
+                "ready": pending + unverified - trusted - sleeping}
 
     def status(self) -> dict[str, object]:
         # An ID may move from pending to clean while another process reads status.
