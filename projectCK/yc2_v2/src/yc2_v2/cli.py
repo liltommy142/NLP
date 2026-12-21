@@ -299,7 +299,8 @@ def execute(args: argparse.Namespace) -> int:
         elif args.command == "validate":
             _print(validate_store(store, verified_only=args.verified_only))
         elif args.command == "export":
-            print(export_store(store, config.paths.exports, verified_only=args.verified_only))
+            print(export_store(store, config.paths.exports, verified_only=args.verified_only,
+                               group_filename=args.group_filename))
         return 0
 
 
@@ -314,6 +315,8 @@ def parser() -> argparse.ArgumentParser:
     for name in ("validate", "export"):
         commands.add_parser(name).add_argument(
             "--verified-only", action="store_true", help="Select only posts with verified photo evidence")
+    commands.choices["export"].add_argument("--group-filename", action="store_true",
+                                          help="Name the exported JSONL posts_<group_id>.jsonl")
     commands.add_parser("backup", help="Back up the primary and secondary stores and test restoration")
     check = commands.add_parser("check-backup", help="Test restoring a snapshot without replacing live data")
     check.add_argument("folder", type=Path)

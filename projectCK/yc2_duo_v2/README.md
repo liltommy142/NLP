@@ -37,11 +37,14 @@ Sau lượt thử, chạy cả hai nhóm liên tục theo tiến độ và giớ
 
 ```powershell
 & $py -X utf8 -u .\duo.py status
+& $py -X utf8 -u .\duo.py sync
 & $py -X utf8 -u .\duo.py validate --verified-only
 & $py -X utf8 -u .\duo.py export --verified-only
 ```
 
-Thêm `--group A` hoặc `--group B` vào lệnh `duo.py` để chỉ xử lý một nhóm. Tệp xuất nằm trong `exports/` của riêng nhóm đó. Để bổ sung lịch sử từ JSONL, dừng crawler rồi chạy `duo.py import-legacy --group A --input <đường-dẫn-JSONL>` bằng Python ở trên. V2 đối chiếu ID và đưa bài lịch sử vào hàng chờ xác minh.
+`sync` cập nhật hai file tổng `posts_<group_id>.jsonl` cạnh `duo.py` từ một lần đọc SQLite của từng nhóm. Có thể chạy trong lúc cào. Khi lệnh cào thoát, Duo cũng tự đồng bộ file tổng. Các bản xuất `--verified-only` vẫn dùng để nộp bài có thông tin ảnh.
+
+Thêm `--group A` hoặc `--group B` vào lệnh `duo.py` để chỉ xử lý một nhóm. Tệp xuất của nhóm A là `posts_322453387859386.jsonl` và của nhóm B là `posts_410695995676821.jsonl`, mỗi tệp nằm trong `exports/` của nhóm đó. Để bổ sung lịch sử từ JSONL, dừng crawler rồi chạy `duo.py import-legacy --group A --input <đường-dẫn-JSONL>` bằng Python ở trên. V2 đối chiếu ID và đưa bài lịch sử vào hàng chờ xác minh.
 
 ## Kiểm thử ngoại tuyến
 

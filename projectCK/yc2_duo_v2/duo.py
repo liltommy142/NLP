@@ -11,6 +11,9 @@ from pathlib import Path
 from yc2_v2.browser import load_cookies
 from yc2_v2.cli import parser as v2_parser
 from yc2_v2.config import load_config
+from yc2_v2.checkpoint import WriterLock
+from yc2_v2.export import export_merged
+from yc2_v2.storage import Store
 
 
 ROOT = Path(__file__).resolve().parent
@@ -84,17 +87,36 @@ def run_groups(commands):
     return int(any(results.values()))
 
 
+def sync_totals(configs):
+    failed = False
+    for label, config in configs.items():
+        try:
+            with WriterLock(config.paths.session / "totals"), Store(config.paths.database, config.group_id) as store:
+                with store.db:
+                    store.db.execute("BEGIN")
+                    result = export_merged(store, ROOT, store.status()["unique_known_ids"], group_filename=True)
+            print(f"[{label}] {result['rows']:,} ID | {result['output'] or 'Kho trống'}", flush=True)
+        except (OSError, ValueError) as error:
+            print(f"[{label}] Không đồng bộ được file tổng: {error}", file=sys.stderr)
+            failed = True
+    return int(failed)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("run", "status", "stats", "plan", "doctor", "validate", "export",
-                                            "backup", "import-legacy"))
+                                            "backup", "import-legacy", "sync"))
     parser.add_argument("--group", choices=("A", "B", "both"), default="both")
     parser.add_argument("--once", action="store_true", help="run one workers batch per group")
     args, options = parser.parse_known_args(argv)
     if args.once and args.command != "run":
         parser.error("--once only applies to run")
+    if args.command == "sync" and options:
+        parser.error("sync only accepts --group")
     labels = list(GROUPS) if args.group == "both" else [args.group]
     command = "workers" if args.command == "run" else args.command
+    if command == "export":
+        options = ["--group-filename", *options]
     if args.command == "run" and not args.once:
         options = ["--auto", "--wait-on-limit", *options]
     if args.command == "run":
@@ -112,6 +134,8 @@ def main(argv=None):
             if config.group_id != group_id:
                 raise ValueError(f"Group {label} must use Facebook group {group_id}")
             configs[label] = config
+            if command == "sync":
+                continue
             forwarded = ["--config", str(path), command, *options]
             v2_parser().parse_args(forwarded)
             commands[label] = [sys.executable, "-X", "utf8", "-u", "-m", "yc2_v2", *forwarded]
@@ -119,7 +143,13 @@ def main(argv=None):
             raise ValueError("Each group must use a separate runs directory")
         if command in {"workers", "doctor"}:
             check_accounts(configs)
-        return run_groups(commands)
+        if command == "sync":
+            return sync_totals(configs)
+        result = run_groups(commands)
+        if command == "workers":
+            sync_result = sync_totals(configs)
+            return result or sync_result
+        return result
     except (OSError, ValueError) as error:
         print(f"YC2 Duo V2: {error}", file=sys.stderr)
         return 1

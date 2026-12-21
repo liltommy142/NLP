@@ -50,13 +50,13 @@ def validate_store(
     }
 
 
-def export_store(store: Store, folder: Path, *, verified_only: bool = False) -> Path:
+def export_store(store: Store, folder: Path, *, verified_only: bool = False, group_filename: bool = False) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     destination = folder / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     with TemporaryDirectory(dir=folder) as temporary:
         stage = Path(temporary) / "export"
         stage.mkdir()
-        output = stage / "clean.jsonl"
+        output = stage / (f"posts_{store.group_id}.jsonl" if group_filename else "clean.jsonl")
         with output.open("w", encoding="utf-8", newline="\n") as stream:
             report = validate_store(store, output=stream, verified_only=verified_only)
             if verified_only and report["empty"]:
@@ -71,10 +71,11 @@ def export_store(store: Store, folder: Path, *, verified_only: bool = False) -> 
     return destination
 
 
-def export_merged(store: Store, folder: Path, expected: int) -> dict[str, object]:
+def export_merged(store: Store, folder: Path, expected: int, *, group_filename: bool = False) -> dict[str, object]:
     """Publish one cumulative, five-field archive per group under the writer lock."""
     folder.mkdir(parents=True, exist_ok=True)
-    destination = folder / f"all_posts_{store.group_id}.jsonl"
+    prefix = "posts" if group_filename else "all_posts"
+    destination = folder / f"{prefix}_{store.group_id}.jsonl"
     if destination.is_symlink():
         raise ValueError("Refusing to replace a linked archive")
     if expected == 0 and not destination.exists():
