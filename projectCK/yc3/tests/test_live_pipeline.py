@@ -74,6 +74,23 @@ class FeedTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ResumeTests(unittest.TestCase):
+    def test_scroll_cap_completes_even_without_posts_and_updates_existing_checkpoint(self):
+        with TemporaryDirectory() as root:
+            database = Path(root) / "yc3.sqlite3"
+            report = {"status": "incomplete", "stop_reason": "scroll_limit", "hit_scroll_limit": True}
+            with closing(Store(database)) as store:
+                store.add_users([{"user_id": USER, "user_link": LINK}])
+                other_error = {"status": "incomplete", "stop_reason": "pagination_stalled", "hit_scroll_limit": False}
+                self.assertEqual(store.finish(USER, other_error, 30, set()), "incomplete")
+                self.assertEqual(store.finish(USER, report, 30, set()), "capped_complete")
+                with store.db:
+                    store.db.execute("UPDATE users SET crawl_state='incomplete' WHERE user_id=?", (USER,))
+            with closing(Store(database)) as store:
+                row = store.users(USER)[0]
+                self.assertEqual(row["crawl_state"], "capped_complete")
+                self.assertEqual(row["post_number"], 0)
+                self.assertEqual(row["hit_scroll_limit"], 1)
+
     def test_partial_feed_exports_observed_count_and_reuses_scores(self):
         with TemporaryDirectory() as root:
             database = Path(root) / "yc3.sqlite3"
@@ -87,6 +104,7 @@ class ResumeTests(unittest.TestCase):
             with closing(Store(database)) as store:
                 row = store.users(USER)[0]
                 self.assertEqual(row["post_number"], 12)
+                self.assertEqual(row["crawl_state"], "capped_complete")
                 self.assertEqual(row["hit_scroll_limit"], 1)
                 self.assertEqual(row["scroll_budget"], 3)
 

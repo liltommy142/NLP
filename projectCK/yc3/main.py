@@ -624,7 +624,7 @@ def main():
     live.add_argument("--cookies", type=Path, default=COOKIE_FILE)
     live.add_argument("--member-url", help="Chạy thử với một URL thành viên trong nhóm")
     live.add_argument("--member-limit", type=int, help="Giới hạn số thành viên khi chạy thử")
-    live.add_argument("--member-scrolls", type=int, default=100)
+    live.add_argument("--member-scrolls", type=int, help="Giới hạn cuộn Members khi chạy thử")
     live.add_argument("--post-scrolls", type=int, default=30)
     phases = live.add_mutually_exclusive_group()
     phases.add_argument("--collect-only", action="store_true", help="Chỉ thu thập, giữ kết quả JSONL hiện tại")
@@ -647,7 +647,7 @@ def main():
     if not args.crawl and any((args.collect_only, args.ocr_only, args.member_url, args.member_limit is not None)):
         parser.error("Các tùy chọn thu thập và OCR yêu cầu --crawl")
     if args.crawl and (
-        args.member_scrolls < 0 or args.post_scrolls < 0
+        (args.member_scrolls is not None and args.member_scrolls < 0) or args.post_scrolls < 0
         or (args.member_limit is not None and args.member_limit < 1)
         or (args.member_url and args.member_limit)
         or (args.ocr_only and (args.member_url or args.member_limit))

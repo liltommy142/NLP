@@ -6,6 +6,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
+TERMINAL_CRAWL_STATES = {"complete", "no_posts"}
+FINISHED_CRAWL_STATES = TERMINAL_CRAWL_STATES | {"capped_complete"}
+
+
 def source_signature(post):
     photos = [urlsplit(url).path for url in post.get("image_urls", [])]
     return json.dumps([post["caption"], sorted(set(photos))], ensure_ascii=False)
@@ -41,16 +45,22 @@ class Store:
                 PRIMARY KEY (user_id, post_id)
             );
         """)
+        with self.db:
+            self.db.execute("""
+                UPDATE users SET crawl_state='capped_complete'
+                WHERE crawl_state='incomplete' AND hit_scroll_limit=1
+            """)
 
     def close(self):
         self.db.close()
 
     def add_users(self, members):
         with self.db:
-            self.db.executemany(
+            added = self.db.executemany(
                 "INSERT OR IGNORE INTO users(user_id, user_link) VALUES(?, ?)",
                 [(member["user_id"], member["user_link"]) for member in members],
-            )
+            ).rowcount
+        return added
 
     def users(self, user_id=None):
         if user_id is not None:
@@ -86,9 +96,9 @@ class Store:
             """, (user_id, user_id))
 
     def finish(self, user_id, report, budget, seen):
-        complete = report["status"] in {"complete", "no_posts"}
+        crawl_state = report["status"]
         with self.db:
-            if complete:
+            if crawl_state in TERMINAL_CRAWL_STATES:
                 obsolete = [
                     (user_id, row["post_id"])
                     for row in self.db.execute("SELECT post_id FROM posts WHERE user_id=?", (user_id,))
@@ -98,11 +108,14 @@ class Store:
             count = self.db.execute(
                 "SELECT count(*) FROM posts WHERE user_id=? AND contains_han=1", (user_id,)
             ).fetchone()[0]
+            if crawl_state == "incomplete" and report["hit_scroll_limit"]:
+                crawl_state = "capped_complete"
             self.db.execute("""
                 UPDATE users SET crawl_state=?,post_number=?,hit_scroll_limit=?,stop_reason=?,
                 scroll_budget=?,ocr_status=NULL,percent=NULL WHERE user_id=?
-            """, (report["status"], count, report["hit_scroll_limit"],
+            """, (crawl_state, count, report["hit_scroll_limit"],
                   report["stop_reason"], budget if report["hit_scroll_limit"] else 0, user_id))
+        return crawl_state
 
     def han_posts(self, user_id):
         return self.db.execute(

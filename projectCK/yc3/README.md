@@ -20,11 +20,15 @@ python main.py --crawl --ocr-only
 
 Dùng `--show` để theo dõi Chromium. Dùng `--member-limit 3` hoặc `--member-url URL` với một đường dẫn `--database` riêng khi chạy thử. Mặc định các lượt thử này xuất `data/result-sample.jsonl`. Chế độ `--input` vẫn hỗ trợ file JSON có ảnh cục bộ.
 
+Lượt `--crawl` in tiến độ ngay khi quét được thêm URL, lúc bắt đầu duyệt từng thành viên, và trước mỗi bài cần gửi OCR. Để vừa xem vừa lưu log, tạo thư mục `data` nếu cần rồi chạy `python -u main.py --crawl 2>&1 | tee -a data/run.log`.
+
 ## Tiến độ và kết quả
 
-SQLite lưu URL thành viên, các bài đã xác minh, trạng thái thu thập, số đếm và điểm OCR hoàn tất. Chạy lại với cùng SQLite sẽ bỏ qua feed đã kết thúc, duyệt lại luồng trang thành viên còn dang dở với giới hạn cuộn tăng dần nếu lần trước chạm giới hạn, loại trùng bài và dùng lại điểm OCR hợp lệ. Trình duyệt tạo request theo luồng cuộn bình thường. Các bài đã lưu vẫn được giữ nếu phiên bị gián đoạn.
+SQLite lưu URL thành viên, các bài đã xác minh, trạng thái thu thập, số đếm và điểm OCR hoàn tất. Lệnh chính mở lại trang Members từ đầu để tìm URL mới, rồi bỏ qua feed đã xác nhận kết thúc. Với thành viên còn dang dở, chương trình duyệt lại từ đầu feed với giới hạn tăng dần nếu lần trước chạm giới hạn, loại trùng bài và dùng lại điểm OCR hợp lệ. Trình duyệt tạo request theo luồng cuộn bình thường. Các bài đã lưu vẫn được giữ nếu phiên bị gián đoạn.
 
-`--member-scrolls` và `--post-scrolls` đặt ngân sách cuộn trong một lượt. Trang Members hết link mới chỉ xác nhận đã thu được các URL quan sát được trong lượt. Với feed bài viết, YC3 xác nhận hoàn tất khi chuỗi đã nối gặp `has_next_page: false`. Nếu chạm giới hạn cuộn, `hit_scroll_limit` được lưu trong SQLite và `post_number` là số bài có chữ Hán đã đếm được. Các trường hợp này vẫn có thể xuất nếu các bài đã thu được chấm xong và đáp ứng ngưỡng.
+Khi một thành viên chạm giới hạn cuộn, YC3 đánh dấu `capped_complete` và bỏ qua feed này ở các lượt sau, kể cả khi chưa đếm được bài có caption chữ Hán. SQLite giữ cờ `hit_scroll_limit` và số bài đã đếm được. OCR vẫn xử lý tất cả bài đủ điều kiện trong số đã thu.
+
+Mặc định YC3 cuộn Members tới khi năm lượt liên tiếp không xuất hiện URL mới. `--member-scrolls` đặt giới hạn tùy chọn khi chạy thử, còn `--post-scrolls` đặt ngân sách cuộn feed cho mỗi thành viên. Việc hết URL mới chỉ xác nhận các URL quan sát được trong lượt. Với feed bài viết, YC3 xác nhận hoàn tất khi chuỗi đã nối gặp `has_next_page: false`. Nếu chạm giới hạn cuộn, `hit_scroll_limit` được lưu trong SQLite và `post_number` là số bài có chữ Hán đã đếm được. Các trường hợp này vẫn có thể xuất nếu các bài đã thu được chấm xong và đáp ứng ngưỡng.
 
 ```sql
 SELECT user_link, post_number, stop_reason
