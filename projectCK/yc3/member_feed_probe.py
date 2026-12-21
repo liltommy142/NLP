@@ -6,7 +6,7 @@ import json
 import re
 from collections import Counter, deque
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.async_api import Error as BrowserError
 from playwright.async_api import async_playwright
@@ -26,6 +26,50 @@ def member_ids(url):
     return match.groups()
 
 
+def request_cursor(body):
+    """Read cursor evidence from GraphQL variables, including nested input."""
+    if not body:
+        return "unavailable", None, []
+
+    try:
+        if body.lstrip().startswith("{"):
+            request = json.loads(body)
+            variables = request.get("variables", {})
+        else:
+            fields = parse_qs(body)
+            variables = json.loads(fields.get("variables", ["{}"])[0])
+    except ValueError:
+        return "unavailable", None, []
+
+    if not isinstance(variables, dict):
+        return "unavailable", None, []
+
+    stack = [((), variables)]
+    hints = []
+    candidates = []
+    while stack:
+        prefix, value = stack.pop()
+        if not isinstance(value, dict):
+            continue
+        for key, child in value.items():
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", key):
+                continue
+            field = (*prefix, key)
+            normalized = key.replace("_", "").lower()
+            if normalized in {"after", "cursor", "aftercursor", "endcursor", "paginationcursor", "pagecursor"}:
+                hints.append(".".join(field))
+                if child is None or isinstance(child, str) and child:
+                    candidates.append(child)
+            if isinstance(child, dict):
+                stack.append((field, child))
+
+    distinct = set(candidates)
+    if len(distinct) != 1:
+        return "unavailable", None, hints
+    cursor = distinct.pop()
+    return ("initial" if cursor is None else "continuation"), cursor, hints
+
+
 class FeedReport:
     def __init__(self, group_id, user_id):
         self.group_id = group_id
@@ -34,8 +78,12 @@ class FeedReport:
         self.rejections = Counter()
         self.posts = {}
         self.page_flags = []
+        self.end_cursors = Counter()
+        self.request_cursors = Counter()
+        self.cursor_sources = Counter()
+        self.cursor_fields = Counter()
 
-    def read(self, body):
+    def read(self, body, request_body=None):
         self.counts["graphql_responses"] += 1
         payloads, errors = decode_payloads(body)
         self.counts["decode_errors"] += errors
@@ -50,7 +98,16 @@ class FeedReport:
                     continue
 
                 self.counts["member_feed_pages"] += 1
-                has_next = nested_object(feed, "page_info").get("has_next_page")
+                page_info = nested_object(feed, "page_info")
+                has_next = page_info.get("has_next_page")
+                cursor_source, cursor, fields = request_cursor(request_body)
+                self.cursor_fields.update(fields)
+                self.cursor_sources[cursor_source] += 1
+                if cursor is not None:
+                    self.request_cursors[cursor] += 1
+                end_cursor = page_info.get("end_cursor")
+                if isinstance(end_cursor, str) and end_cursor:
+                    self.end_cursors[end_cursor] += 1
                 self.page_flags.append(has_next if type(has_next) is bool else None)
                 edges = feed.get("edges")
                 if not isinstance(edges, list):
@@ -86,6 +143,19 @@ class FeedReport:
             "rejections": dict(self.rejections),
             "statuses": dict(Counter(post["status"] for post in self.posts.values())),
             "has_next_page_observed": self.page_flags,
+            "pagination": {
+                "request_cursor_fields": dict(self.cursor_fields),
+                "initial_requests_observed": self.cursor_sources["initial"],
+                "continuation_requests_observed": self.cursor_sources["continuation"],
+                "pages_without_request_cursor_evidence": self.cursor_sources["unavailable"],
+                "distinct_end_cursors": len(self.end_cursors),
+                "repeated_end_cursors": sum(count - 1 for count in self.end_cursors.values()),
+                "continuations_matching_an_observed_end_cursor": sum(
+                    count for cursor, count in self.request_cursors.items()
+                    if cursor in self.end_cursors
+                ),
+                "terminal_pages_observed": self.page_flags.count(False),
+            },
             "stop_reason": stop_reason,
         }
 
@@ -137,7 +207,7 @@ async def observe_member(page, url, max_scrolls):
                 response = responses.popleft()
                 try:
                     body = await asyncio.wait_for(response.text(), timeout=5)
-                    report.read(body)
+                    report.read(body, response.request.post_data)
                 except (BrowserError, TimeoutError, UnicodeError, RecursionError):
                     report.counts["read_errors"] += 1
 
