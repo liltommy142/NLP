@@ -384,7 +384,7 @@ def main():
         boxes = qwen(image64, mime)
     sources[primary] = analyze(boxes, label, width, height)
 
-    score = 100 * sources[primary][0] / len(label)
+    score = 100 * sum(end - start for start, end in sources[primary][1]) / len(label)
     if args.gemini_with_qwen or (score < REVIEW_THRESHOLD and
                                not (args.offline or args.qwen_only or args.qwen_token_plan)):
         model = os.environ.get("GEMINI_MODEL", "").strip() or "gemini-2.5-flash"
@@ -398,17 +398,18 @@ def main():
         for (start, end), item in sources[name][1].items():
             if all(end <= a or b <= start for a, b in merged):
                 merged[start, end] = item
-    matched = max(sources[ranked[0]][0], sum(end - start for start, end in merged))
-    percentage = 100 * matched / len(label)
-    complete_boxes = sum(end - start for start, end in merged) == len(label)
+    boxed = sum(end - start for start, end in merged)
+    percentage = round(100 * boxed / len(label), 4)
+    complete_boxes = boxed == len(label)
     status = "review_required"
     if args.offline:
         status = "offline_trial"
     elif complete_boxes:
         status = "ready_for_spot_check"
     record.update(
-        percentage=round(percentage, 4),
-        verify=percentage > REVIEW_THRESHOLD,
+        percentage=percentage,
+        verify=(percentage > REVIEW_THRESHOLD and bool(merged)
+                and record.get("review_status") not in ("incorrect", "needs_edit")),
         ground_truth=[merged[span] for span in sorted(merged)],
         ocr_status=status,
         ocr_evidence={name: sources[name][2] for name in ranked},

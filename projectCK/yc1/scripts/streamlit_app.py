@@ -194,56 +194,112 @@ class OpenGraph(HTMLParser):
     def __init__(self):
         super().__init__()
         self.values = {}
+        self.payloads = []
+        self.reading_json = False
 
     def handle_starttag(self, tag, attributes):
+        attributes = dict(attributes)
+        if tag == "script":
+            self.reading_json = attributes.get("type") == "application/json"
         if tag != "meta":
             return
-        meta = dict(attributes)
-        name, value = meta.get("property"), meta.get("content")
-        if name in {"og:url", "og:image", "og:description"} and value:
+        name, value = attributes.get("property"), attributes.get("content")
+        if name in {"og:url", "og:description"} and value:
             self.values.setdefault(name, value)
 
+    def handle_data(self, data):
+        if self.reading_json:
+            try:
+                self.payloads.append(json.loads(data))
+            except (ValueError, RecursionError):
+                pass
 
-class FacebookGroupPreviewError(ValueError):
-    """Facebook exposed the group image as the preview of a post."""
-
-
-def is_group_preview(page, image_url):
-    filename = urlsplit(image_url).path.rsplit("/", 1)[-1]
-    if not filename:
-        return False
-    for match in re.finditer(r'"group_image_url"\s*:\s*("(?:[^"\\]|\\.)*")', page):
-        try:
-            group_url = json.loads(match[1])
-            group_filename = urlsplit(group_url).path.rsplit("/", 1)[-1]
-        except ValueError:
-            continue
-        if filename == group_filename:
-            return True
-    return False
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self.reading_json = False
 
 
-def facebook_preview(url):
-    if not POST_URL.fullmatch(url):
+class FirstPhotoUnavailable(ValueError):
+    """Facebook did not expose the first attached photo."""
+
+
+def first_attached_photo(attachments):
+    if isinstance(attachments, list):
+        for item in attachments:
+            if photo := first_attached_photo(item):
+                return photo
+        return None
+    if not isinstance(attachments, dict):
+        return None
+
+    media = attachments.get("media")
+    target = attachments.get("target")
+    media = media if isinstance(media, dict) else {}
+    target = target if isinstance(target, dict) else {}
+    kind = media.get("__typename") or target.get("__typename") or attachments.get("__typename")
+    if kind in {"Video", "Reel", "Link", "ExternalUrl", "User", "Page"}:
+        return None
+    for key in ("all_subattachments", "subattachments", "nodes", "edges", "node", "styles", "attachment"):
+        if photo := first_attached_photo(attachments.get(key)):
+            return photo
+    if kind == "Photo":
+        for source in (media, target, attachments):
+            for key in ("large_image", "photo_image", "image", "viewer_image"):
+                image = source.get(key)
+                if isinstance(image, dict) and isinstance(image.get("uri"), str):
+                    return image["uri"]
+        raise FirstPhotoUnavailable("Ảnh đầu tiên không có URL tải.")
+    if media:
+        raise FirstPhotoUnavailable("Không xác định được loại tệp đính kèm đầu tiên.")
+    return None
+
+
+def post_first_photo(payloads, url, post_id):
+    wrappers = {"require", "__bbox", "result", "payload", "response", "data", "node", "nodes",
+                "story", "post", "permalink", "permalink_story", "group_post", "story_by_fbid", "group"}
+    pending = list(payloads)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, list):
+            pending.extend(reversed(node))
+        elif isinstance(node, dict):
+            story = node
+            for key in ("comet_sections", "content", "story"):
+                story = story.get(key)
+                if not isinstance(story, dict):
+                    story = node
+                    break
+            permalinks = [source.get("permalink_url") or source.get("url") for source in (node, story)]
+            post_ids = {str(source.get("post_id")) for source in (node, story)} - {"None"}
+            if (any(isinstance(link, str) and link.rstrip("/") == url.rstrip("/") for link in permalinks)
+                    or not any(permalinks) and post_ids == {post_id}):
+                attachments = story.get("attachments")
+                if photo := first_attached_photo(attachments):
+                    return photo
+            pending.extend(value for key, value in node.items() if key in wrappers)
+    raise FirstPhotoUnavailable("Facebook không cung cấp thứ tự ảnh đính kèm của bài này.")
+
+
+def facebook_first_photo(url):
+    match = POST_URL.fullmatch(url)
+    if not match:
         raise ValueError("URL bài viết không hợp lệ.")
     opener = build_opener(NoRedirect)
     with opener.open(url, timeout=12) as response:
-        page = response.read(2_000_000).decode("utf-8", errors="replace")
+        page = response.read(5_000_000).decode("utf-8", errors="replace")
     metadata = OpenGraph()
     metadata.feed(page)
     canonical = metadata.values.get("og:url", "")
     if canonical.rstrip("/") != url.rstrip("/"):
         raise ValueError("Facebook không trả về đúng bài đã chọn.")
-    image_url = metadata.values.get("og:image", "")
+    image_url = post_first_photo(metadata.payloads, url, match[1])
     target = urlsplit(image_url)
     if (target.scheme != "https" or target.username is not None
             or target.port not in (None, 443)
             or not (target.hostname or "").endswith(".fbcdn.net")):
-        raise ValueError("Bài viết không có ảnh xem trước từ Facebook.")
+        raise ValueError("URL ảnh đính kèm Facebook không hợp lệ.")
     if any(segment in {"t39.30808-1", "t1.6435-1"} for segment in target.path.split("/")):
-        raise ValueError("Ảnh xem trước là ảnh đại diện, không phải ảnh của bài.")
-    if is_group_preview(page, image_url):
-        raise FacebookGroupPreviewError("Facebook chỉ trả ảnh đại diện của nhóm cho link này.")
+        raise ValueError("URL ảnh đính kèm trỏ đến ảnh đại diện.")
     with opener.open(image_url, timeout=12) as response:
         data = response.read(MAX_IMAGE_BYTES + 1)
     image = read_image(data)
@@ -387,30 +443,16 @@ def align_caption(boxes, caption, size, colophon=(), *, offset=0, raw_caption=No
         for match in matches:
             for span in match["spans"]:
                 span["caption_span"] = [position + offset for position in span["caption_span"]]
-    exact_boxes = {tuple(region["bounding_box"]) for region in regions}
-    for match in matches:
-        box = match["bounding_box"]
-        if tuple(box) in exact_boxes:
-            continue
-        spans = [span["caption_span"] for span in match["spans"]]
-        regions.append({
-            "text": "".join(caption_text[start - offset:end - offset] for start, end in spans),
-            "bounding_box": box,
-            "text_source": "caption",
-            "caption_spans": spans,
-            "caption_alignment": "partial",
-        })
     return regions, matches
 
 
 def matched_character_count(matches):
-    return sum(span["caption_span"][1] - span["caption_span"][0]
-               for match in matches for span in match["spans"])
+    return len({position for match in matches for span in match["spans"]
+                for position in range(*span["caption_span"])})
 
 
 def ocr_preview_regions(result, boxes):
-    regions = [region for region in result["ground_truth"]
-               if region.get("caption_alignment") != "partial"]
+    regions = list(result["ground_truth"])
     occupied = {tuple(region["bounding_box"]) for region in regions}
     matches_by_box = {tuple(match["bounding_box"]): match["spans"]
                       for match in result["caption_matches"]}
@@ -431,8 +473,17 @@ def ocr_preview_regions(result, boxes):
     return sorted(regions, key=box_reading_order)
 
 
-def caption_characters_used(regions):
-    return sum(len(han(region["text"])) for region in regions if region["text_source"] == "caption")
+def caption_characters_used(regions, caption, size):
+    positions = {position for region in regions if "caption_span" in region
+                 for position in range(*region["caption_span"])}
+    edited_boxes = {tuple(region["bounding_box"]) for region in regions if region["text_source"] == "human_review"}
+    if edited_boxes:
+        boxes = [(comparison_text(region["text"]), region["bounding_box"]) for region in regions
+                 if region["text_source"] != "ocr_colophon"]
+        _, _, _, matches = analyze_regions(boxes, comparison_text(caption), *size)
+        positions.update(position for match in matches if tuple(match["bounding_box"]) in edited_boxes
+                         for span in match["spans"] for position in range(*span["caption_span"]))
+    return len(positions)
 
 
 def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *, box_model=None,
@@ -468,11 +519,12 @@ def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *,
         if text
     ]
     ground_truth = sorted(caption_regions + colophon_regions, key=box_reading_order)
-    caption_count = caption_characters_used(ground_truth)
+    caption_count = caption_characters_used(ground_truth, result["caption_clean"], size)
+    matched = matched_character_count(matches)
     caption_total = len(han(result["caption_clean"]))
     refine_total = sum(len(han(text)) for text, _ in pixel_boxes(boxes or [], size))
-    has_score = refine_total > 0 and (relevance is not None or not caption_total)
-    percentage = 100 * caption_count / refine_total if has_score else None
+    has_score = boxes is not None and caption_total > 0 and relevance is not None
+    percentage = round(100 * caption_count / caption_total, 4) if has_score else None
     sources = {region["text_source"] for region in ground_truth}
     if sources == {"caption", "ocr_colophon"}:
         label_source = "caption_and_ocr_colophon"
@@ -487,11 +539,11 @@ def make_record(url, name, caption, relevance, boxes, size, demo, excerpt="", *,
         label_source=label_source,
         ground_truth=ground_truth,
         caption_matches=matches,
-        caption_characters_matched=caption_count,
+        caption_characters_matched=matched,
         caption_characters_used=caption_count,
         caption_characters_total=caption_total,
         refine_characters_total=refine_total,
-        percentage=round(percentage, 4) if percentage is not None else None,
+        percentage=percentage,
         verify=not demo and percentage is not None and percentage > REVIEW_THRESHOLD,
     )
     if result["status"] == "caption_accepted" and not caption_count:
@@ -619,16 +671,14 @@ def highlight_text(text, spans):
 def show_comparison(result, preview, boxes):
     percentage = preview["percentage"]
     score, verify = st.columns(2)
-    score.metric("Tỷ lệ chữ lấy từ caption", "Chưa có điểm" if percentage is None else f"{percentage:.2f}%")
+    score.metric("Tỷ lệ chữ caption đã gắn khung", "Chưa có điểm" if percentage is None else f"{percentage:.2f}%")
     verify.metric("verify", json.dumps(result["verify"]))
     if preview is not result:
         st.caption("Tỷ lệ ước tính. Chọn Khớp ảnh để chốt kết quả.")
     used = preview["caption_characters_used"]
     total = preview["caption_characters_total"]
-    refine_total = preview["refine_characters_total"]
-    if refine_total:
-        st.caption(f"Ghép được {used}/{refine_total} chữ trong các khung từ caption Facebook "
-                   f"({used}/{total} chữ của caption).")
+    if percentage is not None:
+        st.caption(f"{used}/{total} chữ Hán–Nôm trong caption đã gắn vào khung OCR.")
     if preview["caption_clean"]:
         st.markdown("**Caption chuẩn hóa**")
         spans = [span["caption_span"] for match in preview["caption_matches"] for span in match["spans"]]
@@ -680,9 +730,10 @@ def apply_review_edits(result, boxes, review, demo):
                    for box, text in edited.items() if text)
     regions.sort(key=box_reading_order)
     matches = [match for match in result["caption_matches"] if tuple(match["bounding_box"]) not in edited]
-    used = caption_characters_used(regions)
-    denominator = result["refine_characters_total"]
-    percentage = 100 * used / denominator if result["percentage"] is not None and denominator else None
+    used = caption_characters_used(regions, result["caption_clean"], result["image_size"])
+    matched = matched_character_count(matches)
+    denominator = result["caption_characters_total"]
+    percentage = round(100 * used / denominator, 4) if result["percentage"] is not None and denominator else None
     label_source = result["label_source"]
     if edited:
         sources = {region["text_source"] for region in regions}
@@ -690,9 +741,10 @@ def apply_review_edits(result, boxes, review, demo):
     return {**result, "review_status": review["decision"], "review_note": review["note"],
             "ground_truth": regions, "label": "\n".join(region["text"] for region in regions) or None,
             "label_source": label_source, "caption_characters_used": used,
-            "caption_matches": matches, "caption_characters_matched": used,
-            "percentage": round(percentage, 4) if percentage is not None else None,
-            "verify": not demo and percentage is not None and percentage > REVIEW_THRESHOLD}
+            "caption_matches": matches, "caption_characters_matched": matched,
+            "percentage": percentage,
+            "verify": (not demo and percentage is not None and percentage > REVIEW_THRESHOLD
+                       and review["decision"] not in ("incorrect", "needs_edit"))}
 
 
 def show_regions(regions):
@@ -796,12 +848,12 @@ def prepare_image(data, name, caption, url, model, key, *, demo=False):
 
 def prepare_post(url, model, key):
     try:
-        data, caption = facebook_preview(url)
-        item = prepare_image(data, f"{POST_URL.fullmatch(url)[1]}-preview.jpg", caption, url, model, key)
-        item["facebook_preview"] = True
+        data, caption = facebook_first_photo(url)
+        item = prepare_image(data, f"{POST_URL.fullmatch(url)[1]}-first.jpg", caption, url, model, key)
+        item["facebook_post"] = True
         return item
-    except FacebookGroupPreviewError:
-        return {"url": url, "status": "Facebook chỉ trả ảnh của nhóm. Chọn Ảnh trên máy và dán lại link để dùng đúng ảnh bài viết."}
+    except FirstPhotoUnavailable:
+        return {"url": url, "status": "Facebook chưa cung cấp thứ tự ảnh. Chọn Ảnh trên máy để nạp ảnh đầu tiên của bài."}
     except (OSError, ValueError, Image.DecompressionBombError):
         return {"url": url, "status": "Facebook chưa trả ảnh của bài này. Có thể tải ảnh từ máy."}
 
@@ -883,7 +935,7 @@ def review_result(item, slot, next_index=None):
                 key=f"colophon:{slot}",
             )
         if item["data"]:
-            download_label = "Tải ảnh xem trước" if item.get("facebook_preview") else "Tải ảnh gốc"
+            download_label = "Tải ảnh đầu của bài" if item.get("facebook_post") else "Tải ảnh gốc"
             st.download_button(download_label, item["data"], file_name=item["name"], key=f"image:{slot}")
         if boxes:
             with st.expander("OCR gốc và tọa độ từng khung"):
@@ -894,7 +946,7 @@ def review_result(item, slot, next_index=None):
         caption, relevance, excerpt = item.get("review", (item["caption"], None, ""))
         with st.form(f"review:{slot}", border=False, enter_to_submit=False):
             new_caption = st.text_area("Caption gốc", value=caption,
-                                       disabled=bool(item.get("facebook_preview") and item["caption"]))
+                                        disabled=bool(item.get("facebook_post") and item["caption"]))
             new_excerpt = st.text_input("Đoạn caption khớp ảnh (tùy chọn)", value=excerpt).strip()
             accept, reject, pending = st.columns(3)
             accepted = accept.form_submit_button("Khớp ảnh", type="primary")

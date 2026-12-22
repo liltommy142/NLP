@@ -110,7 +110,7 @@ def verify_record(record, image_root, gemini_model, qwen_model=TOKEN_PLAN_QWEN_M
 
 
 def verify_image(record, load_image, gemini_model, qwen_model=TOKEN_PLAN_QWEN_MAX, *,
-                 token_plan_key=None, gemini_key=None, check_low_score=True):
+                 token_plan_key=None, gemini_key=None):
     result = {**record, "percentage": None, "verify": False, "ground_truth": [],
               "ocr_score_source": None, "ocr_evidence": {}, "ocr_errors": {}}
     label = record.get("label")
@@ -124,19 +124,23 @@ def verify_image(record, load_image, gemini_model, qwen_model=TOKEN_PLAN_QWEN_MA
         result["ocr_status"] = "image_unavailable"
         return result
     sources = scan_ocr(image, label, result["ocr_errors"], gemini_model, qwen_model,
-                       token_plan_key=token_plan_key, gemini_key=gemini_key,
-                       check_low_score=check_low_score)
+                       token_plan_key=token_plan_key, gemini_key=gemini_key)
     if not sources:
         result["ocr_status"] = "ocr_failed"
         return result
 
-    score_source = qwen_model if qwen_model in sources else max(sources, key=lambda name: sources[name][0])
-    matched = sources[score_source][0]
-    verified = 100 * matched > REVIEW_THRESHOLD * len(label)
+    ground_truth = merged_ground_truth(sources, label)
+    boxed = sum(len(region["text"]) for region in ground_truth)
+    percentage = round(100 * boxed / len(label), 4)
+    contributors = {region["ocr_sources"][0] for region in ground_truth}
+    score_source = ("merged" if len(contributors) > 1 else
+                    next(iter(contributors), qwen_model if qwen_model in sources else "gemini"))
+    verified = (percentage > REVIEW_THRESHOLD
+                and record.get("review_status") not in ("incorrect", "needs_edit"))
     result.update(
-        percentage=round(100 * matched / len(label), 4),
+        percentage=percentage,
         verify=verified,
-        ground_truth=merged_ground_truth(sources, label),
+        ground_truth=ground_truth,
         ocr_status="verified" if verified else "review_required",
         ocr_score_source=score_source,
         ocr_evidence={name: evidence[2] for name, evidence in sources.items()},
@@ -144,8 +148,7 @@ def verify_image(record, load_image, gemini_model, qwen_model=TOKEN_PLAN_QWEN_MA
     return result
 
 
-def scan_ocr(image, label, errors, gemini_model, qwen_model, *, token_plan_key, gemini_key,
-             check_low_score):
+def scan_ocr(image, label, errors, gemini_model, qwen_model, *, token_plan_key, gemini_key):
     width, height = image[2:]
     sources = {}
 
@@ -160,13 +163,16 @@ def scan_ocr(image, label, errors, gemini_model, qwen_model, *, token_plan_key, 
 
     if token_plan_key == "":
         errors[qwen_model] = "missing_token_plan_key"
-        return sources
-    collect(qwen_model, lambda: token_plan_vision(qwen_model, *image, api_key=token_plan_key))
-    needs_gemini = not label or qwen_model not in sources or (
-        check_low_score and sources[qwen_model][0] * 100 < REVIEW_THRESHOLD * len(label)
-    )
-    if gemini_key != "" and needs_gemini:
-        collect("gemini", lambda: gemini(*image, model=gemini_model, api_key=gemini_key))
+    else:
+        collect(qwen_model, lambda: token_plan_vision(qwen_model, *image, api_key=token_plan_key))
+    qwen_truth = merged_ground_truth({qwen_model: sources[qwen_model]}, label) if qwen_model in sources else []
+    qwen_boxed = sum(len(region["text"]) for region in qwen_truth)
+    needs_gemini = not label or qwen_model not in sources or 100 * qwen_boxed < REVIEW_THRESHOLD * len(label)
+    if needs_gemini:
+        if gemini_key == "":
+            errors["gemini"] = "missing_gemini_key"
+        else:
+            collect("gemini", lambda: gemini(*image, model=gemini_model, api_key=gemini_key))
     return sources
 
 
@@ -190,8 +196,7 @@ def label_from_caption(record, load_image, gemini_model, qwen_model=TOKEN_PLAN_Q
 
     if caption_label:
         reference = verify_image(result, load_image, gemini_model, qwen_model,
-                                 token_plan_key=token_plan_key, gemini_key=gemini_key,
-                                 check_low_score=False)
+                                 token_plan_key=token_plan_key, gemini_key=gemini_key)
         if reference["ocr_status"] == "review_required":
             reference["status"] = "caption_review_required"
         return reference
@@ -202,7 +207,7 @@ def label_from_caption(record, load_image, gemini_model, qwen_model=TOKEN_PLAN_Q
         result["ocr_status"] = "image_unavailable"
         return result
     sources = scan_ocr(image, "", result["ocr_errors"], gemini_model, qwen_model,
-                       token_plan_key=token_plan_key, gemini_key=gemini_key, check_low_score=False)
+                       token_plan_key=token_plan_key, gemini_key=gemini_key)
     evidence = {name: evidence[2] for name, evidence in sources.items()}
     regions = sorted(consensus(evidence), key=lambda entry: (
         -(entry["bounding_box"][1] + entry["bounding_box"][3]), entry["bounding_box"][0],
@@ -237,8 +242,8 @@ def main():
     secrets = {} if args.caption_only else read_local_secrets(Path(".streamlit/secrets.toml"))
     token_plan_key = None if args.caption_only else setting(secrets, "DASHSCOPE_TOKEN_PLAN_KEY")
     gemini_key = None if args.caption_only else setting(secrets, "GEMINI_API_KEY")
-    if not args.caption_only and not token_plan_key:
-        parser.error("Set DASHSCOPE_TOKEN_PLAN_KEY in .streamlit/secrets.toml or the environment")
+    if not args.caption_only and not (token_plan_key or gemini_key):
+        parser.error("Set DASHSCOPE_TOKEN_PLAN_KEY or GEMINI_API_KEY in .streamlit/secrets.toml or the environment")
     image_root = (args.image_root or args.manifest.parent).resolve()
     gemini_model = setting(secrets, "GEMINI_MODEL") or "gemini-2.5-flash"
     counts = Counter()
@@ -269,8 +274,11 @@ def main():
             counts[verified["status" if args.caption_first else "ocr_status"]] += 1
         if not counts or (args.end is not None and sum(counts.values()) != args.end - args.start + 1):
             raise ValueError("Input ended before the requested final line")
-    os.link(partial, args.output)
-    partial.unlink()
+    if os.name == "nt":
+        partial.rename(args.output)
+    else:
+        os.link(partial, args.output)
+        partial.unlink()
     print(f"{args.output}: {dict(counts)}")
 
 

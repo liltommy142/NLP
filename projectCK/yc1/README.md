@@ -33,7 +33,19 @@ Trong **Bản người duyệt**, sửa cột **Chữ đã duyệt** theo số k
 
 `label` ghép chữ của các vùng đã chốt trong `ground_truth`. Mỗi vùng chứa `text_source` bằng `caption` hoặc `ocr_colophon` và tọa độ pixel theo thứ tự `[ymin, xmin, ymax, xmax]` trên ảnh gốc. Xem `detected_boxes` để đối chiếu OCR thô.
 
-`percentage` (Similarity) bằng số chữ Hán–Nôm khớp với caption chia cho tổng số chữ Hán–Nôm của các khung OCR, kể cả khung chưa khớp hoặc lạc khoản. Phần chữ khớp trong khung cam vẫn được tô xanh và tính điểm. JSONL ghi riêng `caption_characters_matched` cho số chữ khớp và `caption_characters_used` cho số chữ lấy từ caption đã gắn vào khung hoàn chỉnh trong `ground_truth`. Trên ảnh thật, `verify` là `true` khi tỷ lệ đã chốt trên 90%. Khi đối chiếu giản thể và phồn thể, app vẫn giữ chữ gốc của caption trong nhãn.
+`percentage` (Similarity) là số vị trí chữ Hán–Nôm trong caption đã được gắn vào khung xuất ra, chia cho tổng số chữ Hán–Nôm trong caption đã chuẩn hóa. Phần chữ khớp một phần vẫn hiện để đối chiếu. JSONL ghi số chữ khớp OCR trong `caption_characters_matched` và số chữ đã gắn khung trong `caption_characters_used`. Trên ảnh thật, `verify` là `true` khi điểm trên 90%. Đánh giá **Sai** hoặc **Cần sửa** giữ `verify: false`. Khi đối chiếu giản thể và phồn thể, app vẫn giữ chữ gốc của caption trong nhãn.
+
+## Chạy toàn bộ phần YC1 được giao
+
+Từ thư mục gốc repo trên PowerShell, dùng môi trường `projectCK/.venv-yc1` và cấu hình OCR trong `projectCK/yc1/.streamlit/secrets.toml` hoặc biến môi trường.
+
+```powershell
+& .\projectCK\.venv-yc1\Scripts\python.exe -X utf8 .\projectCK\yc1\scripts\yc1_batch.py `
+  .\projectCK\yc1\input\valid.jsonl --group-id 322453387859386 --start 92645 --end 185291 `
+  --output-dir .\projectCK\yc1\output\yc1_run_92645_185291
+```
+
+Tệp `results.jsonl` chứa các bản ghi đã xử lý cùng trạng thái ảnh và OCR. Ảnh lưu trong `images/`. Tệp `retry.jsonl` ghi các trường hợp chưa lấy được ảnh hoặc có lỗi API. Chạy lại cùng lệnh để tiếp tục từ tiến độ đã lưu. Thêm `--retry` để xử lý lại các lỗi đã ghi. Nếu cần bổ sung ảnh đầu đã kiểm tra từ Facebook, đặt tên tệp theo số dòng nguồn, ví dụ `92645.jpg`, rồi thêm `--retry --local-images <thư-mục-ảnh>`.
 
 ## Xác minh nhãn trong tệp JSONL
 
@@ -41,7 +53,7 @@ Trên Streamlit, mở tab **Xác minh JSONL**, tải tệp `.jsonl` và các ả
 
 Để Gemini đối chiếu bổ sung trên Streamlit Community Cloud, thêm `GEMINI_API_KEY` trong **Settings → Secrets** của app. Tab xác minh dùng `gemini-2.5-flash` mặc định, hoặc model chỉ định bằng `GEMINI_MODEL`. `DASHSCOPE_TOKEN_PLAN_KEY` dùng cho Qwen ở lượt OCR đầu.
 
-Chọn **Tạo nhãn ưu tiên caption** để giữ caption đã lọc chữ Hán–Nôm làm `label`. Nếu dữ liệu gốc lưu caption trong `label`, app dùng trường đó khi `caption` vắng mặt. Qwen dùng để đối chiếu và ghi khung vào `ground_truth`. Gemini có thể đối chiếu nếu lượt Qwen gặp lỗi. Điểm thấp đưa bản ghi vào diện cần duyệt, vẫn giữ nhãn caption. Khi caption rỗng, không có chữ Hán–Nôm hoặc đã được xác nhận `caption_relevance: "irrelevant"`, hệ thống dùng OCR thay thế dựa trên vùng có Qwen và Gemini đồng thuận về chữ và vị trí. Ảnh hoặc bằng chứng thiếu sẽ giữ bản ghi trong hàng chờ.
+Chọn **Tạo nhãn ưu tiên caption** để giữ caption đã lọc chữ Hán–Nôm làm `label`. Nếu dữ liệu gốc lưu caption trong `label`, app dùng trường đó khi `caption` vắng mặt. Qwen dùng để đối chiếu và ghi khung vào `ground_truth`. Gemini đối chiếu bổ sung khi Qwen gặp lỗi hoặc điểm Qwen dưới 90%, nếu đã cấu hình khóa Gemini. Điểm thấp đưa bản ghi vào diện cần duyệt, vẫn giữ nhãn caption. Khi caption rỗng, không có chữ Hán–Nôm hoặc đã được xác nhận `caption_relevance: "irrelevant"`, hệ thống dùng OCR thay thế dựa trên vùng có Qwen và Gemini đồng thuận về chữ và vị trí. Ảnh hoặc bằng chứng thiếu sẽ giữ bản ghi trong hàng chờ.
 
 Với dữ liệu lớn, dùng `--caption-first --caption-only` ở lượt đầu để chuẩn hóa caption và đánh dấu `ocr_required` cho các bản ghi cần OCR. Lượt này không gọi API và chạy được khi chưa có ảnh. Để thử OCR trên một lô có đủ ảnh, dùng `--caption-first` cùng phạm vi `--start` và `--end`. Có thể đưa các dòng `ocr_required` vào một tệp riêng rồi chạy `--caption-first` để bổ sung nhãn OCR.
 
@@ -69,15 +81,15 @@ python projectCK/yc1/scripts/yc1_verify_jsonl.py projectCK/yc1/input/valid.jsonl
 
 Nếu dòng 99999 thiếu `image`, lưu ảnh đúng bài Facebook và tạo một JSONL một dòng có `post_id`, `url`, `label` và `image` dạng `/images/ten-anh.jpg`. Đặt ảnh trong thư mục `images/` cạnh JSONL, sau đó chạy với tệp một dòng và bỏ `--start`, `--end`. Có thể tra ID bài bằng [post_url.py](scripts/post_url.py). [Bài Facebook của mẫu 99999](https://www.facebook.com/groups/322453387859386/posts/3084169121687785/)
 
-Bỏ `--start` và `--end` để xử lý toàn bộ tệp. Mỗi lượt dùng một đường dẫn đầu ra mới. Chương trình giữ nguyên `label` gốc và chỉ dùng chữ Hán–Nôm khi đối chiếu. Với lệnh này, `percentage` là số chữ của nhãn khớp theo thứ tự đọc chia cho tổng số chữ Hán–Nôm trong `label`. `verify` chỉ là `true` khi tỷ lệ trên 90%. Điểm đúng 90% giữ `verify: false`.
+Bỏ `--start` và `--end` để xử lý toàn bộ tệp. Mỗi lượt dùng một đường dẫn đầu ra mới. Chương trình giữ nguyên `label` đầu vào và chỉ dùng chữ Hán–Nôm khi đối chiếu. `percentage` là số chữ Hán–Nôm của nhãn đã được gắn vào các khung trong `ground_truth`, chia cho tổng số chữ Hán–Nôm trong `label`. Các vị trí trong nhãn chỉ được tính một lần. Điểm đúng 90% giữ `verify: false`.
 
-Lượt đầu dùng `qwen3.8-max` trên Token Plan. Dùng `--qwen-model` để chọn model Qwen khác trong gói. Khi tỷ lệ Qwen dưới 90%, chương trình gọi Gemini để bổ sung `ground_truth`, giữ nguyên tỷ lệ Qwen để đánh dấu bản ghi cần duyệt. Nếu Qwen lỗi, chương trình thử Gemini nếu có cấu hình và ghi nguồn tính điểm trong `ocr_score_source`. Lỗi từng API được ghi trong `ocr_errors`. Nếu không API nào trả kết quả, ảnh thiếu hoặc nhãn thiếu chữ Hán–Nôm, tỷ lệ là `null`.
+Lượt đầu dùng `qwen3.8-max` trên Token Plan. Dùng `--qwen-model` để chọn model Qwen khác trong gói. Khi khung Qwen bao phủ dưới 90% nhãn hoặc Qwen lỗi, chương trình thử Gemini nếu có cấu hình. Điểm cuối tính từ các khung được chọn sau khi gộp. `ocr_score_source` ghi model cung cấp khung hoặc `merged` khi dùng khung từ cả hai. Lỗi từng API được ghi trong `ocr_errors`. Nếu không API nào trả kết quả, ảnh thiếu hoặc nhãn thiếu chữ Hán–Nôm, tỷ lệ là `null`.
 
 Mỗi vùng `ground_truth` chứa chữ cắt từ `label`, tọa độ pixel `bounding_box: [ymin, xmin, ymax, xmax]` trên ảnh gốc và `ocr_sources` để đối chiếu. Chương trình ưu tiên vùng được nhiều model xác nhận rồi bổ sung các đoạn nhãn còn thiếu. Nếu chỉ một phần chữ của khung khớp, chương trình để vùng đó cho người duyệt vì kết quả OCR chưa cung cấp tọa độ riêng cho từng chữ.
 
 ## Xử lý danh sách bài viết
 
-Chọn **Link Facebook**. Dán link bài nhóm Facebook, tải tệp TXT mã hóa UTF-8, hoặc chọn **Thêm 11 bài của thầy**. Mỗi lượt nhận tối đa 25 bài. Link dạng `/groups/<id>/posts/<id>` hoặc `/groups/<id>/permalink/<id>` được chuẩn hóa và loại trùng trước khi chạy.
+Chọn **Link Facebook**. Dán link bài nhóm Facebook, tải tệp TXT mã hóa UTF-8, hoặc chọn **Thêm 11 bài của thầy**. Mỗi lượt nhận tối đa 25 bài. Link dạng `/groups/<id>/posts/<id>` hoặc `/groups/<id>/permalink/<id>` được chuẩn hóa và loại trùng trước khi chạy. App mở từng bài và lấy ảnh đính kèm đầu tiên theo thứ tự của bài. Khi Facebook không cung cấp thứ tự, có thể chọn **Ảnh trên máy** để nạp ảnh đầu tiên đã mở từ bài viết.
 
 Bấm **Bắt đầu**. Kết quả từng bài xuất hiện ngay khi xử lý xong. Bảng tổng hợp bên dưới các thẻ duyệt hiện trạng thái, caption, nhãn, số box, `percentage` và `verify`. **Tải JSONL cả lượt** xuất các bài có ảnh và trạng thái duyệt hiện tại.
 
