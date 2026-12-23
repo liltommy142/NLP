@@ -74,21 +74,27 @@ async def launch_context(
 ) -> tuple[Browser, BrowserContext]:
     browser = await playwright.chromium.launch(headless=not show, chromium_sandbox=True)
     try:
-        context = await browser.new_context(
-            viewport={"width": config.browser.viewport_width, "height": config.browser.viewport_height},
-            offline=offline,
-        )
-        try:
-            await context.add_cookies(cookies)
-        except BrowserError:
-            raise ValueError("Chromium rejected the local Facebook cookies") from None
-        active = await context.cookies("https://www.facebook.com/")
-        if not {"c_user", "xs"} <= {item["name"] for item in active if item.get("value")}:
-            raise ValueError("Required Facebook cookies were not accepted by Chromium")
-        return browser, context
+        return browser, await new_cookie_context(browser, config, cookies, offline=offline)
     except Exception:
         await browser.close()
         raise
+
+
+async def new_cookie_context(
+    browser: Browser, config: AppConfig, cookies: list[dict[str, Any]], *, offline: bool = False,
+) -> BrowserContext:
+    context = await browser.new_context(
+        viewport={"width": config.browser.viewport_width, "height": config.browser.viewport_height},
+        offline=offline,
+    )
+    try:
+        await context.add_cookies(cookies)
+    except BrowserError:
+        raise ValueError("Chromium rejected the local Facebook cookies") from None
+    active = await context.cookies("https://www.facebook.com/")
+    if not {"c_user", "xs"} <= {item["name"] for item in active if item.get("value")}:
+        raise ValueError("Required Facebook cookies were not accepted by Chromium")
+    return context
 
 
 async def doctor(config: AppConfig, *, show: bool = False) -> str:

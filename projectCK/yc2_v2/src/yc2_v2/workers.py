@@ -7,10 +7,11 @@ import time
 from collections import Counter
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 from playwright.async_api import Error as BrowserError, async_playwright
 
-from .browser import launch_context, load_cookies
+from .browser import launch_context, load_cookies, new_cookie_context
 from .config import AppConfig
 from .crawler import LOGIN_PATH, FeedCollector, FeedReadError, cursor_tag, facebook_path
 from .metrics import BatchMetrics, Discovery
@@ -36,6 +37,7 @@ class Options:
     limit_delay: int | None = None
     mode: str = "mixed"
     idle_batches: int = 3
+    secondary_cookies: Path | None = None
 
 
 def next_keyword(store: Store, keywords: tuple[str, ...]) -> str | None:
@@ -295,14 +297,14 @@ class Pair:
             self.stats[outcome] += 1
             self.emit("URL checked", pool=pool, outcome=outcome)
 
-    async def batch(self, context) -> None:
+    async def batch(self, context, search_context=None) -> None:
         self.policy.started = time.monotonic()
         self.fallback = False
         pages = []
         tasks = []
 
-        async def new_tab():
-            tab = await context.new_page()
+        async def new_tab(browser_context=context):
+            tab = await browser_context.new_page()
             pages.append(tab)
             tab.set_default_timeout(self.config.browser.navigation_timeout_seconds * 1000)
             return tab
@@ -311,14 +313,18 @@ class Pair:
             feed = self.options.feed_pages and not self.store.cursor("feed_chronological")[1]
             discovery = self.feed_tab
             search = self.options.searches and self.search_pause <= time.time()
-            if discovery is None and (feed or search):
+            if discovery is None and (feed or (search and search_context is None)):
                 discovery = await new_tab()
                 if feed and self.options.auto:
                     self.feed_tab = discovery
             review = await new_tab() if self.options.urls else None
             self.guard()
             if discovery is not None:
-                tasks.append(asyncio.create_task(self.discover(discovery)))
+                discover = self.discover if search_context is None else self.chronological
+                tasks.append(asyncio.create_task(discover(discovery)))
+            if search and search_context is not None:
+                search_tab = await new_tab(search_context)
+                tasks.append(asyncio.create_task(self.search_batch(search_tab)))
             if review is not None:
                 tasks.append(asyncio.create_task(self.review(review)))
             stop = asyncio.create_task(self.stop_signal.wait())
@@ -362,8 +368,10 @@ class Pair:
             return "verified photos", self.stats["recovered"] + self.stats["photo_backfilled"]
         return "insertions", self.stats["new_posts"] + self.stats["recovered"]
 
-    async def run(self, context) -> str:
-        context.on("response", self.inspect)
+    async def run(self, context, search_context=None) -> str:
+        contexts = (context,) if search_context is None else (context, search_context)
+        for browser_context in contexts:
+            browser_context.on("response", self.inspect)
         idle = 0
         retry_available = self.options.auto
         try:
@@ -376,7 +384,10 @@ class Pair:
                 try:
                     async with asyncio.timeout(self.config.crawl.max_minutes_per_run * 60):
                         try:
-                            await self.batch(context)
+                            if search_context is None:
+                                await self.batch(context)
+                            else:
+                                await self.batch(context, search_context)
                         except FeedReadError:
                             # batch() has joined both lanes. Do not retry navigation, authentication,
                             # rate limits, parsing, validation or database errors.
@@ -425,7 +436,8 @@ class Pair:
                     raise CrawlStopped(f"No {goal} in {idle} batches")
             return "target reached"
         finally:
-            context.remove_listener("response", self.inspect)
+            for browser_context in contexts:
+                browser_context.remove_listener("response", self.inspect)
             if self.collector is not None:
                 with suppress(BrowserError):
                     await self.collector.detach()
@@ -440,12 +452,19 @@ async def run_workers(config: AppConfig, store: Store, options: Options, logger,
         return "target reached"
     try:
         cookies = load_cookies(config.paths.cookies)
+        secondary = load_cookies(options.secondary_cookies) if options.secondary_cookies else None
+        if secondary is not None:
+            accounts = [{item["value"] for item in jar if item["name"] == "c_user" and item["value"]}
+                        for jar in (cookies, secondary)]
+            if any(len(account) != 1 for account in accounts) or accounts[0] == accounts[1]:
+                raise ValueError("Feed and keyword search require distinct Facebook accounts")
     except ValueError as exc:
         raise AuthenticationRequired(str(exc)) from None
     async with async_playwright() as playwright:
         browser, context = await launch_context(playwright, config, cookies, show=show)
         try:
-            return await Pair(config, store, options, logger).run(context)
+            search_context = await new_cookie_context(browser, config, secondary) if secondary is not None else None
+            return await Pair(config, store, options, logger).run(context, search_context)
         finally:
             with suppress(BrowserError):
                 await browser.close()

@@ -17,20 +17,26 @@ from streamlit_app import MAX_IMAGE_BYTES, FirstPhotoUnavailable, facebook_first
 from yc1_ocr import TOKEN_PLAN_QWEN_MAX
 from yc1_verify_jsonl import label_from_caption, read_image, read_local_secrets, serialize_records, setting
 
+PHOTO_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
+
+def local_photos(directory, source_line):
+    if directory is None:
+        return []
+    candidates = [directory / f"{source_line}{suffix}" for suffix in PHOTO_SUFFIXES]
+    return [path for path in candidates if path.is_file()]
+
 
 def fetch_photo(url, source_line, local_images, destination):
-    if local_images:
-        candidates = [local_images / f"{source_line}{suffix}" for suffix in (".jpg", ".jpeg", ".png", ".webp")]
-        local = [path for path in candidates if path.is_file()]
+    local = local_photos(local_images, source_line)
+    if local:
         if len(local) > 1:
             raise ValueError("Multiple local files match this source line")
-        if local:
-            with local[0].open("rb") as source:
-                image = decode_photo(source.read(MAX_IMAGE_BYTES + 1))
-            temporary = destination.with_suffix(".partial")
-            image.save(temporary, "JPEG", quality=95)
-            temporary.replace(destination)
-            return
+        with local[0].open("rb") as source:
+            image = decode_photo(source.read(MAX_IMAGE_BYTES + 1))
+        temporary = destination.with_suffix(".partial")
+        image.save(temporary, "JPEG", quality=95)
+        temporary.replace(destination)
+        return
     if not destination.is_file():
         data, _ = facebook_first_photo(url)
         temporary = destination.with_suffix(".partial")
@@ -82,6 +88,9 @@ def run(args, settings):
     manifest = args.manifest.resolve()
     info = manifest.stat()
     identity = json.dumps([str(manifest), info.st_size, info.st_mtime_ns, args.group_id, args.start, args.end])
+    local_lines = ({int(path.stem) for path in args.local_images.iterdir()
+                    if path.is_file() and path.suffix in PHOTO_SUFFIXES and is_numeric_id(path.stem)}
+                   if args.local_images_only else None)
     with closing(sqlite3.connect(output / "progress.sqlite3")) as database:
         with database:
             database.execute("CREATE TABLE IF NOT EXISTS input (id INTEGER PRIMARY KEY, identity TEXT NOT NULL)")
@@ -94,10 +103,13 @@ def run(args, settings):
                 "(source_line INTEGER PRIMARY KEY, payload TEXT NOT NULL, retryable INTEGER NOT NULL)"
             )
         count = 0
+        consecutive_missing_order = 0
         try:
             with manifest.open(encoding="utf-8-sig") as source:
                 for source_line, line in enumerate(islice(source, args.start - 1, args.end), args.start):
                     count += 1
+                    if local_lines is not None and source_line not in local_lines:
+                        continue
                     with database:
                         database.execute("BEGIN IMMEDIATE")
                         prior = database.execute("SELECT retryable FROM results WHERE source_line = ?", (source_line,)).fetchone()
@@ -113,6 +125,15 @@ def run(args, settings):
                         database.execute("INSERT OR REPLACE INTO results VALUES (?, ?, ?)",
                                          (source_line, serialize_records([result]), retryable))
                     print(f"{source_line}: {result['ocr_status']}", flush=True)
+                    if result.get("image_error") == "attachment_order_unavailable":
+                        consecutive_missing_order += 1
+                        if consecutive_missing_order == 5:
+                            raise ValueError(
+                                "Facebook did not expose attachment order for five consecutive posts. "
+                                "Fetch photos with yc1_fetch_first.py, then resume with --retry --local-images-only."
+                            )
+                    else:
+                        consecutive_missing_order = 0
             if count != args.end - args.start + 1:
                 raise ValueError("Input ended before the requested final line")
         finally:
@@ -130,12 +151,15 @@ def main():
     parser.add_argument("--end", type=int, required=True, help="Last input line, inclusive")
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--local-images", type=Path, help="Optional verified first photos named by source line")
+    parser.add_argument("--local-images-only", action="store_true", help="Skip source lines without a local first photo")
     parser.add_argument("--retry", action="store_true", help="Reprocess previously recorded image and API errors")
     args = parser.parse_args()
     if args.start < 1 or args.end < args.start or not is_numeric_id(args.group_id):
         parser.error("Supply a valid inclusive line range and numeric group ID")
     if args.local_images is not None and not args.local_images.is_dir():
         parser.error("--local-images must be an existing directory")
+    if args.local_images_only and args.local_images is None:
+        parser.error("--local-images-only requires --local-images")
 
     secrets = read_local_secrets(Path(__file__).resolve().parents[1] / ".streamlit/secrets.toml")
     config = {"qwen_model": setting(secrets, "YC1_TOKEN_PLAN_MODEL") or TOKEN_PLAN_QWEN_MAX,

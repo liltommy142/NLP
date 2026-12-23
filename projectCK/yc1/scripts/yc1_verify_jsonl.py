@@ -239,7 +239,8 @@ def main():
     if args.caption_only and not args.caption_first:
         parser.error("--caption-only requires --caption-first")
 
-    secrets = {} if args.caption_only else read_local_secrets(Path(".streamlit/secrets.toml"))
+    secrets_path = Path(__file__).resolve().parents[1] / ".streamlit/secrets.toml"
+    secrets = {} if args.caption_only else read_local_secrets(secrets_path)
     token_plan_key = None if args.caption_only else setting(secrets, "DASHSCOPE_TOKEN_PLAN_KEY")
     gemini_key = None if args.caption_only else setting(secrets, "GEMINI_API_KEY")
     if not args.caption_only and not (token_plan_key or gemini_key):

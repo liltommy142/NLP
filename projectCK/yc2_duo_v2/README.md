@@ -33,6 +33,17 @@ Sau lượt thử, chạy cả hai nhóm liên tục theo tiến độ và giớ
 
 `--mode new` ưu tiên tìm bài qua bảng tin. Dùng `--mode mixed` để vừa tìm bài vừa kiểm tra ảnh bài cũ. Log có nhãn `[A]` và `[B]`. Khi một nhóm cần chờ theo giới hạn Facebook, nhóm còn lại tiếp tục xử lý bằng phiên của mình. `Ctrl+C` yêu cầu cả hai tiến trình lưu tiến độ và thoát. Chạy lại cùng lệnh để tiếp tục.
 
+## Dùng cả hai tài khoản cho nhóm B
+
+Dừng lệnh Duo đang chạy bằng `Ctrl+C` trước khi chuyển chế độ. Cả hai tài khoản cần có quyền truy cập nhóm B.
+
+```powershell
+& $py -X utf8 -u .\duo.py run --group B --two-accounts --once --feed-pages 1
+& $py -X utf8 -u .\duo.py run --group B --two-accounts
+```
+
+`cookies2.json` tiếp tục bảng tin nhóm B từ checkpoint hiện có. `cookies1.json` đồng thời tìm bài theo từ khóa. Hai phiên đăng nhập tách riêng trong Chromium và dùng chung SQLite, mục tiêu, bộ lọc trùng ID và thời gian chờ khi Facebook giới hạn truy cập. Lệnh chỉ cập nhật file tổng của nhóm B. Các lệnh `status`, `sync` và `export` cho nhóm B dùng như trước.
+
 ## Kiểm kê, nhập kho cũ và xuất file
 
 ```powershell

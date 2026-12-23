@@ -40,5 +40,5 @@ projectCK/
 
 - [Yêu cầu seminar và báo cáo](reference/LM-code_requirements.pdf)
 - [Bảng yêu cầu đồ án](reference/Task_Prj_CK_SN13_CV-web.xlsx)
-- [Danh sách 11 bài thử YC1](reference/詩情畫意筆墨結緣.txt)
+- [Danh sách 11 bài thử YC1](yc1/reference/詩情畫意筆墨結緣.txt)
 - [Mã crawler tham khảo nguyên gốc](reference/code.zip). Giải nén khi cần xem mã mẫu.

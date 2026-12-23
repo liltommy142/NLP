@@ -102,6 +102,44 @@ class WorkersTests(unittest.TestCase):
         self.assertEqual(self.store.status()["review_queue"]["ready"], 3)
         self.assertEqual(self.store.count, 1)
 
+    def test_feed_and_keyword_search_run_in_distinct_contexts_and_share_ids(self):
+        self.options = replace(self.options, urls=0, feed_pages=1, mode="new")
+        pair = self.pair()
+        search_page = Mock(close=AsyncMock())
+        search_context = Mock(new_page=AsyncMock(return_value=search_page))
+
+        async def run():
+            feed_ready = asyncio.Event()
+            search_ready = asyncio.Event()
+            feed_committed = asyncio.Event()
+
+            async def feed(tab):
+                self.assertIs(tab, self.pages[0])
+                feed_ready.set()
+                await search_ready.wait()
+                self.store.commit_page(page(post(5)), source="feed_chronological")
+                pair.stats["feed_pages"] += 1
+                feed_committed.set()
+
+            async def search(tab):
+                self.assertIs(tab, search_page)
+                search_ready.set()
+                await feed_ready.wait()
+                await feed_committed.wait()
+                self.assertEqual(commit_new(self.store, (post(5), post(6)), 99), (1, 1))
+                pair.stats["searches"] += 1
+
+            with patch.object(pair, "chronological", side_effect=feed), patch.object(
+                pair, "search_batch", side_effect=search,
+            ):
+                return await asyncio.wait_for(pair.run(self.context, search_context), timeout=3)
+
+        self.assertEqual(asyncio.run(run()), "batch finished")
+        self.assertEqual({p.post_id for p in self.store.posts()}, {"1", "5", "6"})
+        search_context.on.assert_called_once_with("response", pair.inspect)
+        search_context.remove_listener.assert_called_once_with("response", pair.inspect)
+        search_page.close.assert_awaited_once()
+
     def test_simultaneous_tabs_and_fixed_goal(self):
         entered, reviewed = asyncio.Event(), asyncio.Event()
 

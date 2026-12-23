@@ -1,0 +1,10 @@
+[group]
+id = "322453387859386"
+
+[browser]
+viewport_width = 1280
+viewport_height = 800
+navigation_timeout_seconds = 45
+
+[paths]
+cookies = "cookies.json"

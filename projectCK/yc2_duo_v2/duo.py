@@ -108,11 +108,14 @@ def main(argv=None):
                                             "backup", "import-legacy", "sync"))
     parser.add_argument("--group", choices=("A", "B", "both"), default="both")
     parser.add_argument("--once", action="store_true", help="run one workers batch per group")
+    parser.add_argument("--two-accounts", action="store_true", help="use both accounts for group B")
     args, options = parser.parse_known_args(argv)
     if args.once and args.command != "run":
         parser.error("--once only applies to run")
     if args.command == "sync" and options:
         parser.error("sync only accepts --group")
+    if args.two_accounts and (args.command != "run" or args.group != "B"):
+        parser.error("--two-accounts requires run --group B")
     labels = list(GROUPS) if args.group == "both" else [args.group]
     command = "workers" if args.command == "run" else args.command
     if command == "export":
@@ -136,12 +139,16 @@ def main(argv=None):
             configs[label] = config
             if command == "sync":
                 continue
+            if args.two_accounts:
+                secondary = load_config(ROOT / GROUPS["A"][1])
+                check_accounts({"A": secondary, "B": config})
+                options = ["--mode", "new", *options, "--secondary-cookies", str(secondary.paths.cookies)]
             forwarded = ["--config", str(path), command, *options]
             v2_parser().parse_args(forwarded)
             commands[label] = [sys.executable, "-X", "utf8", "-u", "-m", "yc2_v2", *forwarded]
         if len({config.paths.runs for config in configs.values()}) != len(configs):
             raise ValueError("Each group must use a separate runs directory")
-        if command in {"workers", "doctor"}:
+        if command in {"workers", "doctor"} and not args.two_accounts:
             check_accounts(configs)
         if command == "sync":
             return sync_totals(configs)

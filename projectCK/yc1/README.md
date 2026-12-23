@@ -14,11 +14,20 @@ Khách mở app và bấm **Bắt đầu** để dùng khóa chung. App xử lý
 
 ## Chạy trên máy
 
-Từ thư mục gốc của repo, cài Python 3.12 và chạy lệnh trong môi trường ảo.
+Trên PowerShell, mở thư mục YC1. Trên máy đã có `.venv` và Chromium, bỏ qua các lệnh cài đặt.
 
-```sh
-python -m pip install -r projectCK/yc1/requirements.txt
-python -m streamlit run projectCK/yc1/scripts/streamlit_app.py --server.port=8501
+```powershell
+Set-Location D:\Study\NLP\projectCK\yc1
+py -3.12 -m venv .venv
+& .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+$env:PLAYWRIGHT_BROWSERS_PATH = Join-Path (Get-Location) '.cache\ms-playwright'
+& .\.venv\Scripts\python.exe -m playwright install chromium
+```
+
+Chạy app từ cùng thư mục.
+
+```powershell
+& .\.venv\Scripts\python.exe -m streamlit run .\scripts\streamlit_app.py --server.port=8501
 ```
 
 Mở [Streamlit trên máy](http://localhost:8501). Chọn **Mẫu minh họa** rồi bấm **Bắt đầu** để thử duyệt và tải JSONL. Mẫu này dùng các khung chữ có sẵn và xuất `verify: false`.
@@ -37,15 +46,25 @@ Trong **Bản người duyệt**, sửa cột **Chữ đã duyệt** theo số k
 
 ## Chạy toàn bộ phần YC1 được giao
 
-Từ thư mục gốc repo trên PowerShell, dùng môi trường `projectCK/.venv-yc1` và cấu hình OCR trong `projectCK/yc1/.streamlit/secrets.toml` hoặc biến môi trường.
+Trong thư mục YC1, lệnh tải ảnh đọc `facebook.toml` và dùng phiên Facebook trong `cookies.json` cùng thư mục. `--continue-after-saved` tiếp tục sau dòng lớn nhất đã có ảnh. Để thử lại các dòng thiếu trong một đoạn đã tải, bỏ cờ này và giới hạn đoạn bằng `--start` và `--end`. Khi Facebook báo giới hạn truy cập, script dừng. Nếu Facebook gửi `Retry-After` hợp lệ, script lưu mốc chờ đó.
 
 ```powershell
-& .\projectCK\.venv-yc1\Scripts\python.exe -X utf8 .\projectCK\yc1\scripts\yc1_batch.py `
-  .\projectCK\yc1\input\valid.jsonl --group-id 322453387859386 --start 92645 --end 185291 `
-  --output-dir .\projectCK\yc1\output\yc1_run_92645_185291
+& .\.venv\Scripts\python.exe -X utf8 .\scripts\yc1_fetch_first.py `
+  .\input\valid.jsonl `
+  --start 92645 --end 185291 --continue-after-saved `
+  --images-dir .\output\yc1_first_photos_92645_185291
 ```
 
-Tệp `results.jsonl` chứa các bản ghi đã xử lý cùng trạng thái ảnh và OCR. Ảnh lưu trong `images/`. Tệp `retry.jsonl` ghi các trường hợp chưa lấy được ảnh hoặc có lỗi API. Chạy lại cùng lệnh để tiếp tục từ tiến độ đã lưu. Thêm `--retry` để xử lý lại các lỗi đã ghi. Nếu cần bổ sung ảnh đầu đã kiểm tra từ Facebook, đặt tên tệp theo số dòng nguồn, ví dụ `92645.jpg`, rồi thêm `--retry --local-images <thư-mục-ảnh>`.
+Khi có ảnh để gửi đến dịch vụ OCR đã cấu hình trong `.streamlit/secrets.toml` của YC1 hoặc biến môi trường, dùng lệnh sau.
+
+```powershell
+& .\.venv\Scripts\python.exe -X utf8 .\scripts\yc1_batch.py `
+  .\input\valid.jsonl --group-id 322453387859386 --start 92645 --end 185291 `
+  --output-dir .\output\yc1_run_92645_185291 --retry --local-images-only `
+  --local-images .\output\yc1_first_photos_92645_185291
+```
+
+Tệp `results.jsonl` chứa các bản ghi đã xử lý cùng trạng thái ảnh và OCR. Ảnh lưu trong `images/`. Tệp `retry.jsonl` ghi các trường hợp chưa lấy được ảnh hoặc có lỗi API. Lệnh chạy tiếp dùng cùng thư mục đầu ra để đọc checkpoint. `--retry` xử lý lại các lỗi đã ghi khi có ảnh tương ứng. Ảnh đầu bổ sung thủ công cũng đặt tên theo số dòng nguồn, ví dụ `92645.jpg`.
 
 ## Xác minh nhãn trong tệp JSONL
 
@@ -57,15 +76,15 @@ Chọn **Tạo nhãn ưu tiên caption** để giữ caption đã lọc chữ H�
 
 Với dữ liệu lớn, dùng `--caption-first --caption-only` ở lượt đầu để chuẩn hóa caption và đánh dấu `ocr_required` cho các bản ghi cần OCR. Lượt này không gọi API và chạy được khi chưa có ảnh. Để thử OCR trên một lô có đủ ảnh, dùng `--caption-first` cùng phạm vi `--start` và `--end`. Có thể đưa các dòng `ocr_required` vào một tệp riêng rồi chạy `--caption-first` để bổ sung nhãn OCR.
 
-Ví dụ chạy lại phần chuẩn hóa từ dòng 92646 đến 185291, tính từ 1 và gồm cả hai đầu:
+Ví dụ chạy lại phần chuẩn hóa từ dòng 92645 đến 185291, tính từ 1 và gồm cả hai đầu.
 
-```sh
-python projectCK/yc1/scripts/yc1_verify_jsonl.py projectCK/yc1/input/valid.jsonl --caption-first --caption-only --start 92646 --end 185291 --output projectCK/yc1/output/caption_92646_185291.jsonl
+```powershell
+& .\.venv\Scripts\python.exe .\scripts\yc1_verify_jsonl.py .\input\valid.jsonl --caption-first --caption-only --start 92645 --end 185291 --output .\output\caption_92645_185291.jsonl
 ```
 
 Mỗi dòng đầu vào cần có `label` và `image`. Đặt ảnh cạnh tệp JSONL theo đường dẫn tương đối trong `image`, ví dụ `/images/mau.jpg`. Dùng `--image-root` nếu ảnh nằm dưới thư mục khác.
 
-Để thử local, tạo `.streamlit/secrets.toml` ở thư mục đang đứng khi chạy lệnh. Ví dụ dưới đây chạy từ gốc repo, nên tệp cấu hình nằm ở `.streamlit/secrets.toml` tại gốc repo. Nếu cùng biến đã được đặt trong môi trường, script ưu tiên giá trị ở môi trường.
+Để thử local, đặt cấu hình trong `.streamlit/secrets.toml` của YC1. Nếu cùng biến đã được đặt trong môi trường, script ưu tiên giá trị ở môi trường.
 
 ```toml
 DASHSCOPE_TOKEN_PLAN_KEY = "khóa Alibaba Token Plan"
@@ -75,8 +94,8 @@ GEMINI_MODEL = "gemini-2.5-flash"
 
 `GEMINI_MODEL` là tùy chọn, mặc định là `gemini-2.5-flash`. Với lệnh xác minh bên dưới, Gemini có thể chạy khi điểm Qwen dưới 90% hoặc khi Qwen xử lý lỗi. Xem `ocr_evidence.gemini` và `ocr_errors.gemini` trong tệp xuất.
 
-```sh
-python projectCK/yc1/scripts/yc1_verify_jsonl.py projectCK/yc1/input/valid.jsonl --start 99999 --end 99999 --output projectCK/yc1/output/99999_verified.jsonl
+```powershell
+& .\.venv\Scripts\python.exe .\scripts\yc1_verify_jsonl.py .\input\valid.jsonl --start 99999 --end 99999 --output .\output\99999_verified.jsonl
 ```
 
 Nếu dòng 99999 thiếu `image`, lưu ảnh đúng bài Facebook và tạo một JSONL một dòng có `post_id`, `url`, `label` và `image` dạng `/images/ten-anh.jpg`. Đặt ảnh trong thư mục `images/` cạnh JSONL, sau đó chạy với tệp một dòng và bỏ `--start`, `--end`. Có thể tra ID bài bằng [post_url.py](scripts/post_url.py). [Bài Facebook của mẫu 99999](https://www.facebook.com/groups/322453387859386/posts/3084169121687785/)
@@ -95,16 +114,16 @@ Bấm **Bắt đầu**. Kết quả từng bài xuất hiện ngay khi xử lý 
 
 ## Chạy bằng Docker
 
-Từ thư mục gốc của repo.
+Từ thư mục YC1.
 
 ```sh
-docker build -f projectCK/yc1/Dockerfile -t projectck-yc1 projectCK
+docker build -t projectck-yc1 .
 docker run --rm -p 127.0.0.1:8501:8501 projectck-yc1
 ```
 
 Để nộp, mở tunnel từ máy chạy app bằng `cloudflared tunnel --url http://localhost:8501` hoặc `ngrok http 8501`. Giữ app và tunnel chạy trong thời gian thầy test. Khi chạy container, có thể truyền cấu hình bằng `docker run --env-file <tệp-cục-bộ> …`. Giữ khóa API và cookie Facebook ngoài repo.
 
-- [Danh sách URL của thầy](../reference/詩情畫意筆墨結緣.txt)
+- [Danh sách URL của thầy](reference/詩情畫意筆墨結緣.txt)
 - [Repo Streamlit tham khảo](https://github.com/DucMinhNgo/claude-fb-streamlit)
 
 ## Triển khai trên Streamlit Community Cloud

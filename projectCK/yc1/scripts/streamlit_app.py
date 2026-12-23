@@ -22,13 +22,14 @@ from PIL import Image, ImageDraw, ImageFont
 from streamlit.errors import StreamlitSecretNotFoundError
 
 from yc1_clean_labels import clean_caption, stage
+from yc1_photo_order import FirstPhotoUnavailable, first_attached_photo
 from yc1_verify_jsonl import label_from_caption, ordered_record, serialize_records, verify_image
 from yc1_ocr import (
     REVIEW_THRESHOLD, TOKEN_PLAN_QWEN_MAX, NoRedirect,
     analyze_regions, han, token_plan_vision,
 )
 
-TEACHER_LIST = Path(__file__).resolve().parents[2] / "reference" / "詩情畫意筆墨結緣.txt"
+TEACHER_LIST = Path(__file__).resolve().parents[1] / "reference" / "詩情畫意筆墨結緣.txt"
 POST_URL = re.compile(r"https://www\.facebook\.com/groups/[0-9]+/posts/([0-9]+)/?")
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_PIXELS = 24_000_000
@@ -219,43 +220,8 @@ class OpenGraph(HTMLParser):
             self.reading_json = False
 
 
-class FirstPhotoUnavailable(ValueError):
-    """Facebook did not expose the first attached photo."""
-
-
-def first_attached_photo(attachments):
-    if isinstance(attachments, list):
-        for item in attachments:
-            if photo := first_attached_photo(item):
-                return photo
-        return None
-    if not isinstance(attachments, dict):
-        return None
-
-    media = attachments.get("media")
-    target = attachments.get("target")
-    media = media if isinstance(media, dict) else {}
-    target = target if isinstance(target, dict) else {}
-    kind = media.get("__typename") or target.get("__typename") or attachments.get("__typename")
-    if kind in {"Video", "Reel", "Link", "ExternalUrl", "User", "Page"}:
-        return None
-    for key in ("all_subattachments", "subattachments", "nodes", "edges", "node", "styles", "attachment"):
-        if photo := first_attached_photo(attachments.get(key)):
-            return photo
-    if kind == "Photo":
-        for source in (media, target, attachments):
-            for key in ("large_image", "photo_image", "image", "viewer_image"):
-                image = source.get(key)
-                if isinstance(image, dict) and isinstance(image.get("uri"), str):
-                    return image["uri"]
-        raise FirstPhotoUnavailable("Ảnh đầu tiên không có URL tải.")
-    if media:
-        raise FirstPhotoUnavailable("Không xác định được loại tệp đính kèm đầu tiên.")
-    return None
-
-
 def post_first_photo(payloads, url, post_id):
-    wrappers = {"require", "__bbox", "result", "payload", "response", "data", "node", "nodes",
+    wrappers = {"require", "__bbox", "result", "payload", "response", "data", "node", "node_v2", "nodes",
                 "story", "post", "permalink", "permalink_story", "group_post", "story_by_fbid", "group"}
     pending = list(payloads)
     while pending:

@@ -64,6 +64,20 @@ class DuoTests(unittest.TestCase):
         self.assertEqual(list(commands), ["B"])
         self.assertNotIn("--auto", commands["B"])
 
+    def test_group_b_two_accounts_keeps_the_existing_store(self):
+        self.cookies(1, "111")
+        self.cookies(2, "222")
+        with patch.object(duo, "run_groups", return_value=0) as run:
+            self.assertEqual(duo.main(["run", "--group", "B", "--two-accounts", "--once"]), 0)
+        commands = run.call_args.args[0]
+        self.assertEqual(list(commands), ["B"])
+        args = duo.v2_parser().parse_args(commands["B"][6:])
+        self.assertEqual(args.config, self.root / "group_b.toml")
+        self.assertEqual(args.mode, "new")
+        self.assertEqual(args.secondary_cookies, self.root / "cookies1.json")
+        self.assertTrue((self.root / ".runs" / duo.GROUPS["B"][0] / "crawler.sqlite3").is_file())
+        self.assertFalse((self.root / ".runs" / duo.GROUPS["A"][0]).exists())
+
     def test_children_really_overlap_and_one_failure_does_not_cancel_other(self):
         marker = self.root / "b-started"
         a = [sys.executable, "-u", "-c", """

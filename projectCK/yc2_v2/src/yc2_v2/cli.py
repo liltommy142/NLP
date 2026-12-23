@@ -100,6 +100,9 @@ def _wait_for_access(until: float, logger) -> None:
 
 def paired_collection(config: AppConfig, args: argparse.Namespace) -> int:
     limit = config.crawl.max_pages_per_run
+    secondary = args.secondary_cookies
+    if secondary and (args.mode != "new" or args.feed_pages == 0 or args.searches == 0):
+        raise ValueError("--secondary-cookies requires --mode new with feed and keyword search enabled")
     if args.idle_batches < 1:
         raise ValueError("--idle-batches must be positive")
     if args.mode == "review" and (args.keyword or args.feed_pages or args.searches):
@@ -114,7 +117,7 @@ def paired_collection(config: AppConfig, args: argparse.Namespace) -> int:
         legacy_search = args.mode == "mixed" and (args.keyword or searches is not None)
         pages = 0 if args.mode == "review" or legacy_search else min(5, limit)
     if searches is None:
-        searches = 1 if args.mode == "mixed" or args.keyword else 0
+        searches = 1 if args.mode == "mixed" or args.keyword or secondary else 0
     counts = (pages, searches, urls)
     if not all(0 <= n <= limit for n in counts) or not any(counts):
         raise ValueError(f"Use 0 to {limit} feed pages, searches and URLs per batch, with at least one enabled")
@@ -122,7 +125,7 @@ def paired_collection(config: AppConfig, args: argparse.Namespace) -> int:
     if any(not term or len(term) > 80 or not term.isprintable() for term in keywords):
         raise ValueError("Each keyword must contain 1 to 80 printable characters")
     options = Options(searches, urls, keywords, args.auto, feed_pages=pages,
-                      mode=args.mode, idle_batches=args.idle_batches)
+                      mode=args.mode, idle_batches=args.idle_batches, secondary_cookies=secondary)
     console = Console(args.log_format, args.show_posts)
     logger = configure_logging(config.paths.logs, verbose=args.verbose, pretty=console.pretty)
     show = args.show or not config.browser.headless
@@ -333,6 +336,8 @@ def parser() -> argparse.ArgumentParser:
                       help="Keywords per batch (mixed defaults to 1, new to 0). Fallback when feed is enabled")
     pair.add_argument("--urls", type=int, help="Permalinks per batch (up to 5 by default, 0 in new mode)")
     pair.add_argument("--keyword", action="append", help="Use custom keywords instead of defaults (repeatable)")
+    pair.add_argument("--secondary-cookies", type=Path,
+                      help="Use a second account for keyword search alongside the feed in new mode")
     pair.add_argument("--show", action="store_true")
     pair.add_argument("--auto", action="store_true", help="Continue while making progress and access is allowed")
     pair.add_argument("--wait-on-limit", action="store_true",
