@@ -77,6 +77,8 @@ class MemberScan:
         has_next = info.get("has_next_page")
         end = info.get("end_cursor")
         edges = feed.get("edges")
+        if isinstance(edges, list):
+            self.record_posts(edges)
         if type(has_next) is not bool or not isinstance(edges, list):
             self.problem = "invalid_page"
             return
@@ -89,6 +91,8 @@ class MemberScan:
         self.next_cursor = end if has_next else None
         if has_next:
             self.seen_cursors.add(end)
+
+    def record_posts(self, edges):
         added = []
         for edge in edges:
             node = nested_object(edge, "node")
@@ -126,7 +130,7 @@ class MemberScan:
             "unlinked_pages_observed": waiting,
             "posts_observed": len(self.posts),
             "han_posts_observed": han,
-            "post_number": han if complete or hit_scroll_limit else None,
+            "post_number": han if complete or hit_scroll_limit or self.posts else None,
             "profile_units_skipped": self.profile_units,
             "rejections": dict(self.rejections),
         }
@@ -163,6 +167,12 @@ async def scan_member(page, url, max_scrolls, on_page=None):
         except ValueError:
             return False
 
+    def save_unlinked():
+        for feed in pending.values():
+            edges = feed.get("edges")
+            if isinstance(edges, list):
+                scan.record_posts(edges)
+
     page.on("response", observe)
     try:
         navigation = await page.goto(url, wait_until="domcontentloaded", timeout=30000)
@@ -172,9 +182,9 @@ async def scan_member(page, url, max_scrolls, on_page=None):
         initial = list(embedded_feeds(scripts, group_id))
         if blocked:
             return scan.summary("http_access_or_rate_limit")
-        if len(initial) != 1:
-            return scan.summary("missing_or_ambiguous_initial_page")
-        scan.add_page(initial[0])
+        initial_missing = len(initial) != 1
+        if not initial_missing:
+            scan.add_page(initial[0])
 
         idle_steps = 0
         for step in range(max_scrolls + 1):
@@ -208,14 +218,19 @@ async def scan_member(page, url, max_scrolls, on_page=None):
                 return scan.summary("http_access_or_rate_limit", len(pending))
             if overflow:
                 return scan.summary("response_queue_overflow", len(pending))
+            if initial_missing:
+                save_unlinked()
+                return scan.summary("missing_or_ambiguous_initial_page", len(pending))
             if scan.problem or scan.terminal:
                 reason = "response_read_failed" if read_failed else "terminal_page"
                 return scan.summary(reason, len(pending))
             idle_steps = 0 if scan.pages > before else idle_steps + 1
             if idle_steps >= 5 and step < max_scrolls:
+                save_unlinked()
                 return scan.summary("pagination_stalled", len(pending))
             if step < max_scrolls:
                 await page.mouse.wheel(0, 1400)
+        save_unlinked()
         return scan.summary("scroll_limit", len(pending))
     finally:
         page.remove_listener("response", observe)

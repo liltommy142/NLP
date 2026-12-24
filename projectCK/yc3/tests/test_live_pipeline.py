@@ -15,7 +15,7 @@ from crawler import parse_candidate
 from live_pipeline import evaluate_saved
 from main import export_jsonl
 from member_feed_scan import scan_member
-from storage import Store
+from storage import FINISHED_CRAWL_STATES, Store
 
 GROUP = "456"
 USER = "789"
@@ -39,13 +39,15 @@ def envelope(nodes, has_next, end=None):
 class FeedTests(unittest.IsolatedAsyncioTestCase):
     async def test_linked_terminal_unlinked_terminal_and_profile_only(self):
         cases = [
-            (envelope([{"__typename": "GroupsProfileLinkUnit"}], False), None, "no_posts", 0),
-            (envelope([story(1)], True, "next"), "next", "complete", 2),
-            (envelope([story(1)], True, "next"), "other", "incomplete", 1),
+            (envelope([{"__typename": "GroupsProfileLinkUnit"}], False), None, "no_posts", 0, False),
+            (envelope([story(1)], True, "next"), "next", "complete", 2, False),
+            (envelope([story(1)], True, "next"), "other", "incomplete", 2, True),
+            ({}, "other", "incomplete", 1, False),
+            ({}, None, "incomplete", None, False),
         ]
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch()
-            for initial, incoming, status, count in cases:
+            for initial, incoming, status, count, capped in cases:
                 with self.subTest(status=status):
                     page = await browser.new_page()
 
@@ -68,12 +70,31 @@ class FeedTests(unittest.IsolatedAsyncioTestCase):
                     report = await scan_member(page, LINK, max_scrolls=0)
                     self.assertEqual(report["status"], status)
                     self.assertEqual(report["post_number"], count)
-                    self.assertEqual(report["hit_scroll_limit"], status == "incomplete")
+                    self.assertEqual(report["hit_scroll_limit"], capped)
                     await page.close()
             await browser.close()
 
 
 class ResumeTests(unittest.TestCase):
+    def test_partial_feed_finishes_with_a_verified_non_han_post(self):
+        with TemporaryDirectory() as root:
+            database = Path(root) / "yc3.sqlite3"
+            with closing(Store(database)) as store:
+                store.add_users([{"user_id": USER, "user_link": LINK}])
+                post, _ = parse_candidate(story(1, "hello"), GROUP, USER, scoped=True)
+                store.save_posts(USER, [post])
+                report = {"status": "incomplete", "stop_reason": "pagination_stalled", "hit_scroll_limit": False}
+                self.assertEqual(store.finish(USER, report, 30, set()), "partial_complete")
+                self.assertEqual(store.users(USER)[0]["post_number"], 0)
+                with store.db:
+                    store.db.execute("UPDATE users SET crawl_state='incomplete' WHERE user_id=?", (USER,))
+            with closing(Store(database)) as store:
+                row = store.users(USER)[0]
+                self.assertIn(row["crawl_state"], FINISHED_CRAWL_STATES)
+                self.assertEqual(row["crawl_state"], "partial_complete")
+                self.assertEqual(row["stop_reason"], "pagination_stalled")
+                self.assertEqual(row["hit_scroll_limit"], 0)
+
     def test_scroll_cap_completes_even_without_posts_and_updates_existing_checkpoint(self):
         with TemporaryDirectory() as root:
             database = Path(root) / "yc3.sqlite3"

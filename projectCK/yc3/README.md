@@ -28,6 +28,8 @@ SQLite lưu URL thành viên, các bài đã xác minh, trạng thái thu thập
 
 Khi một thành viên chạm giới hạn cuộn, YC3 đánh dấu `capped_complete` và bỏ qua feed này ở các lượt sau, kể cả khi chưa đếm được bài có caption chữ Hán. SQLite giữ cờ `hit_scroll_limit` và số bài đã đếm được. OCR vẫn xử lý tất cả bài đủ điều kiện trong số đã thu.
 
+Khi feed dừng vì thiếu lô đầu, đứt phân trang hoặc gặp lỗi sau khi đã thu được bài xác minh, YC3 đánh dấu `partial_complete` và giữ lý do dừng. Lượt sau bỏ qua feed đó. `post_number` và OCR dựa trên các bài đã lưu. Trường hợp gián đoạn mà chưa thu được bài vẫn được thử lại.
+
 Mặc định YC3 cuộn Members tới khi năm lượt liên tiếp không xuất hiện URL mới. `--member-scrolls` đặt giới hạn tùy chọn khi chạy thử, còn `--post-scrolls` đặt ngân sách cuộn feed cho mỗi thành viên. Việc hết URL mới chỉ xác nhận các URL quan sát được trong lượt. Với feed bài viết, YC3 xác nhận hoàn tất khi chuỗi đã nối gặp `has_next_page: false`. Nếu chạm giới hạn cuộn, `hit_scroll_limit` được lưu trong SQLite và `post_number` là số bài có chữ Hán đã đếm được. Các trường hợp này vẫn có thể xuất nếu các bài đã thu được chấm xong và đáp ứng ngưỡng.
 
 ```sql

@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 
 TERMINAL_CRAWL_STATES = {"complete", "no_posts"}
-FINISHED_CRAWL_STATES = TERMINAL_CRAWL_STATES | {"capped_complete"}
+FINISHED_CRAWL_STATES = TERMINAL_CRAWL_STATES | {"capped_complete", "partial_complete"}
 
 
 def source_signature(post):
@@ -49,6 +49,13 @@ class Store:
             self.db.execute("""
                 UPDATE users SET crawl_state='capped_complete'
                 WHERE crawl_state='incomplete' AND hit_scroll_limit=1
+            """)
+            self.db.execute("""
+                UPDATE users SET crawl_state='partial_complete',post_number=(
+                    SELECT count(*) FROM posts WHERE posts.user_id=users.user_id AND contains_han=1
+                )
+                WHERE crawl_state='incomplete'
+                AND EXISTS (SELECT 1 FROM posts WHERE posts.user_id=users.user_id)
             """)
 
     def close(self):
@@ -105,11 +112,13 @@ class Store:
                     if row["post_id"] not in seen
                 ]
                 self.db.executemany("DELETE FROM posts WHERE user_id=? AND post_id=?", obsolete)
-            count = self.db.execute(
-                "SELECT count(*) FROM posts WHERE user_id=? AND contains_han=1", (user_id,)
-            ).fetchone()[0]
+            saved, count = self.db.execute("""
+                SELECT count(*), coalesce(sum(contains_han),0) FROM posts WHERE user_id=?
+            """, (user_id,)).fetchone()
             if crawl_state == "incomplete" and report["hit_scroll_limit"]:
                 crawl_state = "capped_complete"
+            elif crawl_state == "incomplete" and saved:
+                crawl_state = "partial_complete"
             self.db.execute("""
                 UPDATE users SET crawl_state=?,post_number=?,hit_scroll_limit=?,stop_reason=?,
                 scroll_budget=?,ocr_status=NULL,percent=NULL WHERE user_id=?
