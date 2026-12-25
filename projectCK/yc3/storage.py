@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 TERMINAL_CRAWL_STATES = {"complete", "no_posts"}
 FINISHED_CRAWL_STATES = TERMINAL_CRAWL_STATES | {"capped_complete", "partial_complete"}
+UNSCORABLE_OCR_STATES = {"no_han_posts", "no_scorable_posts"}
 
 
 def source_signature(post):
@@ -57,6 +58,28 @@ class Store:
                 WHERE crawl_state='incomplete'
                 AND EXISTS (SELECT 1 FROM posts WHERE posts.user_id=users.user_id)
             """)
+            states = tuple(sorted(FINISHED_CRAWL_STATES))
+            placeholders = ", ".join("?" for _ in states)
+            self.db.execute(f"""
+                UPDATE users SET post_number=NULL,ocr_status=NULL,percent=NULL
+                WHERE crawl_state NOT IN ({placeholders})
+                AND (post_number IS NOT NULL OR ocr_status IS NOT NULL OR percent IS NOT NULL)
+            """, states)
+            self.db.execute(f"""
+                UPDATE users SET post_number=(
+                    SELECT count(*) FROM posts WHERE posts.user_id=users.user_id AND contains_han=1
+                )
+                WHERE crawl_state IN ({placeholders}) AND post_number IS NULL
+            """, states)
+            self.db.execute("""
+                UPDATE users SET percent=0
+                WHERE post_number IS NOT NULL AND percent IS NULL
+                AND ocr_status IN ('no_han_posts','no_scorable_posts')
+            """)
+            self.db.execute("""
+                UPDATE users SET percent=NULL
+                WHERE percent IS NOT NULL AND (ocr_status IS NULL OR ocr_status='incomplete')
+            """)
 
     def close(self):
         self.db.close()
@@ -77,7 +100,8 @@ class Store:
     def start(self, user_id):
         with self.db:
             self.db.execute(
-                "UPDATE users SET crawl_state='incomplete', stop_reason='interrupted' WHERE user_id=?",
+                """UPDATE users SET crawl_state='incomplete',stop_reason='interrupted',
+                    post_number=NULL,ocr_status=NULL,percent=NULL WHERE user_id=?""",
                 (user_id,),
             )
 
@@ -96,11 +120,6 @@ class Store:
                 (user_id, post["post_id"], json.dumps(post, ensure_ascii=False),
                  source_signature(post), post["contains_han"]) for post in posts
             ])
-            self.db.execute("""
-                UPDATE users SET post_number=(
-                    SELECT count(*) FROM posts WHERE user_id=? AND contains_han=1
-                ),ocr_status=NULL,percent=NULL WHERE user_id=?
-            """, (user_id, user_id))
 
     def finish(self, user_id, report, budget, seen):
         crawl_state = report["status"]
@@ -122,7 +141,7 @@ class Store:
             self.db.execute("""
                 UPDATE users SET crawl_state=?,post_number=?,hit_scroll_limit=?,stop_reason=?,
                 scroll_budget=?,ocr_status=NULL,percent=NULL WHERE user_id=?
-            """, (crawl_state, count, report["hit_scroll_limit"],
+            """, (crawl_state, count if crawl_state in FINISHED_CRAWL_STATES else None, report["hit_scroll_limit"],
                   report["stop_reason"], budget if report["hit_scroll_limit"] else 0, user_id))
         return crawl_state
 
@@ -138,6 +157,11 @@ class Store:
             """, (model, score, row["user_id"], row["post_id"], row["source"]))
 
     def save_summary(self, user_id, summary):
+        status = summary["status"]
+        percent = summary["percent"] if status == "completed" else None
+        if status in UNSCORABLE_OCR_STATES:
+            percent = 0.0
         with self.db:
-            self.db.execute("UPDATE users SET ocr_status=?,percent=? WHERE user_id=?",
-                            (summary["status"], summary["percent"], user_id))
+            self.db.execute("""
+                UPDATE users SET ocr_status=?,percent=? WHERE user_id=? AND post_number IS NOT NULL
+            """, (status, percent, user_id))

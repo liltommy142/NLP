@@ -22,6 +22,25 @@ from member_feed_scan import member_ids, scan_member
 from storage import FINISHED_CRAWL_STATES, Store
 
 
+MEMBER_LINKS = r"""(elements, groupPath) => {
+    const cache = window.yc3ObservedMemberLinks ??= new Set();
+    const links = [];
+    for (const element of elements) {
+        const path = element.pathname.replace(/\/$/, "");
+        if (!path.startsWith(groupPath + "/user/") ||
+            !["facebook.com", "www.facebook.com"].includes(element.hostname)) {
+            continue;
+        }
+        const memberId = path.slice(groupPath.length + 6);
+        if (/^[1-9][0-9]*$/.test(memberId) && !cache.has(memberId)) {
+            cache.add(memberId);
+            links.push(element.href);
+        }
+    }
+    return links;
+}"""
+
+
 async def discover_members(page, store, max_scrolls, limit):
     """Save new member links on every pass, including from virtualized lists."""
     url = GROUP_URL + "members/"
@@ -43,17 +62,22 @@ async def discover_members(page, store, max_scrolls, limit):
         quiet = 0
         new_saved = 0
         steps = count() if max_scrolls is None else range(max_scrolls + 1)
+        locator = page.locator('a[href*="/user/"]')
+        group_path = f"/groups/{GROUP_ID}"
         for step in steps:
-            await page.wait_for_timeout(1800)
+            await page.wait_for_timeout(450)
             if blocked:
                 raise RuntimeError("Facebook giới hạn truy cập trang Members")
             current = urlsplit(page.url)
             if (current.hostname not in {"www.facebook.com", "facebook.com"}
                 or current.path.rstrip("/") != f"/groups/{GROUP_ID}/members"):
                 raise RuntimeError("Đã rời trang Members của nhóm")
-            links = await page.locator('a[href*="/user/"]').evaluate_all(
-                "elements => elements.map(element => element.getAttribute('href'))"
-            )
+            links = await locator.evaluate_all(MEMBER_LINKS, group_path)
+            if not links and not blocked:
+                await page.wait_for_timeout(1350)
+                links = await locator.evaluate_all(MEMBER_LINKS, group_path)
+            if blocked:
+                raise RuntimeError("Facebook giới hạn truy cập trang Members")
             batch = []
             for href in links:
                 link = normalize_member_link(href, GROUP_URL)
@@ -145,19 +169,23 @@ async def crawl(store, args):
                     raise ValueError("URL thành viên thuộc sai nhóm")
                 canonical = f"{GROUP_URL}user/{user_id}/"
                 store.add_users([{"user_id": user_id, "user_link": canonical}])
-            else:
+            elif not args.skip_members:
                 page = await context.new_page()
                 try:
                     discovery = await discover_members(page, store, args.member_scrolls, args.member_limit)
                 finally:
                     await page.close()
 
+            if args.members_only:
+                return discovery
+
             rows = store.users(user_id)
             if args.member_limit:
                 rows = rows[:args.member_limit]
             if not rows:
                 raise RuntimeError("Chưa thu được URL thành viên")
-            pending = [row for row in rows if row["crawl_state"] not in FINISHED_CRAWL_STATES]
+            pending = [row for row in rows if row["post_number"] is None]
+            pending.sort(key=lambda row: row["crawl_state"] != "queued")
             total = len(pending)
             print(f"[YC3] 📄 Feed: bỏ qua {len(rows) - total} đã xong | cần duyệt {total}", flush=True)
             for index, row in enumerate(pending, 1):
@@ -205,10 +233,10 @@ async def crawl(store, args):
 def evaluate_saved(store, user_id=None, limit=None):
     eligible = [
         user for user in store.users(user_id)[:limit]
-        if user["crawl_state"] in FINISHED_CRAWL_STATES or user["hit_scroll_limit"]
+        if user["post_number"] is not None
     ]
     print(f"[YC3] 🔍 OCR: kiểm tra {len(eligible)} thành viên đã thu thập", flush=True)
-    if not any(store.han_posts(user["user_id"]) for user in eligible):
+    if not any(user["post_number"] for user in eligible):
         for user in eligible:
             store.save_summary(user["user_id"], {"status": "no_han_posts", "percent": None})
         return []
@@ -219,6 +247,7 @@ def evaluate_saved(store, user_id=None, limit=None):
         for index, user in enumerate(eligible, 1):
             user_id = user["user_id"]
             scored = []
+            has_previous_percent = user["percent"] is not None
             posts = store.han_posts(user_id)
             for post_index, row in enumerate(posts, 1):
                 post = json.loads(row["raw"])
@@ -226,6 +255,9 @@ def evaluate_saved(store, user_id=None, limit=None):
                     result = {**post, "status": "completed", "similarity": row["score"]}
                 else:
                     if post.get("image_urls"):
+                        if has_previous_percent:
+                            store.save_summary(user_id, {"status": "incomplete", "percent": None})
+                            has_previous_percent = False
                         print(
                             f"[YC3] 🔍 {index}/{len(eligible)} OCR: bài {post_index}/{len(posts)} "
                             f"| {len(post['image_urls'])} ảnh",
@@ -260,7 +292,7 @@ def run_live(args):
             if not args.ocr_only:
                 discovery = asyncio.run(crawl(store, args))
             exported = None
-            if not args.collect_only:
+            if not (args.collect_only or args.members_only):
                 user_id = member_ids(args.member_url)[1] if args.member_url else None
                 summaries = evaluate_saved(store, user_id, args.member_limit)
                 exported = export_jsonl(summaries, output)

@@ -76,6 +76,29 @@ class FeedTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ResumeTests(unittest.TestCase):
+    def test_nullable_counts_track_completed_phases(self):
+        with TemporaryDirectory() as root:
+            database = Path(root) / "yc3.sqlite3"
+            with closing(Store(database)) as store:
+                store.add_users([{"user_id": USER, "user_link": LINK}])
+                self.assertIsNone(store.users(USER)[0]["post_number"])
+                store.start(USER)
+                post, _ = parse_candidate(story(1, "hello"), GROUP, USER, scoped=True)
+                store.save_posts(USER, [post])
+                self.assertIsNone(store.users(USER)[0]["post_number"])
+                report = {"status": "complete", "stop_reason": "terminal_page", "hit_scroll_limit": False}
+                store.finish(USER, report, 30, {"1"})
+                self.assertEqual(store.users(USER)[0]["post_number"], 0)
+                self.assertIsNone(store.users(USER)[0]["percent"])
+                self.assertEqual(evaluate_saved(store), [])
+                self.assertEqual(store.users(USER)[0]["percent"], 0)
+                with store.db:
+                    store.db.execute("UPDATE users SET percent=NULL WHERE user_id=?", (USER,))
+            with closing(Store(database)) as store:
+                self.assertEqual(store.users(USER)[0]["percent"], 0)
+                store.save_summary(USER, {"status": "incomplete", "percent": None})
+                self.assertIsNone(store.users(USER)[0]["percent"])
+
     def test_partial_feed_finishes_with_a_verified_non_han_post(self):
         with TemporaryDirectory() as root:
             database = Path(root) / "yc3.sqlite3"

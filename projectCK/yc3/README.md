@@ -22,9 +22,15 @@ Dùng `--show` để theo dõi Chromium. Dùng `--member-limit 3` hoặc `--memb
 
 Lượt `--crawl` in tiến độ ngay khi quét được thêm URL, lúc bắt đầu duyệt từng thành viên, và trước mỗi bài cần gửi OCR. Để vừa xem vừa lưu log, tạo thư mục `data` nếu cần rồi chạy `python -u main.py --crawl 2>&1 | tee -a data/run.log`.
 
+Dùng `python main.py --crawl --skip-members` để xử lý các URL đã có trong SQLite. YC3 ưu tiên thành viên chưa từng được duyệt trước các trường hợp cần thử lại.
+
+Dùng `python main.py --crawl --members-only` để chỉ quét trang Members và lưu URL vào SQLite. Có thể thêm `--member-limit 10` để giới hạn một lượt thử.
+
 ## Tiến độ và kết quả
 
 SQLite lưu URL thành viên, các bài đã xác minh, trạng thái thu thập, số đếm và điểm OCR hoàn tất. Lệnh chính mở lại trang Members từ đầu để tìm URL mới, rồi bỏ qua feed đã xác nhận kết thúc. Với thành viên còn dang dở, chương trình duyệt lại từ đầu feed với giới hạn tăng dần nếu lần trước chạm giới hạn, loại trùng bài và dùng lại điểm OCR hợp lệ. Trình duyệt tạo request theo luồng cuộn bình thường. Các bài đã lưu vẫn được giữ nếu phiên bị gián đoạn.
+
+`users.post_number` là `NULL` đến khi YC3 chốt phần cào bài. Giá trị `0` nghĩa là đã xong phần cào và đếm được 0 bài chữ Hán. `users.percent` là `NULL` đến khi đánh giá xong. Thành viên không có bài chấm được nhận `percent = 0` và giữ lý do trong `ocr_status`.
 
 Khi một thành viên chạm giới hạn cuộn, YC3 đánh dấu `capped_complete` và bỏ qua feed này ở các lượt sau, kể cả khi chưa đếm được bài có caption chữ Hán. SQLite giữ cờ `hit_scroll_limit` và số bài đã đếm được. OCR vẫn xử lý tất cả bài đủ điều kiện trong số đã thu.
 
