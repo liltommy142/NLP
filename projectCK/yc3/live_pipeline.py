@@ -19,41 +19,74 @@ from crawler import load_cookies, normalize_member_link
 from main import GROUP_ID, GROUP_URL, evaluate_post, export_jsonl, summarize_user
 from matching import create_ocr_client
 from member_feed_scan import member_ids, scan_member
+from member_pagination import MemberPagination
 from storage import FINISHED_CRAWL_STATES, Store
 
 
-MEMBER_LINKS = r"""(elements, groupPath) => {
-    const cache = window.yc3ObservedMemberLinks ??= new Set();
-    const links = [];
-    for (const element of elements) {
-        const path = element.pathname.replace(/\/$/, "");
+OBSERVE_MEMBER_LINKS = r"""(groupPath) => {
+    const selector = "a[href*='/user/']";
+    const seen = new Set();
+    const pending = [];
+    function readLink(link) {
+        const path = link.pathname.replace(/\/$/, "");
         if (!path.startsWith(groupPath + "/user/") ||
-            !["facebook.com", "www.facebook.com"].includes(element.hostname)) {
-            continue;
+            !["facebook.com", "www.facebook.com"].includes(link.hostname)) {
+            return;
         }
-        const memberId = path.slice(groupPath.length + 6);
-        if (/^[1-9][0-9]*$/.test(memberId) && !cache.has(memberId)) {
-            cache.add(memberId);
-            links.push(element.href);
+        const id = path.slice(groupPath.length + 6);
+        if (/^[1-9][0-9]*$/.test(id) && !seen.has(id)) {
+            seen.add(id);
+            pending.push(link.href);
         }
     }
-    return links;
+    function readNode(node) {
+        if (node.nodeType !== Node.ELEMENT_NODE) return;
+        if (node.matches(selector)) readLink(node);
+        for (const link of node.querySelectorAll(selector)) readLink(link);
+    }
+    const observer = new MutationObserver(records => {
+        for (const record of records) {
+            if (record.type === "attributes" && record.target.matches(selector)) {
+                readLink(record.target);
+            }
+            for (const node of record.addedNodes) readNode(node);
+        }
+    });
+    observer.observe(document.body, {
+        childList: true, subtree: true, attributes: true, attributeFilter: ["href"]
+    });
+    readNode(document.body);
+    window.yc3DrainMemberLinks = () => pending.splice(0);
 }"""
 
 
-async def discover_members(page, store, max_scrolls, limit):
+async def discover_members(page, store, max_scrolls, limit, resume=False):
     """Save new member links on every pass, including from virtualized lists."""
     url = GROUP_URL + "members/"
     blocked = False
+    pagination = MemberPagination(store, GROUP_ID) if resume else None
+    if pagination and pagination.finished:
+        return {"observed": 0, "stop_reason": "checkpoint_end", "checkpoint_pages": 0}
 
     def observe(response):
         nonlocal blocked
         host = urlsplit(response.url).hostname or ""
         if (host == "facebook.com" or host.endswith(".facebook.com")) and response.status in (401, 403, 429):
             blocked = True
+        elif pagination:
+            pagination.observe(response)
 
+    async def members_assets(route):
+        if route.request.resource_type in {"image", "media"}:
+            await route.abort()
+        elif not pagination or not await pagination.resume(route):
+            await route.fallback()
+
+    await page.route("**/*", members_assets)
     page.on("response", observe)
     print("[YC3] 👥 Members: đang mở danh sách thành viên", flush=True)
+    if pagination and pagination.resume_cursor:
+        print("[YC3] 💾 Members: tiếp tục từ checkpoint phân trang", flush=True)
     try:
         response = await page.goto(url, wait_until="domcontentloaded", timeout=30000)
         if not response or response.status != 200:
@@ -62,8 +95,8 @@ async def discover_members(page, store, max_scrolls, limit):
         quiet = 0
         new_saved = 0
         steps = count() if max_scrolls is None else range(max_scrolls + 1)
-        locator = page.locator('a[href*="/user/"]')
         group_path = f"/groups/{GROUP_ID}"
+        await page.evaluate(OBSERVE_MEMBER_LINKS, group_path)
         for step in steps:
             await page.wait_for_timeout(450)
             if blocked:
@@ -72,12 +105,19 @@ async def discover_members(page, store, max_scrolls, limit):
             if (current.hostname not in {"www.facebook.com", "facebook.com"}
                 or current.path.rstrip("/") != f"/groups/{GROUP_ID}/members"):
                 raise RuntimeError("Đã rời trang Members của nhóm")
-            links = await locator.evaluate_all(MEMBER_LINKS, group_path)
+            links = await page.evaluate("() => window.yc3DrainMemberLinks()")
             if not links and not blocked:
                 await page.wait_for_timeout(1350)
-                links = await locator.evaluate_all(MEMBER_LINKS, group_path)
+                links = await page.evaluate("() => window.yc3DrainMemberLinks()")
             if blocked:
                 raise RuntimeError("Facebook giới hạn truy cập trang Members")
+            checkpoint_advanced = False
+            if pagination:
+                previous_pages = pagination.pages
+                new_saved += await pagination.save_received()
+                checkpoint_advanced = pagination.pages > previous_pages
+                if blocked:
+                    raise RuntimeError("Facebook giới hạn truy cập trang Members")
             batch = []
             for href in links:
                 link = normalize_member_link(href, GROUP_URL)
@@ -89,17 +129,24 @@ async def discover_members(page, store, max_scrolls, limit):
                         if limit is not None and len(seen) >= limit:
                             break
             new_saved += store.add_users(batch)
-            quiet = 0 if batch else quiet + 1
+            quiet = 0 if batch or checkpoint_advanced else quiet + 1
             stop_reason = None
-            if limit is not None and len(seen) >= limit:
+            if pagination and pagination.finished:
+                stop_reason = "checkpoint_end"
+            elif limit is not None and len(seen) >= limit:
                 stop_reason = "member_limit"
             elif quiet == 5:
-                stop_reason = "no_new_links"
+                if pagination and pagination.resume_cursor and not pagination.pages:
+                    stop_reason = "checkpoint_not_resumed"
+                else:
+                    stop_reason = "no_new_links"
             elif step == max_scrolls:
                 stop_reason = "scroll_limit"
 
-            if batch or step % 5 == 0 or stop_reason:
+            if batch or checkpoint_advanced or step % 5 == 0 or stop_reason:
                 state = f" | dừng={stop_reason}" if stop_reason else ""
+                if pagination:
+                    state += f" | checkpoint: {pagination.pages} trang"
                 scroll = str(step) if max_scrolls is None else f"{step}/{max_scrolls}"
                 print(
                     f"[YC3] 👥 Members: cuộn {scroll} | "
@@ -107,10 +154,14 @@ async def discover_members(page, store, max_scrolls, limit):
                     flush=True,
                 )
             if stop_reason:
-                return {"observed": len(seen), "stop_reason": stop_reason}
+                result = {"observed": len(seen), "stop_reason": stop_reason}
+                if pagination:
+                    result["checkpoint_pages"] = pagination.pages
+                return result
             await page.mouse.wheel(0, 1400)
     finally:
         page.remove_listener("response", observe)
+        await page.unroute("**/*", members_assets)
 
 
 def allowed_image(url):
@@ -172,7 +223,9 @@ async def crawl(store, args):
             elif not args.skip_members:
                 page = await context.new_page()
                 try:
-                    discovery = await discover_members(page, store, args.member_scrolls, args.member_limit)
+                    discovery = await discover_members(
+                        page, store, args.member_scrolls, args.member_limit, resume=args.resume_members,
+                    )
                 finally:
                     await page.close()
 

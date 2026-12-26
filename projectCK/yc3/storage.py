@@ -45,6 +45,12 @@ class Store:
                 score REAL,
                 PRIMARY KEY (user_id, post_id)
             );
+            CREATE TABLE IF NOT EXISTS member_discovery (
+                group_id TEXT PRIMARY KEY,
+                cursor TEXT,
+                has_next INTEGER NOT NULL,
+                pages INTEGER NOT NULL
+            );
         """)
         with self.db:
             self.db.execute("""
@@ -84,13 +90,23 @@ class Store:
     def close(self):
         self.db.close()
 
-    def add_users(self, members):
+    def add_users(self, members, checkpoint=None):
         with self.db:
             added = self.db.executemany(
                 "INSERT OR IGNORE INTO users(user_id, user_link) VALUES(?, ?)",
                 [(member["user_id"], member["user_link"]) for member in members],
             ).rowcount
+            if checkpoint is not None:
+                self.db.execute("""
+                    INSERT INTO member_discovery(group_id,cursor,has_next,pages)
+                    VALUES(?,?,?,1)
+                    ON CONFLICT(group_id) DO UPDATE SET
+                    cursor=excluded.cursor,has_next=excluded.has_next,pages=member_discovery.pages+1
+                """, checkpoint)
         return added
+
+    def member_checkpoint(self, group_id):
+        return self.db.execute("SELECT * FROM member_discovery WHERE group_id=?", (group_id,)).fetchone()
 
     def users(self, user_id=None):
         if user_id is not None:

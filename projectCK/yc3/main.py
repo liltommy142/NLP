@@ -627,6 +627,7 @@ def main():
     live.add_argument("--member-scrolls", type=int, help="Giới hạn cuộn Members khi chạy thử")
     live.add_argument("--post-scrolls", type=int, default=30)
     live.add_argument("--skip-members", action="store_true", help="Duyệt bài từ danh sách thành viên đã lưu")
+    live.add_argument("--resume-members", action="store_true", help="Dùng checkpoint phân trang khi chạy --members-only")
     phases = live.add_mutually_exclusive_group()
     phases.add_argument("--members-only", action="store_true", help="Chỉ quét URL thành viên và lưu vào SQLite")
     phases.add_argument("--collect-only", action="store_true", help="Chỉ thu thập, giữ kết quả JSONL hiện tại")
@@ -640,6 +641,9 @@ def main():
     )
 
     args = parser.parse_args()
+
+    if args.resume_members and (not args.crawl or not args.members_only or args.member_limit is not None):
+        parser.error("--resume-members cần --crawl --members-only và không dùng cùng --member-limit")
 
     if args.input and args.show:
         parser.error("--show không sử dụng cùng --input")

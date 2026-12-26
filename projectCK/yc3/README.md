@@ -24,7 +24,9 @@ Lượt `--crawl` in tiến độ ngay khi quét được thêm URL, lúc bắt 
 
 Dùng `python main.py --crawl --skip-members` để xử lý các URL đã có trong SQLite. YC3 ưu tiên thành viên chưa từng được duyệt trước các trường hợp cần thử lại.
 
-Dùng `python main.py --crawl --members-only` để chỉ quét trang Members và lưu URL vào SQLite. Có thể thêm `--member-limit 10` để giới hạn một lượt thử.
+Dùng `python main.py --crawl --members-only` để chỉ quét trang Members và lưu URL vào SQLite. Khâu này theo dõi các link mới xuất hiện và tắt tải ảnh, video trên trang Members để giảm tải Chromium. Có thể thêm `--member-limit 10` để giới hạn một lượt thử.
+
+Thêm `--resume-members` vào `--crawl --members-only` để lưu và dùng checkpoint của luồng `new_members`. Giữ nguyên SQLite khi chạy lại. Lượt đầu cần cuộn từ đầu để tạo checkpoint. Mỗi trang được ghi cùng con trỏ trong một giao dịch. `checkpoint_end` nghĩa là hết luồng `new_members`. Quét lại từ đầu bằng lệnh `--members-only` khi cần một lượt kiểm tra mới. Số thành viên hiển thị của nhóm và số ID duy nhất đã thu được cần được đối chiếu riêng.
 
 ## Tiến độ và kết quả
 
