@@ -113,6 +113,30 @@ class Store:
             return self.db.execute("SELECT * FROM users WHERE user_id=?", (user_id,)).fetchall()
         return self.db.execute("SELECT * FROM users ORDER BY rowid").fetchall()
 
+    def pending_members(self, after_rowid):
+        return self.db.execute("""
+            SELECT rowid,* FROM users WHERE rowid>? AND post_number IS NULL ORDER BY rowid LIMIT 128
+        """, (after_rowid,)).fetchall()
+
+    def pending_count(self, after_rowid):
+        return self.db.execute("""
+            SELECT count(*) FROM users WHERE rowid>? AND post_number IS NULL
+        """, (after_rowid,)).fetchone()[0]
+
+    def pending_ocr_ids(self):
+        return (
+            row["user_id"] for row in self.db.execute("""
+                SELECT user_id FROM users WHERE post_number IS NOT NULL AND percent IS NULL ORDER BY rowid
+            """)
+        )
+
+    def export_summaries(self):
+        rows = self.db.execute("""
+            SELECT user_id,user_link,post_number,percent,ocr_status AS status
+            FROM users WHERE ocr_status='completed' AND percent IS NOT NULL ORDER BY rowid
+        """)
+        return [dict(row) for row in rows]
+
     def start(self, user_id):
         with self.db:
             self.db.execute(

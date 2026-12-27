@@ -5,7 +5,7 @@ import fcntl
 import json
 import os
 from collections import Counter
-from contextlib import closing
+from contextlib import ExitStack, closing
 from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -205,13 +205,97 @@ def score_feed_post(client, post, model):
         return {**post, "status": result["status"], "similarity": result["similarity"]}
 
 
-async def crawl(store, args):
+async def crawl_feeds(context, store, args, pending, offset=0, total=None, on_ready=None):
+    total = len(pending) if total is None else total
+    for index, row in enumerate(pending, offset + 1):
+        user_id = row["user_id"]
+        budget = row["scroll_budget"] + args.post_scrolls
+        seen = set()
+        pages_saved = 0
+        print(f"[YC3] 📄 {index}/{total} feed=đang duyệt | giới hạn cuộn {budget}", flush=True)
+
+        def save_page(posts):
+            nonlocal pages_saved
+            pages_saved += 1
+            store.save_posts(user_id, posts)
+            seen.update(post["post_id"] for post in posts)
+            if pages_saved == 1 or pages_saved % 10 == 0:
+                print(
+                    f"[YC3] 📄 {index}/{total} feed={pages_saved} trang | {len(seen)} bài đã thấy",
+                    flush=True,
+                )
+
+        store.start(user_id)
+        page = await context.new_page()
+        try:
+            report = await scan_member(page, row["user_link"], budget, on_page=save_page)
+        except BrowserError:
+            report = {
+                "status": "incomplete", "hit_scroll_limit": False,
+                "stop_reason": "browser_error",
+            }
+        finally:
+            await page.close()
+        state = store.finish(user_id, report, budget, seen)
+        if on_ready and state in FINISHED_CRAWL_STATES:
+            on_ready(user_id)
+        icon = "✅" if state in FINISHED_CRAWL_STATES else "⚠️"
+        print(f"[YC3] {icon} {index}/{total} feed={state} | dừng={report['stop_reason']}", flush=True)
+        if report["stop_reason"] in {
+            "http_access_or_rate_limit", "navigation_failed", "left_member_page", "browser_error",
+        }:
+            return False
+        await asyncio.sleep(0.5)
+    return True
+
+
+async def crawl_members_page(context, store, args):
+    page = await context.new_page()
+    try:
+        return await discover_members(
+            page, store, args.member_scrolls, args.member_limit, resume=args.resume_members,
+        )
+    finally:
+        await page.close()
+
+
+async def crawl_parallel(context, store, args, on_ready):
+    async def crawl_pending(discovery):
+        position = 0
+        processed = 0
+        while True:
+            pending = store.pending_members(position)
+            if pending:
+                if not await crawl_feeds(
+                    context, store, args, pending, offset=processed,
+                    total=store.pending_count(position) + processed, on_ready=on_ready,
+                ):
+                    discovery.cancel()
+                    return
+                position = pending[-1]["rowid"]
+                processed += len(pending)
+            elif discovery.done():
+                return
+            else:
+                await asyncio.wait({discovery}, timeout=1)
+
+    async with asyncio.TaskGroup() as tasks:
+        discovery = tasks.create_task(crawl_members_page(context, store, args))
+        tasks.create_task(crawl_pending(discovery))
+    if discovery.cancelled():
+        return {"stop_reason": "feed_stopped"}
+    return discovery.result()
+
+
+async def crawl(store, args, on_ready=None):
     cookies = load_cookies(args.cookies)
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch(headless=not args.show)
         try:
             context = await browser.new_context()
             await context.add_cookies(cookies)
+            if args.parallel:
+                return await crawl_parallel(context, store, args, on_ready)
             user_id = None
             discovery = None
             if args.member_url:
@@ -221,13 +305,7 @@ async def crawl(store, args):
                 canonical = f"{GROUP_URL}user/{user_id}/"
                 store.add_users([{"user_id": user_id, "user_link": canonical}])
             elif not args.skip_members:
-                page = await context.new_page()
-                try:
-                    discovery = await discover_members(
-                        page, store, args.member_scrolls, args.member_limit, resume=args.resume_members,
-                    )
-                finally:
-                    await page.close()
+                discovery = await crawl_members_page(context, store, args)
 
             if args.members_only:
                 return discovery
@@ -241,67 +319,27 @@ async def crawl(store, args):
             pending.sort(key=lambda row: row["crawl_state"] != "queued")
             total = len(pending)
             print(f"[YC3] 📄 Feed: bỏ qua {len(rows) - total} đã xong | cần duyệt {total}", flush=True)
-            for index, row in enumerate(pending, 1):
-                user_id = row["user_id"]
-                budget = row["scroll_budget"] + args.post_scrolls
-                seen = set()
-                pages_saved = 0
-                print(f"[YC3] 📄 {index}/{total} feed=đang duyệt | giới hạn cuộn {budget}", flush=True)
-
-                def save_page(posts):
-                    nonlocal pages_saved
-                    pages_saved += 1
-                    store.save_posts(user_id, posts)
-                    seen.update(post["post_id"] for post in posts)
-                    if pages_saved == 1 or pages_saved % 10 == 0:
-                        print(
-                            f"[YC3] 📄 {index}/{total} feed={pages_saved} trang | {len(seen)} bài đã thấy",
-                            flush=True,
-                        )
-
-                store.start(user_id)
-                page = await context.new_page()
-                try:
-                    report = await scan_member(page, row["user_link"], budget, on_page=save_page)
-                except BrowserError:
-                    report = {
-                        "status": "incomplete", "hit_scroll_limit": False,
-                        "stop_reason": "browser_error",
-                    }
-                finally:
-                    await page.close()
-                state = store.finish(user_id, report, budget, seen)
-                icon = "✅" if state in FINISHED_CRAWL_STATES else "⚠️"
-                print(f"[YC3] {icon} {index}/{total} feed={state} | dừng={report['stop_reason']}", flush=True)
-                if report["stop_reason"] in {
-                    "http_access_or_rate_limit", "navigation_failed", "left_member_page", "browser_error",
-                }:
-                    break
-                await asyncio.sleep(0.5)
+            await crawl_feeds(context, store, args, pending)
             return discovery
         finally:
             await browser.close()
 
 
-def evaluate_saved(store, user_id=None, limit=None):
-    eligible = [
-        user for user in store.users(user_id)[:limit]
-        if user["post_number"] is not None
-    ]
-    print(f"[YC3] 🔍 OCR: kiểm tra {len(eligible)} thành viên đã thu thập", flush=True)
-    if not any(user["post_number"] for user in eligible):
-        for user in eligible:
-            store.save_summary(user["user_id"], {"status": "no_han_posts", "percent": None})
-        return []
+async def evaluate_users(store, users, collect_summaries=True):
     summaries = []
-    with closing(create_ocr_client()) as client:
-        model = os.environ["QWEN_MODEL"].strip()
-        cache_namespace = json.dumps([str(client.base_url), model, "yc3-max-image-v1"])
-        for index, user in enumerate(eligible, 1):
+    client = None
+    index = 0
+    with ExitStack() as clients:
+        async for user in users:
+            index += 1
             user_id = user["user_id"]
+            if user["post_number"] and client is None:
+                client = clients.enter_context(closing(create_ocr_client()))
+                model = os.environ["QWEN_MODEL"].strip()
+                cache_namespace = json.dumps([str(client.base_url), model, "yc3-max-image-v1"])
             scored = []
             has_previous_percent = user["percent"] is not None
-            posts = store.han_posts(user_id)
+            posts = store.han_posts(user_id) if user["post_number"] else []
             for post_index, row in enumerate(posts, 1):
                 post = json.loads(row["raw"])
                 if row["model"] == cache_namespace and row["score"] is not None:
@@ -312,21 +350,62 @@ def evaluate_saved(store, user_id=None, limit=None):
                             store.save_summary(user_id, {"status": "incomplete", "percent": None})
                             has_previous_percent = False
                         print(
-                            f"[YC3] 🔍 {index}/{len(eligible)} OCR: bài {post_index}/{len(posts)} "
+                            f"[YC3] 🔍 {index} OCR: bài {post_index}/{len(posts)} "
                             f"| {len(post['image_urls'])} ảnh",
                             flush=True,
                         )
-                    result = score_feed_post(client, post, model)
+                    scoring = asyncio.create_task(asyncio.to_thread(score_feed_post, client, post, model))
+                    try:
+                        result = await asyncio.shield(scoring)
+                    except asyncio.CancelledError:
+                        await scoring
+                        raise
                     if result["status"] == "completed":
                         store.save_score(row, cache_namespace, result["similarity"])
                 scored.append(result)
             summary = summarize_user(user_id, user["user_link"], scored)
             store.save_summary(user_id, summary)
-            summaries.append(summary)
+            if collect_summaries:
+                summaries.append(summary)
             if scored:
                 icon = "⚠️" if summary["status"] == "incomplete" else "🔍"
-                print(f"[YC3] {icon} {index}/{len(eligible)} OCR={summary['status']}", flush=True)
+                print(f"[YC3] {icon} {index} OCR={summary['status']}", flush=True)
     return summaries
+
+
+def evaluate_saved(store, user_id=None, limit=None):
+    eligible = [user for user in store.users(user_id)[:limit] if user["post_number"] is not None]
+    print(f"[YC3] 🔍 OCR: kiểm tra {len(eligible)} thành viên đã thu thập", flush=True)
+    if not any(user["post_number"] for user in eligible):
+        for user in eligible:
+            store.save_summary(user["user_id"], {"status": "no_han_posts", "percent": None})
+        return []
+
+    async def eligible_users():
+        for user in eligible:
+            yield user
+
+    return asyncio.run(evaluate_users(store, eligible_users()))
+
+
+async def run_parallel(store, args):
+    ready = asyncio.Queue()
+    for user_id in store.pending_ocr_ids():
+        ready.put_nowait(user_id)
+
+    async def crawl_and_close_queue():
+        result = await crawl(store, args, on_ready=ready.put_nowait)
+        ready.put_nowait(None)
+        return result
+
+    async def eligible_users():
+        while (user_id := await ready.get()) is not None:
+            yield store.users(user_id)[0]
+
+    async with asyncio.TaskGroup() as tasks:
+        crawler = tasks.create_task(crawl_and_close_queue())
+        tasks.create_task(evaluate_users(store, eligible_users(), collect_summaries=False))
+    return crawler.result()
 
 
 def run_live(args):
@@ -342,12 +421,14 @@ def run_live(args):
             raise RuntimeError("Một tiến trình YC3 khác đang dùng SQLite này") from None
         with closing(Store(database)) as store:
             discovery = None
-            if not args.ocr_only:
+            if args.parallel:
+                discovery = asyncio.run(run_parallel(store, args))
+            elif not args.ocr_only:
                 discovery = asyncio.run(crawl(store, args))
             exported = None
             if not (args.collect_only or args.members_only):
                 user_id = member_ids(args.member_url)[1] if args.member_url else None
-                summaries = evaluate_saved(store, user_id, args.member_limit)
+                summaries = store.export_summaries() if args.parallel else evaluate_saved(store, user_id, args.member_limit)
                 exported = export_jsonl(summaries, output)
                 print(f"[YC3] 💾 JSONL: đã xuất {exported} thành viên | {output}", flush=True)
             rows = store.users()

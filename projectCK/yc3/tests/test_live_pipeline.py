@@ -2,17 +2,18 @@ import asyncio
 import json
 import os
 import unittest
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import urlencode
 
 from playwright.async_api import async_playwright
 
 from crawler import parse_candidate
-from live_pipeline import evaluate_saved
+from live_pipeline import evaluate_saved, run_live
 from main import export_jsonl
 from member_feed_scan import scan_member
 from storage import FINISHED_CRAWL_STATES, Store
@@ -76,6 +77,61 @@ class FeedTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ResumeTests(unittest.TestCase):
+    def test_parallel_scores_while_member_discovery_and_feeds_continue(self):
+        ocr_started, second_feed_started = Event(), Event()
+        context = SimpleNamespace(add_cookies=AsyncMock(), new_page=AsyncMock(
+            side_effect=lambda: SimpleNamespace(close=AsyncMock())
+        ))
+        browser = SimpleNamespace(new_context=AsyncMock(return_value=context), close=AsyncMock())
+
+        @asynccontextmanager
+        async def playwright():
+            yield SimpleNamespace(chromium=SimpleNamespace(launch=AsyncMock(return_value=browser)))
+
+        second_link = LINK.replace(f"/user/{USER}/", "/user/1234/")
+
+        async def discover(_page, store, *_limits, **_options):
+            store.add_users([{"user_id": USER, "user_link": LINK}])
+            self.assertTrue(await asyncio.to_thread(ocr_started.wait, 5))
+            store.add_users([{"user_id": "1234", "user_link": second_link}])
+            return {"observed": 2, "stop_reason": "no_new_links"}
+
+        async def scan(_page, url, _budget, on_page):
+            report = {"hit_scroll_limit": False, "stop_reason": "terminal_page"}
+            if url == second_link:
+                second_feed_started.set()
+                return {**report, "status": "no_posts"}
+            post, _ = parse_candidate(story(1), GROUP, USER, scoped=True)
+            on_page([{**post, "image_urls": ["https://images.fbcdn.net/test.jpg"]}])
+            return {**report, "status": "complete"}
+
+        def score(_client, post, _model):
+            ocr_started.set()
+            self.assertTrue(second_feed_started.wait(6))
+            return {**post, "status": "completed", "similarity": 0.8}
+
+        client = SimpleNamespace(base_url="https://example.com/", close=Mock())
+        with TemporaryDirectory() as root:
+            args = SimpleNamespace(
+                database=Path(root) / "yc3.sqlite3", output=Path(root) / "result.jsonl",
+                parallel=True, ocr_only=False, collect_only=False, members_only=False,
+                cookies=None, member_url=None, member_scrolls=None, member_limit=None,
+                resume_members=True, post_scrolls=30, show=False,
+            )
+            with (patch.dict(os.environ, {"QWEN_MODEL": "test"}),
+                  patch("live_pipeline.load_cookies", return_value=[]),
+                  patch("live_pipeline.async_playwright", playwright),
+                  patch("live_pipeline.discover_members", side_effect=discover),
+                  patch("live_pipeline.scan_member", side_effect=scan),
+                  patch("live_pipeline.create_ocr_client", return_value=client),
+                  patch("live_pipeline.score_feed_post", side_effect=score)):
+                report = run_live(args)
+            self.assertEqual(report["crawl_states"], {"complete": 1, "no_posts": 1})
+            self.assertEqual(report["exported_users"], 1)
+            self.assertEqual(json.loads(args.output.read_text()), {
+                "user_link": LINK, "post_number": 1, "percent": 0.8,
+            })
+
     def test_nullable_counts_track_completed_phases(self):
         with TemporaryDirectory() as root:
             database = Path(root) / "yc3.sqlite3"

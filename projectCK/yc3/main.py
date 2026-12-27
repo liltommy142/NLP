@@ -627,8 +627,9 @@ def main():
     live.add_argument("--member-scrolls", type=int, help="Giới hạn cuộn Members khi chạy thử")
     live.add_argument("--post-scrolls", type=int, default=30)
     live.add_argument("--skip-members", action="store_true", help="Duyệt bài từ danh sách thành viên đã lưu")
-    live.add_argument("--resume-members", action="store_true", help="Dùng checkpoint phân trang khi chạy --members-only")
+    live.add_argument("--resume-members", action="store_true", help="Dùng checkpoint phân trang Members")
     phases = live.add_mutually_exclusive_group()
+    phases.add_argument("--parallel", action="store_true", help="Chạy Members, duyệt bài và OCR đồng thời")
     phases.add_argument("--members-only", action="store_true", help="Chỉ quét URL thành viên và lưu vào SQLite")
     phases.add_argument("--collect-only", action="store_true", help="Chỉ thu thập, giữ kết quả JSONL hiện tại")
     phases.add_argument("--ocr-only", action="store_true", help="Chỉ OCR và xuất từ dữ liệu đã lưu")
@@ -642,8 +643,8 @@ def main():
 
     args = parser.parse_args()
 
-    if args.resume_members and (not args.crawl or not args.members_only or args.member_limit is not None):
-        parser.error("--resume-members cần --crawl --members-only và không dùng cùng --member-limit")
+    if args.resume_members and (not args.crawl or not (args.members_only or args.parallel) or args.member_limit is not None):
+        parser.error("--resume-members cần --crawl với --members-only hoặc --parallel, không dùng cùng --member-limit")
 
     if args.input and args.show:
         parser.error("--show không sử dụng cùng --input")
@@ -651,7 +652,7 @@ def main():
     if args.output and not (args.input or args.crawl):
         parser.error("--output yêu cầu --input hoặc --crawl")
     if not args.crawl and any((
-        args.members_only, args.collect_only, args.ocr_only,
+        args.members_only, args.collect_only, args.ocr_only, args.parallel,
         args.member_url, args.member_limit is not None, args.skip_members,
     )):
         parser.error("Các tùy chọn thu thập và OCR yêu cầu --crawl")
@@ -659,6 +660,7 @@ def main():
         (args.member_scrolls is not None and args.member_scrolls < 0) or args.post_scrolls < 0
         or (args.member_limit is not None and args.member_limit < 1)
         or (args.member_url and args.member_limit)
+        or (args.parallel and (args.skip_members or args.member_url or args.member_limit is not None))
         or (args.members_only and (args.skip_members or args.member_url or args.output))
         or (args.skip_members and (args.member_url or args.member_scrolls is not None or args.ocr_only))
         or (args.ocr_only and (args.member_url or args.member_limit))
