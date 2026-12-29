@@ -110,7 +110,7 @@ def verify_record(record, image_root, gemini_model, qwen_model=TOKEN_PLAN_QWEN_M
 
 
 def verify_image(record, load_image, gemini_model, qwen_model=TOKEN_PLAN_QWEN_MAX, *,
-                 token_plan_key=None, gemini_key=None):
+                 token_plan_key=None, gemini_key=None, qwen_ocr=None):
     result = {**record, "percentage": None, "verify": False, "ground_truth": [],
               "ocr_score_source": None, "ocr_evidence": {}, "ocr_errors": {}}
     label = record.get("label")
@@ -124,7 +124,7 @@ def verify_image(record, load_image, gemini_model, qwen_model=TOKEN_PLAN_QWEN_MA
         result["ocr_status"] = "image_unavailable"
         return result
     sources = scan_ocr(image, label, result["ocr_errors"], gemini_model, qwen_model,
-                       token_plan_key=token_plan_key, gemini_key=gemini_key)
+                       token_plan_key=token_plan_key, gemini_key=gemini_key, qwen_ocr=qwen_ocr)
     if not sources:
         result["ocr_status"] = "ocr_failed"
         return result
@@ -148,7 +148,7 @@ def verify_image(record, load_image, gemini_model, qwen_model=TOKEN_PLAN_QWEN_MA
     return result
 
 
-def scan_ocr(image, label, errors, gemini_model, qwen_model, *, token_plan_key, gemini_key):
+def scan_ocr(image, label, errors, gemini_model, qwen_model, *, token_plan_key, gemini_key, qwen_ocr=None):
     width, height = image[2:]
     sources = {}
 
@@ -161,7 +161,9 @@ def scan_ocr(image, label, errors, gemini_model, qwen_model, *, token_plan_key, 
             # Keep the per-model error category without copying the provider payload.
             errors[name] = type(error).__name__
 
-    if token_plan_key == "":
+    if qwen_ocr is not None:
+        collect(qwen_model, lambda: qwen_ocr(*image))
+    elif token_plan_key == "":
         errors[qwen_model] = "missing_token_plan_key"
     else:
         collect(qwen_model, lambda: token_plan_vision(qwen_model, *image, api_key=token_plan_key))
@@ -177,7 +179,7 @@ def scan_ocr(image, label, errors, gemini_model, qwen_model, *, token_plan_key, 
 
 
 def label_from_caption(record, load_image, gemini_model, qwen_model=TOKEN_PLAN_QWEN_MAX, *,
-                       token_plan_key=None, gemini_key=None, caption_only=False):
+                       token_plan_key=None, gemini_key=None, caption_only=False, qwen_ocr=None):
     """Keep usable captions as labels; use OCR consensus only for unavailable captions."""
     caption = record.get("caption", record.get("label"))
     if "caption" not in record and record.get("label_source") == "ocr_consensus":
@@ -196,7 +198,7 @@ def label_from_caption(record, load_image, gemini_model, qwen_model=TOKEN_PLAN_Q
 
     if caption_label:
         reference = verify_image(result, load_image, gemini_model, qwen_model,
-                                 token_plan_key=token_plan_key, gemini_key=gemini_key)
+                                 token_plan_key=token_plan_key, gemini_key=gemini_key, qwen_ocr=qwen_ocr)
         if reference["ocr_status"] == "review_required":
             reference["status"] = "caption_review_required"
         return reference
@@ -207,7 +209,7 @@ def label_from_caption(record, load_image, gemini_model, qwen_model=TOKEN_PLAN_Q
         result["ocr_status"] = "image_unavailable"
         return result
     sources = scan_ocr(image, "", result["ocr_errors"], gemini_model, qwen_model,
-                       token_plan_key=token_plan_key, gemini_key=gemini_key)
+                       token_plan_key=token_plan_key, gemini_key=gemini_key, qwen_ocr=qwen_ocr)
     evidence = {name: evidence[2] for name, evidence in sources.items()}
     regions = sorted(consensus(evidence), key=lambda entry: (
         -(entry["bounding_box"][1] + entry["bounding_box"][3]), entry["bounding_box"][0],

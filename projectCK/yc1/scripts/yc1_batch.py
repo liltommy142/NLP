@@ -3,9 +3,11 @@
 import argparse
 from collections import Counter
 from contextlib import closing
+from functools import partial
 from itertools import islice
 import json
 from pathlib import Path
+import re
 import sqlite3
 import sys
 from urllib.error import HTTPError
@@ -14,7 +16,7 @@ from PIL import Image
 
 from post_url import get_numeric_post_id, is_numeric_id
 from streamlit_app import MAX_IMAGE_BYTES, FirstPhotoUnavailable, facebook_first_photo, read_image as decode_photo
-from yc1_ocr import TOKEN_PLAN_QWEN_MAX
+from yc1_ocr import TOKEN_PLAN_QWEN_MAX, compatible_vision
 from yc1_verify_jsonl import label_from_caption, read_image, read_local_secrets, serialize_records, setting
 
 PHOTO_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
@@ -153,6 +155,8 @@ def main():
     parser.add_argument("--local-images", type=Path, help="Optional verified first photos named by source line")
     parser.add_argument("--local-images-only", action="store_true", help="Skip source lines without a local first photo")
     parser.add_argument("--retry", action="store_true", help="Reprocess previously recorded image and API errors")
+    parser.add_argument("--qwen-provider", choices=("token-plan", "model-studio"), default="token-plan",
+                        help="Select the Alibaba provider for batch OCR")
     args = parser.parse_args()
     if args.start < 1 or args.end < args.start or not is_numeric_id(args.group_id):
         parser.error("Supply a valid inclusive line range and numeric group ID")
@@ -166,7 +170,17 @@ def main():
               "gemini_model": setting(secrets, "GEMINI_MODEL") or "gemini-2.5-flash",
               "token_plan_key": setting(secrets, "DASHSCOPE_TOKEN_PLAN_KEY"),
               "gemini_key": setting(secrets, "GEMINI_API_KEY")}
-    if not (config["token_plan_key"] or config["gemini_key"]):
+    if args.qwen_provider == "model-studio":
+        key = setting(secrets, "DASHSCOPE_API_KEY")
+        workspace = setting(secrets, "DASHSCOPE_WORKSPACE_ID")
+        if not key or not re.fullmatch(r"[A-Za-z0-9-]+", workspace):
+            parser.error("Set DASHSCOPE_API_KEY and DASHSCOPE_WORKSPACE_ID for Model Studio Singapore")
+        model = setting(secrets, "YC1_MODEL_STUDIO_MODEL") or "qwen4-max"
+        base_url = f"https://{workspace}.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
+        config.update(qwen_model=model, qwen_ocr=partial(
+            compatible_vision, base_url, model, api_key=key, qwen_coordinates=True,
+        ))
+    elif not (config["token_plan_key"] or config["gemini_key"]):
         parser.error("Set DASHSCOPE_TOKEN_PLAN_KEY or GEMINI_API_KEY in yc1/.streamlit/secrets.toml or the environment")
     run(args, config)
 
