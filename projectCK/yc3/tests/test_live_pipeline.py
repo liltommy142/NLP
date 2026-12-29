@@ -131,6 +131,12 @@ class ResumeTests(unittest.TestCase):
             self.assertEqual(json.loads(args.output.read_text()), {
                 "user_link": LINK, "post_number": 1, "percent": 0.8,
             })
+            all_output = Path(report["all_output"])
+            self.assertEqual(all_output.name, "result_all.jsonl")
+            self.assertEqual([json.loads(line) for line in all_output.read_text().splitlines()], [
+                {"user_link": LINK, "post_number": 1, "percent": 0.8},
+                {"user_link": second_link, "post_number": 0, "percent": 0},
+            ])
 
     def test_nullable_counts_track_completed_phases(self):
         with TemporaryDirectory() as root:

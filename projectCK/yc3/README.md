@@ -11,7 +11,7 @@ source .venv/bin/activate
 python main.py --crawl
 ```
 
-Mặc định SQLite nằm ở `data/yc3.sqlite3` và JSONL ở `data/result.jsonl`. Có thể chạy riêng hai khâu:
+Mặc định SQLite nằm ở `data/yc3.sqlite3`. Lúc xuất kết quả, `data/result.jsonl` chứa thành viên đạt ngưỡng và `data/result_all.jsonl` chứa toàn bộ thành viên trong SQLite. File tổng dùng `null` cho các bước chưa chốt. Có thể chạy riêng hai khâu:
 
 ```sh
 python main.py --crawl --collect-only

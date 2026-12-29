@@ -8,7 +8,7 @@ from collections import Counter
 from contextlib import ExitStack, closing
 from itertools import count
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
 
@@ -408,10 +408,32 @@ async def run_parallel(store, args):
     return crawler.result()
 
 
+def export_all_users(users, path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_file = NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False,
+    )
+    temporary = Path(temporary_file.name)
+    try:
+        with temporary_file as file:
+            for user in users:
+                record = {
+                    "user_link": user["user_link"],
+                    "post_number": user["post_number"],
+                    "percent": user["percent"],
+                }
+                json.dump(record, file, ensure_ascii=False, allow_nan=False)
+                file.write("\n")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def run_live(args):
     database = args.database.expanduser().resolve()
     output = args.output.expanduser().resolve()
-    if output.suffix.lower() != ".jsonl" or database == output:
+    all_output = output.with_name(f"{output.stem}_all.jsonl")
+    if output.suffix.lower() != ".jsonl" or database in (output, all_output.resolve()):
         raise ValueError("Đường dẫn SQLite và JSONL phải khác nhau, đầu ra phải có đuôi .jsonl")
     database.parent.mkdir(parents=True, exist_ok=True)
     with database.with_suffix(database.suffix + ".lock").open("a") as lock:
@@ -432,8 +454,12 @@ def run_live(args):
                 exported = export_jsonl(summaries, output)
                 print(f"[YC3] 💾 JSONL: đã xuất {exported} thành viên | {output}", flush=True)
             rows = store.users()
+            if exported is not None:
+                export_all_users(rows, all_output)
+                print(f"[YC3] 💾 JSONL: đã xuất toàn bộ {len(rows)} thành viên | {all_output}", flush=True)
             return {
                 "database": str(database), "output": str(output) if exported is not None else None,
+                "all_output": str(all_output) if exported is not None else None,
                 "discovery": discovery, "members_saved": len(rows),
                 "crawl_states": dict(Counter(row["crawl_state"] for row in rows)),
                 "ocr_states": dict(Counter(row["ocr_status"] or "pending" for row in rows)),
