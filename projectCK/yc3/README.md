@@ -4,7 +4,9 @@ Thu thập URL thành viên từ trang **Members** của nhóm `1792625541124212
 
 ## Chạy trên macOS
 
-Dùng Python 3.12, cài các gói trong `requirements.txt` và chạy `python -m playwright install chromium` trong môi trường ảo. Đặt `cookies.json` của phiên Facebook có quyền xem nhóm và cấu hình `QWEN_API_KEY`, `QWEN_BASE_URL`, `QWEN_MODEL` trong `.env` ở thư mục YC3.
+Dùng Python 3.12, cài các gói trong `requirements.txt` và chạy `python -m playwright install chromium` trong môi trường ảo. Đặt `cookies.json` của phiên Facebook có quyền xem nhóm.
+
+Để OCR qua OpenRouter, đặt `OPENROUTER_API_KEY` và `QWEN_MODEL=qwen/qwen4-35b-a3b` trong `.env` ở thư mục YC3. Để trống `QWEN_BASE_URL` để dùng endpoint OpenRouter mặc định. Với endpoint Qwen khác, đặt `QWEN_API_KEY`, `QWEN_BASE_URL` và `QWEN_MODEL` tương ứng.
 
 ```sh
 source .venv/bin/activate
@@ -17,6 +19,8 @@ Mặc định SQLite nằm ở `data/yc3.sqlite3`. Lúc xuất kết quả, `dat
 python main.py --crawl --collect-only
 python main.py --crawl --ocr-only
 ```
+
+Dùng `python main.py --crawl --export-only` để xuất lại hai file từ cùng một snapshot SQLite. Lệnh này đọc các điểm đã lưu và có thể chạy trong lúc YC3 đang cào.
 
 Dùng `--show` để theo dõi Chromium. Dùng `--member-limit 3` hoặc `--member-url URL` với một đường dẫn `--database` riêng khi chạy thử. Mặc định các lượt thử này xuất `data/result-sample.jsonl`. Chế độ `--input` vẫn hỗ trợ file JSON có ảnh cục bộ.
 

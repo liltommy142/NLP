@@ -15,10 +15,40 @@ from matching import (
     calculate_similarity,
     is_matching,
     average_similarity,
+    create_ocr_client,
     encode_image,
     ocr_image,
     match_image_caption,
 )
+
+
+class TestOCRClient(unittest.TestCase):
+    def test_openrouter_uses_its_key_and_default_endpoint(self):
+        with (
+            patch.dict("os.environ", {
+                "OPENROUTER_API_KEY": "test-openrouter-key",
+                "QWEN_MODEL": "qwen/qwen4-35b-a3b",
+            }, clear=True),
+            patch("matching.load_dotenv"),
+            create_ocr_client() as client,
+        ):
+            self.assertEqual(str(client.base_url), "https://openrouter.ai/api/v1/")
+            self.assertEqual(client.api_key, "test-openrouter-key")
+
+    def test_configured_qwen_endpoint_uses_qwen_key(self):
+        endpoint = "https://api.example.com/v1/"
+        with (
+            patch.dict("os.environ", {
+                "OPENROUTER_API_KEY": "test-openrouter-key",
+                "QWEN_API_KEY": "test-qwen-key",
+                "QWEN_BASE_URL": endpoint,
+                "QWEN_MODEL": "test-model",
+            }, clear=True),
+            patch("matching.load_dotenv"),
+            create_ocr_client() as client,
+        ):
+            self.assertEqual(str(client.base_url), endpoint)
+            self.assertEqual(client.api_key, "test-qwen-key")
 
 
 class TestMatching(unittest.TestCase):
@@ -229,6 +259,17 @@ class TestOCR(unittest.TestCase):
         )
 
         self.assertEqual(result, "")
+
+    def test_openrouter_ocr_disables_reasoning(self):
+        self.client.base_url = "https://openrouter.ai/api/v1/"
+        self.mock_stream(["春眠"])
+
+        self.assertEqual(
+            ocr_image(self.client, self.image_path, model="qwen/qwen4-35b-a3b"),
+            "春眠",
+        )
+        kwargs = self.client.chat.completions.create.call_args.kwargs
+        self.assertEqual(kwargs["extra_body"], {"reasoning": {"enabled": False}})
 
     def test_ocr_api_error(self):
         self.client.chat.completions.create.side_effect = TimeoutError("Mock timeout")

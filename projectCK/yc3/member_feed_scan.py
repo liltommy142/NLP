@@ -44,8 +44,10 @@ def response_feeds(body, request_body, group_id, user_id):
         str(variables.get("id")), str(variables.get("memberID"))
     ) != (group_id, user_id):
         return
-    cursor = variables.get("feedCursor")
-    if not isinstance(cursor, str) or not cursor:
+    if "feedCursor" not in variables:
+        return
+    cursor = variables["feedCursor"]
+    if cursor is not None and (not isinstance(cursor, str) or not cursor):
         return
     payloads, errors = decode_payloads(body)
     if errors:
@@ -185,6 +187,7 @@ async def scan_member(page, url, max_scrolls, on_page=None):
         initial_missing = len(initial) != 1
         if not initial_missing:
             scan.add_page(initial[0])
+            consumed.add(None)
 
         idle_steps = 0
         for step in range(max_scrolls + 1):
@@ -197,6 +200,12 @@ async def scan_member(page, url, max_scrolls, on_page=None):
                 return scan.summary("response_queue_overflow", len(pending))
             if not on_member_page():
                 return scan.summary("left_member_page", len(pending))
+            if initial_missing and step == 0:
+                scripts = await page.locator('script[type="application/json"]').all_text_contents()
+                delayed = list(embedded_feeds(scripts, group_id))
+                if len(delayed) == 1:
+                    scan.add_page(delayed[0])
+                    consumed.add(None)
             while queue and not scan.terminal and not scan.problem and not blocked and not overflow:
                 response = queue.popleft()
                 try:
@@ -208,7 +217,7 @@ async def scan_member(page, url, max_scrolls, on_page=None):
                             scan.problem = "conflicting_pages_for_cursor"
                             break
                         pending[cursor] = feed
-                    while scan.next_cursor in pending and not scan.problem:
+                    while scan.next_cursor in pending and not scan.problem and not scan.terminal:
                         cursor = scan.next_cursor
                         consumed.add(cursor)
                         scan.add_page(pending.pop(cursor))
@@ -218,7 +227,7 @@ async def scan_member(page, url, max_scrolls, on_page=None):
                 return scan.summary("http_access_or_rate_limit", len(pending))
             if overflow:
                 return scan.summary("response_queue_overflow", len(pending))
-            if initial_missing:
+            if initial_missing and not scan.pages and not scan.problem:
                 save_unlinked()
                 return scan.summary("missing_or_ambiguous_initial_page", len(pending))
             if scan.problem or scan.terminal:

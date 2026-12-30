@@ -38,6 +38,52 @@ def envelope(nodes, has_next, end=None):
 
 
 class FeedTests(unittest.IsolatedAsyncioTestCase):
+    async def test_graphql_initial_page_is_accepted_and_html_duplicate_is_skipped(self):
+        first = envelope([story(1)], True, "next")
+        terminal = envelope([story(2)], False)
+        cases = [
+            ({}, [(USER, None, first), (USER, "next", terminal)], "complete", 2, 2),
+            ({}, [(USER, None, envelope([], False))], "no_posts", 0, 1),
+            (first, [(USER, None, first), (USER, "next", terminal)], "complete", 2, 2),
+            ({}, [("777", None, terminal)], "incomplete", None, 0),
+        ]
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch()
+            try:
+                for initial, responses, status, count, pages in cases:
+                    page = await browser.new_page()
+                    try:
+                        requests = []
+                        for index, (member_id, cursor, _) in enumerate(responses):
+                            body = urlencode({"variables": json.dumps({
+                                "id": GROUP, "memberID": member_id, "feedCursor": cursor,
+                            })})
+                            requests.append(
+                                f'fetch("/api/graphql/?page={index}", {{method:"POST",body:{json.dumps(body)}}})'
+                            )
+                        document = (
+                            f'<script type="application/json">{json.dumps(initial)}</script>'
+                            f'<script>{",".join(requests)}</script>'
+                        )
+
+                        async def respond(route):
+                            if route.request.method == "POST":
+                                index = int(route.request.url.rsplit("=", 1)[1])
+                                await route.fulfill(json=responses[index][2])
+                            else:
+                                await route.fulfill(content_type="text/html", body=document)
+
+                        await page.route("**/*", respond)
+                        report = await scan_member(page, LINK, max_scrolls=0)
+                        self.assertEqual(
+                            (report["status"], report["post_number"], report["linked_pages"]),
+                            (status, count, pages),
+                        )
+                    finally:
+                        await page.close()
+            finally:
+                await browser.close()
+
     async def test_linked_terminal_unlinked_terminal_and_profile_only(self):
         cases = [
             (envelope([{"__typename": "GroupsProfileLinkUnit"}], False), None, "no_posts", 0, False),
@@ -77,6 +123,34 @@ class FeedTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ResumeTests(unittest.TestCase):
+    def test_export_only_uses_saved_scores_while_the_crawl_lock_is_held(self):
+        import fcntl
+
+        with TemporaryDirectory() as root:
+            database = Path(root) / "yc3.sqlite3"
+            output = Path(root) / "result.jsonl"
+            second = LINK.replace(f"/user/{USER}/", "/user/1234/")
+            args = SimpleNamespace(database=database, output=output, export_only=True)
+            with closing(Store(database)) as store, database.with_suffix(".sqlite3.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                store.add_users([
+                    {"user_id": USER, "user_link": LINK},
+                    {"user_id": "1234", "user_link": second},
+                ])
+                with store.db:
+                    store.db.execute("""
+                        UPDATE users SET post_number=1,ocr_status='completed',percent=0.8 WHERE user_id=?
+                    """, (USER,))
+                with patch("live_pipeline.crawl") as crawl, patch("live_pipeline.evaluate_saved") as ocr:
+                    result = run_live(args)
+                    crawl.assert_not_called()
+                    ocr.assert_not_called()
+            selected = {"user_link": LINK, "post_number": 1, "percent": 0.8}
+            self.assertEqual(json.loads(output.read_text()), selected)
+            self.assertEqual([json.loads(line) for line in Path(result["all_output"]).read_text().splitlines()], [
+                selected, {"user_link": second, "post_number": None, "percent": None},
+            ])
+
     def test_parallel_scores_while_member_discovery_and_feeds_continue(self):
         ocr_started, second_feed_started = Event(), Event()
         context = SimpleNamespace(add_cookies=AsyncMock(), new_page=AsyncMock(

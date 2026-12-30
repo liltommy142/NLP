@@ -618,21 +618,52 @@ def main():
         help="File JSON chứa dữ liệu user và bài viết",
     )
 
-    mode.add_argument("--crawl", action="store_true", help="Thu thập thành viên, bài viết và chạy OCR")
+    mode.add_argument(
+        "--crawl", action="store_true", help="Thu thập thành viên, bài viết và chạy OCR"
+    )
     live = parser.add_argument_group("Thiết lập --crawl")
     live.add_argument("--database", type=Path, default=DATA_DIR / "yc3.sqlite3")
     live.add_argument("--cookies", type=Path, default=COOKIE_FILE)
     live.add_argument("--member-url", help="Chạy thử với một URL thành viên trong nhóm")
-    live.add_argument("--member-limit", type=int, help="Giới hạn số thành viên khi chạy thử")
-    live.add_argument("--member-scrolls", type=int, help="Giới hạn cuộn Members khi chạy thử")
+    live.add_argument(
+        "--member-limit", type=int, help="Giới hạn số thành viên khi chạy thử"
+    )
+    live.add_argument(
+        "--member-scrolls", type=int, help="Giới hạn cuộn Members khi chạy thử"
+    )
     live.add_argument("--post-scrolls", type=int, default=30)
-    live.add_argument("--skip-members", action="store_true", help="Duyệt bài từ danh sách thành viên đã lưu")
-    live.add_argument("--resume-members", action="store_true", help="Dùng checkpoint phân trang Members")
+    live.add_argument(
+        "--skip-members",
+        action="store_true",
+        help="Duyệt bài từ danh sách thành viên đã lưu",
+    )
+    live.add_argument(
+        "--resume-members",
+        action="store_true",
+        help="Dùng checkpoint phân trang Members",
+    )
     phases = live.add_mutually_exclusive_group()
-    phases.add_argument("--parallel", action="store_true", help="Chạy Members, duyệt bài và OCR đồng thời")
-    phases.add_argument("--members-only", action="store_true", help="Chỉ quét URL thành viên và lưu vào SQLite")
-    phases.add_argument("--collect-only", action="store_true", help="Chỉ thu thập, giữ kết quả JSONL hiện tại")
-    phases.add_argument("--ocr-only", action="store_true", help="Chỉ OCR và xuất từ dữ liệu đã lưu")
+    phases.add_argument(
+        "--parallel",
+        action="store_true",
+        help="Chạy Members, duyệt bài và OCR đồng thời",
+    )
+    phases.add_argument(
+        "--members-only",
+        action="store_true",
+        help="Chỉ quét URL thành viên và lưu vào SQLite",
+    )
+    phases.add_argument(
+        "--collect-only",
+        action="store_true",
+        help="Chỉ thu thập, giữ kết quả JSONL hiện tại",
+    )
+    phases.add_argument(
+        "--ocr-only", action="store_true", help="Chỉ OCR và xuất từ dữ liệu đã lưu"
+    )
+    phases.add_argument(
+        "--export-only", action="store_true", help="Chỉ xuất hai file JSONL từ SQLite"
+    )
 
     parser.add_argument(
         "--output",
@@ -643,27 +674,53 @@ def main():
 
     args = parser.parse_args()
 
-    if args.resume_members and (not args.crawl or not (args.members_only or args.parallel) or args.member_limit is not None):
-        parser.error("--resume-members cần --crawl với --members-only hoặc --parallel, không dùng cùng --member-limit")
+    if args.resume_members and (
+        not args.crawl
+        or not (args.members_only or args.parallel)
+        or args.member_limit is not None
+    ):
+        parser.error(
+            "--resume-members cần --crawl với --members-only hoặc --parallel, không dùng cùng --member-limit"
+        )
 
     if args.input and args.show:
         parser.error("--show không sử dụng cùng --input")
 
     if args.output and not (args.input or args.crawl):
         parser.error("--output yêu cầu --input hoặc --crawl")
-    if not args.crawl and any((
-        args.members_only, args.collect_only, args.ocr_only, args.parallel,
-        args.member_url, args.member_limit is not None, args.skip_members,
-    )):
+    if not args.crawl and any(
+        (
+            args.members_only,
+            args.collect_only,
+            args.ocr_only,
+            args.export_only,
+            args.parallel,
+            args.member_url,
+            args.member_limit is not None,
+            args.skip_members,
+        )
+    ):
         parser.error("Các tùy chọn thu thập và OCR yêu cầu --crawl")
     if args.crawl and (
-        (args.member_scrolls is not None and args.member_scrolls < 0) or args.post_scrolls < 0
+        (args.member_scrolls is not None and args.member_scrolls < 0)
+        or args.post_scrolls < 0
         or (args.member_limit is not None and args.member_limit < 1)
         or (args.member_url and args.member_limit)
-        or (args.parallel and (args.skip_members or args.member_url or args.member_limit is not None))
+        or (
+            args.parallel
+            and (args.skip_members or args.member_url or args.member_limit is not None)
+        )
         or (args.members_only and (args.skip_members or args.member_url or args.output))
-        or (args.skip_members and (args.member_url or args.member_scrolls is not None or args.ocr_only))
+        or (
+            args.skip_members
+            and (args.member_url or args.member_scrolls is not None or args.ocr_only)
+        )
         or (args.ocr_only and (args.member_url or args.member_limit))
+        or (
+            args.export_only
+            and (args.skip_members or args.member_url or args.member_limit is not None
+                 or args.member_scrolls is not None or args.show)
+        )
     ):
         parser.error("Giới hạn hoặc chế độ thu thập không hợp lệ")
 
@@ -682,7 +739,9 @@ def main():
 
             if args.output is None:
                 args.output = (
-                    DATA_DIR / "result-sample.jsonl" if args.member_url or args.member_limit else RESULT_FILE
+                    DATA_DIR / "result-sample.jsonl"
+                    if args.member_url or args.member_limit
+                    else RESULT_FILE
                 )
             print(json.dumps(run_live(args), ensure_ascii=False, indent=2))
             return 0

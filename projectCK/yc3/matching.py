@@ -6,6 +6,7 @@ import unicodedata
 
 from pathlib import Path
 from difflib import SequenceMatcher
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -13,6 +14,7 @@ from openai import OpenAI
 
 BASE_DIR = Path(__file__).resolve().parent
 ENV_FILE = BASE_DIR / ".env"
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
 MATCH_THRESHOLD = 0.65
 
@@ -89,22 +91,34 @@ def average_similarity(scores: list[float]) -> float:
 
 
 def create_ocr_client() -> OpenAI:
-    """Khởi tạo Qwen API client từ file .env."""
+    """Khởi tạo API client OCR từ file .env."""
 
     load_dotenv(
         dotenv_path=ENV_FILE,
         override=True,
     )
 
-    api_key = os.getenv("QWEN_API_KEY", "").strip()
     base_url = os.getenv("QWEN_BASE_URL", "").strip()
+    openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
     model = os.getenv("QWEN_MODEL", "").strip()
 
-    if not api_key:
-        raise OCRError("Thiếu QWEN_API_KEY")
-
+    if not base_url and openrouter_key:
+        base_url = OPENROUTER_BASE_URL
     if not base_url:
         raise OCRError("Thiếu QWEN_BASE_URL")
+
+    endpoint = urlsplit(base_url)
+    if endpoint.hostname == "openrouter.ai":
+        if endpoint.scheme != "https":
+            raise OCRError("OpenRouter yêu cầu Base URL HTTPS")
+        if not openrouter_key:
+            raise OCRError("Thiếu OPENROUTER_API_KEY")
+        api_key = openrouter_key
+    else:
+        api_key = os.getenv("QWEN_API_KEY", "").strip()
+        if not api_key:
+            raise OCRError("Thiếu QWEN_API_KEY")
+
 
     if not model:
         raise OCRError("Thiếu QWEN_MODEL")
@@ -168,6 +182,10 @@ def ocr_image(
         raise OCRError("Chưa cấu hình QWEN_MODEL")
 
     image_url = encode_image(image_path)
+    if urlsplit(str(client.base_url)).hostname == "openrouter.ai":
+        reasoning_options = {"reasoning": {"enabled": False}}
+    else:
+        reasoning_options = {"enable_thinking": False}
 
     parts = []
     finish_reason = None
@@ -192,9 +210,7 @@ def ocr_image(
                     ],
                 }
             ],
-            extra_body={
-                "enable_thinking": False,
-            },
+            extra_body=reasoning_options,
             max_tokens=1024,
             temperature=0,
             stream=True,

@@ -4,6 +4,7 @@ import asyncio
 import fcntl
 import json
 import os
+import sqlite3
 from collections import Counter
 from contextlib import ExitStack, closing
 from itertools import count
@@ -429,12 +430,41 @@ def export_all_users(users, path):
         temporary.unlink(missing_ok=True)
 
 
+def export_outputs(summaries, rows, output, all_output):
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.with_name(f".{output.name}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with TemporaryDirectory(dir=output.parent, prefix=".yc3-export-") as directory:
+            staged = Path(directory)
+            filtered = staged / output.name
+            all_users = staged / all_output.name
+            exported = export_jsonl(summaries, filtered)
+            export_all_users(rows, all_users)
+            filtered.replace(output)
+            all_users.replace(all_output)
+    print(f"[YC3] 💾 JSONL: đã xuất {exported} thành viên | {output}", flush=True)
+    print(f"[YC3] 💾 JSONL: đã xuất toàn bộ {len(rows)} thành viên | {all_output}", flush=True)
+    return exported
+
+
 def run_live(args):
     database = args.database.expanduser().resolve()
     output = args.output.expanduser().resolve()
     all_output = output.with_name(f"{output.stem}_all.jsonl")
     if output.suffix.lower() != ".jsonl" or database in (output, all_output.resolve()):
         raise ValueError("Đường dẫn SQLite và JSONL phải khác nhau, đầu ra phải có đuôi .jsonl")
+    if getattr(args, "export_only", False):
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute("""
+                SELECT user_id,user_link,post_number,percent,ocr_status AS status FROM users ORDER BY rowid
+            """).fetchall()
+        summaries = [dict(row) for row in rows if row["status"] == "completed"]
+        exported = export_outputs(summaries, rows, output, all_output)
+        return {
+            "database": str(database), "output": str(output), "all_output": str(all_output),
+            "members_saved": len(rows), "exported_users": exported,
+        }
     database.parent.mkdir(parents=True, exist_ok=True)
     with database.with_suffix(database.suffix + ".lock").open("a") as lock:
         try:
@@ -451,12 +481,9 @@ def run_live(args):
             if not (args.collect_only or args.members_only):
                 user_id = member_ids(args.member_url)[1] if args.member_url else None
                 summaries = store.export_summaries() if args.parallel else evaluate_saved(store, user_id, args.member_limit)
-                exported = export_jsonl(summaries, output)
-                print(f"[YC3] 💾 JSONL: đã xuất {exported} thành viên | {output}", flush=True)
             rows = store.users()
-            if exported is not None:
-                export_all_users(rows, all_output)
-                print(f"[YC3] 💾 JSONL: đã xuất toàn bộ {len(rows)} thành viên | {all_output}", flush=True)
+            if not (args.collect_only or args.members_only):
+                exported = export_outputs(summaries, rows, output, all_output)
             return {
                 "database": str(database), "output": str(output) if exported is not None else None,
                 "all_output": str(all_output) if exported is not None else None,
