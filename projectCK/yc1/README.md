@@ -57,6 +57,10 @@ Trong thư mục YC1, lệnh tải ảnh đọc `facebook.toml` và dùng phiên
 
 Khi có ảnh để gửi đến dịch vụ OCR đã cấu hình trong `.streamlit/secrets.toml` của YC1 hoặc biến môi trường, dùng lệnh sau.
 
+Để batch dùng Model Studio, đặt `YC1_QWEN_PROVIDER = "model-studio"` và `YC1_MODEL_STUDIO_MODEL` trong `.streamlit/secrets.toml`, cùng với `DASHSCOPE_API_KEY` và `DASHSCOPE_WORKSPACE_ID` của workspace Singapore. Với Token Plan, dùng `YC1_QWEN_PROVIDER = "token-plan"` và `YC1_TOKEN_PLAN_MODEL`. Cờ `--qwen-provider` ghi đè cấu hình cho một lần chạy.
+
+Để chạy OCR qua Ollama trên máy, đặt `YC1_QWEN_PROVIDER = "local"` và `YC1_LOCAL_QWEN_MODEL = "qwen3.5:9b"`, hoặc truyền `--qwen-provider local`. Tải model bằng `ollama pull qwen3.5:9b`. Batch kiểm tra Ollama và model tại `127.0.0.1:11434` trước khi mở checkpoint. Lượt local gửi ảnh đã lưu tới Ollama và đưa ca dưới ngưỡng vào diện duyệt.
+
 ```powershell
 & .\.venv\Scripts\python.exe -X utf8 .\scripts\yc1_batch.py `
   .\input\valid.jsonl --group-id 322453387859386 --start 92645 --end 185291 `
@@ -65,6 +69,8 @@ Khi có ảnh để gửi đến dịch vụ OCR đã cấu hình trong `.stream
 ```
 
 Tệp `results.jsonl` chứa các bản ghi đã xử lý cùng trạng thái ảnh và OCR. Ảnh lưu trong `images/`. Tệp `retry.jsonl` ghi các trường hợp chưa lấy được ảnh hoặc có lỗi API. Lệnh chạy tiếp dùng cùng thư mục đầu ra để đọc checkpoint. `--retry` xử lý lại các lỗi đã ghi khi có ảnh tương ứng. Ảnh đầu bổ sung thủ công cũng đặt tên theo số dòng nguồn, ví dụ `92645.jpg`.
+
+Với `--local-images-only --interleave`, batch xen kẽ một bài lỗi cũ chưa có điểm hoặc khung với một bài mới chưa có bản ghi OCR. Khi một bên hết bài, batch xử lý tiếp bên còn lại. Dùng `--interleave` thay cho `--retry` hoặc `--retry-unscored`.
 
 ## Xác minh nhãn trong tệp JSONL
 

@@ -33,6 +33,13 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class OCRHTTPError(RuntimeError):
+    def __init__(self, status, message, reasons):
+        super().__init__(message)
+        self.status = status
+        self.reasons = tuple(reasons)
+
+
 def request_json(url, headers, payload, *, open_response=urlopen):
     request = Request(url, data=json.dumps(payload).encode(), headers={
         "Content-Type": "application/json", **headers,
@@ -68,6 +75,8 @@ def request_json(url, headers, payload, *, open_response=urlopen):
                     and all(char in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_" for char in code)
                     and code not in headers.values()
                 ]
+                if api_error.get("code") == "Arrearage":
+                    reasons.append("Arrearage")
             elif isinstance(body, dict):
                 # DashScope returns a top-level code, such as AccessDenied.
                 code = body.get("code")
@@ -83,7 +92,7 @@ def request_json(url, headers, payload, *, open_response=urlopen):
             suffix += f" (request_id={request_id})"
         if "AccessDenied.Unpurchased" in reasons:
             hint = "check Model Studio activation and account eligibility"
-        raise RuntimeError(f"OCR API returned HTTP {error.code}{suffix}: {hint}") from None
+        raise OCRHTTPError(error.code, f"OCR API returned HTTP {error.code}{suffix}: {hint}", reasons) from None
     except URLError as error:
         raise RuntimeError(f"Could not connect to the OCR API: {error.reason}") from None
     except TimeoutError:
@@ -144,6 +153,28 @@ QWEN_BOX_PROMPT = (
     "Use [xmin, ymin, xmax, ymax] normalized to 0–1000, with x measured from the left "
     "as a fraction of image width, and y from the top as a fraction of image height."
 )
+QWEN_BOX_RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "lines": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string"},
+                    "bbox_2d": {
+                        "type": "array", "minItems": 4, "maxItems": 4,
+                        "items": {"type": "integer", "minimum": 0, "maximum": 1000},
+                    },
+                },
+                "required": ["text", "bbox_2d"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["lines"],
+    "additionalProperties": False,
+}
 GEMINI_BOX_SCHEMA = {
     "type": "ARRAY",
     "items": {
@@ -185,10 +216,14 @@ def vision_boxes(raw, width, height, *, qwen_coordinates=False):
 
 
 def compatible_vision(base_url, model, image64, mime, width, height, *,
-                      api_key, fit_format=False, enable_thinking=None, qwen_coordinates=False):
+                      api_key, fit_format=False, enable_thinking=None, qwen_coordinates=False,
+                      reasoning_effort=None, response_schema=None):
     prompt = FIT_VISION_PROMPT if fit_format else VISION_PROMPT
     if qwen_coordinates:
         prompt = QWEN_BOX_PROMPT
+        if response_schema is not None:
+            prompt = prompt.replace("a JSON array of objects with text and bbox_2d",
+                                    'a JSON object with a "lines" array of objects with text and bbox_2d')
     payload = {"model": model, "messages": [{"role": "user", "content": [
         {"type": "text", "text": prompt},
         {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image64}"}},
@@ -197,6 +232,12 @@ def compatible_vision(base_url, model, image64, mime, width, height, *,
         payload.update(response_format={"type": "json_object"}, temperature=0.1)
     if enable_thinking is not None:
         payload["enable_thinking"] = enable_thinking
+    if reasoning_effort is not None:
+        payload["reasoning_effort"] = reasoning_effort
+    if response_schema is not None:
+        payload.update(response_format={"type": "json_schema", "json_schema": {
+            "name": "ocr_lines", "schema": response_schema,
+        }}, temperature=0)
     response = request_json(
         f"{base_url.rstrip('/')}/chat/completions",
         {"Authorization": "Bearer " + api_key},
