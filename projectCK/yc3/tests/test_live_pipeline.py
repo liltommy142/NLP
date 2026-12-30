@@ -278,6 +278,8 @@ class ResumeTests(unittest.TestCase):
             with closing(Store(database)) as store:
                 store.add_users([{"user_id": USER, "user_link": LINK}])
                 posts = [parse_candidate(story(index), GROUP, USER, scoped=True)[0] for index in range(1, 13)]
+                for post in posts:
+                    post["image_urls"] = ["https://images.fbcdn.net/test.jpg"]
                 store.save_posts(USER, posts)
                 store.finish(USER, {"status": "incomplete", "stop_reason": "scroll_limit",
                                     "hit_scroll_limit": True}, 3, set())
@@ -298,8 +300,20 @@ class ResumeTests(unittest.TestCase):
                       patch("live_pipeline.score_feed_post", side_effect=score) as ocr):
                     self.assertEqual(export_jsonl(evaluate_saved(store), output), 1)
                     self.assertEqual(ocr.call_count, 12)
+
+                new_client = SimpleNamespace(base_url="https://openrouter.ai/api/v1/", close=Mock())
+                with (patch.dict(os.environ, {"QWEN_MODEL": "qwen/new-model"}),
+                      patch("live_pipeline.create_ocr_client", return_value=new_client) as create_client,
+                      patch("live_pipeline.score_feed_post", side_effect=score) as ocr):
                     self.assertEqual(export_jsonl(evaluate_saved(store), output), 1)
-                    self.assertEqual(ocr.call_count, 12)
+                    create_client.assert_not_called()
+                    ocr.assert_not_called()
+
+                    updated_post = {**posts[0], "caption": "新的文章"}
+                    store.save_posts(USER, [updated_post])
+                    self.assertEqual(export_jsonl(evaluate_saved(store), output), 1)
+                    create_client.assert_called_once()
+                    ocr.assert_called_once_with(new_client, updated_post, "qwen/new-model")
                 self.assertEqual(json.loads(output.read_text()), {
                     "user_link": LINK, "post_number": 12, "percent": 1.0,
                 })

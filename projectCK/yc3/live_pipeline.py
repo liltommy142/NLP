@@ -334,27 +334,28 @@ async def evaluate_users(store, users, collect_summaries=True):
         async for user in users:
             index += 1
             user_id = user["user_id"]
-            if user["post_number"] and client is None:
-                client = clients.enter_context(closing(create_ocr_client()))
-                model = os.environ["QWEN_MODEL"].strip()
-                cache_namespace = json.dumps([str(client.base_url), model, "yc3-max-image-v1"])
             scored = []
             has_previous_percent = user["percent"] is not None
             posts = store.han_posts(user_id) if user["post_number"] else []
             for post_index, row in enumerate(posts, 1):
                 post = json.loads(row["raw"])
-                if row["model"] == cache_namespace and row["score"] is not None:
+                if row["score"] is not None:
                     result = {**post, "status": "completed", "similarity": row["score"]}
+                elif not post.get("image_urls"):
+                    result = {**post, "status": "no_image"}
                 else:
-                    if post.get("image_urls"):
-                        if has_previous_percent:
-                            store.save_summary(user_id, {"status": "incomplete", "percent": None})
-                            has_previous_percent = False
-                        print(
-                            f"[YC3] 🔍 {index} OCR: bài {post_index}/{len(posts)} "
-                            f"| {len(post['image_urls'])} ảnh",
-                            flush=True,
-                        )
+                    if client is None:
+                        client = clients.enter_context(closing(create_ocr_client()))
+                        model = os.environ["QWEN_MODEL"].strip()
+                        score_model = json.dumps([str(client.base_url), model, "yc3-max-image-v1"])
+                    if has_previous_percent:
+                        store.save_summary(user_id, {"status": "incomplete", "percent": None})
+                        has_previous_percent = False
+                    print(
+                        f"[YC3] 🔍 {index} OCR: bài {post_index}/{len(posts)} "
+                        f"| {len(post['image_urls'])} ảnh",
+                        flush=True,
+                    )
                     scoring = asyncio.create_task(asyncio.to_thread(score_feed_post, client, post, model))
                     try:
                         result = await asyncio.shield(scoring)
@@ -362,7 +363,7 @@ async def evaluate_users(store, users, collect_summaries=True):
                         await scoring
                         raise
                     if result["status"] == "completed":
-                        store.save_score(row, cache_namespace, result["similarity"])
+                        store.save_score(row, score_model, result["similarity"])
                 scored.append(result)
             summary = summarize_user(user_id, user["user_link"], scored)
             store.save_summary(user_id, summary)
